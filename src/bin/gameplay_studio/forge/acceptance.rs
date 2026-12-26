@@ -296,6 +296,7 @@ pub(super) fn published_inputs(
                     c.frames,
                     map,
                     archive,
+                    Some(c.seed),
                     Some(&c.script(size)),
                     plugins.to_vec(),
                 )
@@ -306,14 +307,14 @@ pub(super) fn published_inputs(
                     let first = input["steps"]
                         .as_array()
                         .and_then(|v| v.iter().find(|q| q["passed"] != true));
-                    json!({"ok":r["ok"],"size":size,"compiled":r["compiled"],"inputsPassed":r["inputsPassed"],
+                    json!({"ok":r["ok"]==true && r["inputsPassed"]==true,"size":size,"compiled":r["compiled"],"inputsPassed":r["inputsPassed"],
                         "firstFailure":first,"steps":input["steps"].as_array().map(Vec::len),"report":r["report"]})
                 }
                 Err(e) => json!({"ok":false,"size":size,"error":format!("{e:#}")}),
             };
             runs.push(row);
         }
-        cases.push(json!({"file":file,"goal":c.goal,"map":c.map,"ok":runs.iter().all(|q|q["ok"]==true),"runs":runs}));
+        cases.push(json!({"file":file,"goal":c.goal,"map":c.map,"seed":c.seed,"ok":runs.iter().all(|q|q["ok"]==true),"runs":runs}));
     }
     if filter.is_some() {
         ensure!(!cases.is_empty(), "unknown acceptance case")

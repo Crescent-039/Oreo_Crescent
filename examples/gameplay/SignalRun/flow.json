@@ -17,7 +17,7 @@
       "title": "港湾初讯",
       "map": "sample/breakwater.map",
       "objective": "保持中继车与电站距离不超过 6 格，上传 100 单位信号。",
-      "briefing": "中继车在电站附近自动上传。按 Z 消耗电量加速，按 X 修复稳定度。教学结束后可在工坊使用补给。",
+      "briefing": "中继车在电站附近自动上传。按 Z 消耗电量加速，按 X 修复稳定度。教学结束后，可去补给站购买稳压器。",
       "tutorial": true,
       "reward": 100,
       "stats": {"sector": 1, "capacity": 100, "strain": 2, "rate": 10, "goal": 100}

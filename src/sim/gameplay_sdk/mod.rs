@@ -262,6 +262,14 @@ impl Project {
 
     /// A project without plugins still uses the original standalone mod path.
     pub fn bundle(&self, legacy: Option<&[u8]>) -> Result<Option<Vec<u8>>, String> {
+        self.bundle_for(legacy, None)
+    }
+
+    fn bundle_for(
+        &self,
+        legacy: Option<&[u8]>,
+        campaign: Option<&str>,
+    ) -> Result<Option<Vec<u8>>, String> {
         use crate::map::ext_module_pack::lua;
         if self.plugins.is_empty() {
             return legacy.map(lua::mod_source).transpose();
@@ -272,6 +280,9 @@ impl Project {
         {
             let mut source = String::from_utf8(vera20k_wasm_ext::GAMEPLAY_HEADER.to_vec()).unwrap();
             source.push_str(&mode::validate(&self.plugins)?.line());
+            if let Some(owner) = campaign {
+                source.push_str(&compiled::flow_slot(owner)?);
+            }
             // Reserve before any top-level plugin code can queue work. The
             // distribution is independent of load order and runtime failures.
             let slots = self.plugins.len() + usize::from(legacy.is_some());
@@ -283,11 +294,20 @@ impl Project {
                     "id":p.id, "version":p.version, "settings":p.settings, "data":p.data,
                     "dependencies":p.dependencies, "budget":p.budget, "critical":p.critical
                 });
-                source.push_str("register(");
+                let bound = campaign == Some(p.id.as_str());
+                source.push_str(if bound {
+                    "do local owner="
+                } else {
+                    "register("
+                });
                 lua_value(&spec, &mut source);
-                source.push(',');
+                source.push_str(if bound {
+                    "\nowner.data.flow=sdk_flow_data\nregister(owner,"
+                } else {
+                    ","
+                });
                 quote(p.simulation.as_deref().unwrap_or(""), &mut source);
-                source.push_str(")\n");
+                source.push_str(if bound { ") end\n" } else { ")\n" });
             }
             if let Some(bytes) = legacy {
                 let text = std::str::from_utf8(bytes)

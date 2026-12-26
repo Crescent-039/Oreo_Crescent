@@ -211,14 +211,23 @@ fn resolve(
     );
     let point = e.point.unwrap_or(center(hit)?);
     ensure!(inside(hit, point), "point_outside_widget");
-    let top = hits
-        .iter()
-        .rev()
-        .find(|h| inside(h, point))
-        .context("no_target")?;
-    if !std::ptr::eq(hit, top) {
-        row["blocker"] = json!({"plugin":top["plugin"],"id":top["id"],"rect":top["rect"]});
-        anyhow::bail!("widget_occluded")
+    ensure!(hit["world"] != true, "world_label_not_screen_widget");
+    let interactive = hit["interactive"] == true;
+    if interactive {
+        let top = hits
+            .iter()
+            .rev()
+            .find(|h| h["interactive"] == true && inside(h, point))
+            .context("no_target")?;
+        if !std::ptr::eq(hit, top) {
+            row["blocker"] = json!({"plugin":top["plugin"],"id":top["id"],"rect":top["rect"]});
+            anyhow::bail!("widget_occluded")
+        }
+    } else {
+        ensure!(
+            matches!(e.op.as_str(), "check" | "move"),
+            "widget_not_interactive"
+        );
     }
     if let Some(text) = &e.text {
         ensure!(hit["text"] == *text, "caption_mismatch")
@@ -236,16 +245,7 @@ fn resolve(
                 .is_some_and(|k| k.eq_ignore_ascii_case(key)),
             "hotkey_binding_mismatch"
         );
-        let target = hits.iter().find(|h| {
-            h["enabled"] == true
-                && h["key"]
-                    .as_str()
-                    .is_some_and(|k| k.eq_ignore_ascii_case(key))
-        });
-        ensure!(
-            target.is_none_or(|h| std::ptr::eq(h, hit)),
-            "hotkey_shadowed"
-        );
+        ensure!(hit["keyOwner"] == true, "hotkey_shadowed");
     }
     let to = if let Some(item) = e.to_item {
         let dest = lookup(Some(item))?.context("missing_drop_target")?;
@@ -253,7 +253,7 @@ fn resolve(
         ensure!(
             hits.iter()
                 .rev()
-                .find(|h| inside(h, p))
+                .find(|h| h["interactive"] == true && inside(h, p))
                 .is_some_and(|h| std::ptr::eq(h, dest)),
             "drop_target_occluded"
         );

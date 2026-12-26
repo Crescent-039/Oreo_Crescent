@@ -238,7 +238,7 @@ impl Desk {
             p.fact(
                 "成品包操作",
                 &check.map_or("未运行".into(), |j| grade(&j["grades"]["pack.inputs"])),
-                "在已编译的包中验收输入与界面状态，逻辑断言独立执行。",
+                "只统计本版「验证并构建」中刚生成的成品包完整验收。历史包或单项报告请到后台任务查看。",
             );
             if note.is_object() {
                 p.body(&format!("下一步\n{}", compact(s(&note["next"]), 140)));

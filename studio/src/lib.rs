@@ -1,5 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
-slint::slint! { #[edition = "1.19"] export { Editor, StartupError, Item, Field, Tile, Link, WorkView, WorkRow } from "editor.slint"; }
+slint::slint! { #[edition = "1.19"] export { CampaignWindow, Editor, StartupError, Item, Field, Tile, Link, WorkView, WorkRow } from "editor.slint"; }
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, ModelRc, VecModel};
@@ -12,6 +12,7 @@ use std::{
 mod graph;
 mod present;
 mod workbench;
+pub use workbench::play_campaign;
 type Host = Box<dyn FnMut(&str, Value) -> Result<Value>>;
 type Catalog = Vec<(i32, String, String, String, String, Value, i32)>;
 type Edit = (usize, String, String);

@@ -13,7 +13,7 @@ pub(crate) mod jobs;
 mod maps;
 mod pack;
 mod pipeline;
-pub(crate) use pack::unpack;
+pub(crate) use pack::{Build as Package, unpack};
 mod regression;
 mod sessions;
 mod simulation;
@@ -106,6 +106,9 @@ macro_rules! routes {
         impl Service {
             fn call(&mut self, method:&str,$params:&Value)->Result<Value>{
                 let $service=self;
+                if $service.ws.package.is_some() && !matches!(method, "flow.status" | "flow.describe" | "flow.change" | "flow.play" | "system.shutdown") {
+                    bail!("a standalone campaign exposes only flow operations")
+                }
                 match method {
                     $($name=>{object($params,$keys)?; $handler},)*
                     _=> bail!("unknown method"),
@@ -229,7 +232,7 @@ routes! {s,p;
     "pack.verify","id","read","Read every chunk, digest and both runtime records" => pack::run(s,"verify",p);
     "pack.diff","id other","read","Classify changes between two immutable packages" => pack::run(s,"diff",p);
     "pack.extract","id","build","Create an isolated ready-to-use mod in StudioOutput" => pack::run(s,"extract",p);
-    "pack.play","id map frames? player?","test","Launch a compiled package in an isolated muted match" => pack::run(s,"play",p);
+    "pack.play","id map? frames? player?","test","Launch a compiled package in an isolated muted match" => pack::run(s,"play",p);
 
     "project.verify","base edits baseline?","test","Stage the entire proposed project and run its tests without saving" => pipeline::proposal(&s.ws,s.data.as_deref(),p,false,true);
     "project.history","limit?","read","Recent undo IDs and whether their content is still current" => pipeline::history(&s.ws,p);

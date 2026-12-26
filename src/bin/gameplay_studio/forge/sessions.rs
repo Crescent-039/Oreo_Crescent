@@ -51,6 +51,17 @@ fn info(key: &str, s: &Session) -> Value {
     json!({"id":key,"label":s.label,"base":s.plan["base"],"revision":s.revision,"playerOnly":s.restricted,
         "serial":s.serial,"hasWorld":s.service.world.is_some()})
 }
+// A frozen session or worker has exactly one source identity. Inline
+// drafts (including replay setup) would invalidate that identity.
+pub(super) fn check_isolated(params: &Value) -> Result<()> {
+    ensure!(params.is_object(), "expected isolated method parameters");
+    ensure!(
+        params.get("draft").is_none() && params.pointer("/record/setup/draft").is_none(),
+        "use top-level edits and candidate instead of an inline draft"
+    );
+    Ok(())
+}
+
 fn open(host: &mut Service, p: &Value, record: Option<&Value>) -> Result<Value> {
     ensure!(
         host.sessions.len() < SLOTS,
@@ -73,7 +84,9 @@ fn open(host: &mut Service, p: &Value, record: Option<&Value>) -> Result<Value> 
             !restricted,
             "player-only sessions cannot import a debug replay"
         );
-        service.call("sim.replay", &json!({"record":record}))?;
+        let replay = json!({"record":record});
+        check_isolated(&replay)?;
+        service.call("sim.replay", &replay)?;
     }
     let key = id()?;
     let sandbox = Session {
@@ -177,8 +190,16 @@ pub(super) fn dispatch(host: &mut Service, op: &str, p: &Value) -> Result<Value>
         "session only supports isolated simulator and inspection methods"
     );
     let params = p.get("params").cloned().unwrap_or_else(|| json!({}));
-    let result = s.service.call(method, &params)?;
+    check_isolated(&params)?;
+    // Once handed to the simulator, a rejected call may have made partial
+    // progress. Consume its sequence number even when no response arrived.
     s.serial += 1;
+    let result = s.service.call(method, &params).with_context(|| {
+        format!(
+            "session {key} now at serial {}, inspect session.list",
+            s.serial
+        )
+    })?;
     Ok(
         json!({"id":key,"serial":s.serial,"revision":s.revision,"ok":result["ok"]!=false,"result":result}),
     )

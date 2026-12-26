@@ -61,12 +61,14 @@ export component Workbench inherits Rectangle {
     private property<bool> small:self.height<660px;
     private property<bool> narrow:self.width<1240px;
     private property<bool> home:data.section=="home";
+    private property<bool> player:data.section=="player";
+    private property<bool> hero:home || player;
     private property<length> gap:narrow ? 16px : 23px;
-    private property<length> rail:narrow ? 166px : 192px;
-    private property<length> aside:narrow ? 290px : min(388px, self.width * 0.246);
+    private property<length> rail:player ? 0px : narrow ? 166px : 192px;
+    private property<length> aside:player ? min(440px, self.width * 0.34) : narrow ? 290px : min(388px, self.width * 0.246);
     private property<length> pad:small ? 15px : 23px;
-    private property<length> header:home ? (small ? 155px : 198px) : (small ? 76px : 91px);
-    private property<length> measure:home ? (small ? 83px : 102px) : 0px;
+    private property<length> header:hero ? (small ? 155px : 198px) : (small ? 76px : 91px);
+    private property<length> measure:player ? 17px : home ? (small ? 83px : 102px) : 0px;
     private property<length> filters:data.tabs.length>0 || data.searching ? 52px : 0px;
     private property<length> start:rail + gap;
     private property<length> main-width:self.width - self.start - aside - 2 * gap;
@@ -78,7 +80,7 @@ export component Workbench inherits Rectangle {
     public function reset-details() {side.content-y=0px;}
     public function focus-query() {search.activate();}
     TouchArea { changed has-hover => { if self.has-hover { Guide.body=""; } } }
-    Rectangle {x:0px;y:0px;width:root.rail;height:parent.height;background:#0c0c0c;
+    if !root.player: Rectangle {x:0px;y:0px;width:root.rail;height:parent.height;background:#0c0c0c;
         Kicker {x:25px;y:root.pad;text:"WORKSPACE";}
         for n[i] in root.data.nav: NavButton {
             x:12px; width:parent.width - 24px;y:root.pad + 35px + i * (root.small ? 45px : 48px) + (i>=5 ? 21px : 0px);
@@ -97,18 +99,18 @@ export component Workbench inherits Rectangle {
         Btn {x:parent.width - 89px;y:2px;width:86px;height:29px;title:root.dirty ? "查看草稿" : "重新载入";tip:"切换到编辑器检查未保存的修改，或从磁盘读取最新文件。";click=>{root.act(root.dirty ? "editor" : "reload","");}}
     }
     head:= Rectangle {x:root.start;y:root.origin;width:root.main-width;height:root.header;clip:true;
-        background:root.home ? #111 : #090909;border-radius:root.home ? 8px : 0px;border-width:root.home ? 1px : 0px;border-color:#444;
-        private property<length> indent:root.home ? (root.narrow ? 19px : 25px) : 0px;
-        if root.home: Image {width:min(parent.width * 0.51, 402px);height:parent.height - 9px;x:parent.width - self.width - 3px;y:4px;source:@image-url("signal.svg");image-fit:contain;}
-        Kicker {x:head.indent;y:root.home ? (root.small ? 14px : 21px) : 0px;text:root.data.caption; color:#aaa;}
-        Label {x:head.indent;y:root.home ? (root.small ? 33px : 48px) : 20px;width:root.home ? parent.width * 0.55 : parent.width - 246px;height:root.small ? 37px : 43px;
-            text:root.data.heading;font-size:root.home ? (root.small ? 27px : 32px) : 25px;font-weight:780;}
-        Label {x:head.indent;y:root.home ? (root.small ? 73px : 92px) : (root.small ? 53px : 60px);width:root.home ? parent.width * 0.53 : parent.width;height:21px;
+        background:root.hero ? #111 : #090909;border-radius:root.hero ? 8px : 0px;border-width:root.hero ? 1px : 0px;border-color:#444;
+        private property<length> indent:root.hero ? (root.narrow ? 19px : 25px) : 0px;
+        if root.hero: Image {width:min(parent.width * 0.51, 402px);height:parent.height - 9px;x:parent.width - self.width - 3px;y:4px;source:root.player ? @image-url("relay.svg") : @image-url("signal.svg");image-fit:contain;}
+        Kicker {x:head.indent;y:root.hero ? (root.small ? 14px : 21px) : 0px;text:root.data.caption; color:#aaa;}
+        Label {x:head.indent;y:root.hero ? (root.small ? 33px : 48px) : 20px;width:root.hero ? parent.width * 0.55 : parent.width - 246px;height:root.small ? 37px : 43px;
+            text:root.data.heading;font-size:root.hero ? (root.small ? 27px : 32px) : 25px;font-weight:780;}
+        Label {x:head.indent;y:root.hero ? (root.small ? 73px : 92px) : (root.small ? 53px : 60px);width:root.player ? parent.width * 0.61 : root.hero ? parent.width * 0.53 : parent.width;height:21px;
             text:root.data.intro;font-size:13px;color:#bbb;}
         for action[i] in root.data.buttons: Btn {
-            x:root.home ? head.indent + i * 125px : parent.width - (root.data.buttons.length - i) * 118px + 6px;
-            y:root.home ? parent.height - self.height - (root.small ? 16px : 25px) : 22px;
-            height:root.small ? 33px : 36px;width:root.home ? 116px : 112px;
+            x:root.hero ? head.indent + i * 125px : parent.width - (root.data.buttons.length - i) * 118px + 6px;
+            y:root.hero ? parent.height - self.height - (root.small ? 16px : 25px) : 22px;
+            height:root.small ? 33px : 36px;width:root.player ? 182px : root.hero ? 116px : 112px;
             glyph:action.glyph;title:action.title;tip:action.tip;outline:!action.active;strong:action.active;click=>{root.act("do",action.key);}
         }
     }
@@ -153,7 +155,7 @@ export component Workbench inherits Rectangle {
         Icon {x:18px;y:16px;width:17px;glyph:"panel";ink:#ccc;}
         Label {x:45px;y:0px;width:parent.width - 98px;height:49px;font-size:14px;font-weight:660;text:root.data.side-title;}
         Btn {x:parent.width - 43px;y:8px;width:33px;glyph:root.data.refresh ? "clock" : "refresh"; size:16px;
-            tip:"从磁盘读取本项目和跨会话的最新任务、战役进度与构建记录。不会覆盖编辑器草稿。";click=>{root.act("do","refresh");}}
+            tip:root.player ? "重新读取当前档位的进度和上一局战报。" : "从磁盘读取本项目和跨会话的最新任务、战役进度与构建记录。不会覆盖编辑器草稿。";click=>{root.act("do","refresh");}}
         Rule {y:48px;}
         side:=ScrollView {x:1px;y:49px;width:parent.width - 2px;height:parent.height - 63px - root.data.actions.length*(root.small ? 39px : 43px) - 12px;horizontal-scrollbar-policy:always-off;
             VerticalLayout {padding-left:18px;padding-right:18px;padding-top:18px;padding-bottom:6px;spacing:11px;

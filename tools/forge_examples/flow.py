@@ -1,7 +1,8 @@
 """Replay the SignalRun campaign in a private, muted, local copy.
 
 Run python -m tools.forge_examples.flow --studio PATH --data PATH.
-Add --graphics for actual campaign games or --write-maps DIR to reproduce
+Add --graphics for source games or --package for a clean standalone playthrough.
+Use --write-maps DIR to reproduce
 the source maps into a new folder. No work is submitted to an existing service.
 """
 from __future__ import annotations
@@ -103,6 +104,9 @@ def playthrough(studio, data, project, slot="qa"):
         last = after["last"]
         require(last["outcome"] == outcome, f"Expected {outcome}, got {last}")
         require(last["reward"] == credit, f"Unexpected credit: {last}")
+        require(after["ok"] == after["settled"], "Match and input checks were mixed")
+        if inputs is not None:
+            require(after["inputsPassed"], "Input aggregate disagrees with the probe")
         require(after["credits"] == state["credits"] + credit, "Wallet and receipt disagree")
         require(last["revision"] == state["projectRevision"] and last["stage"] == state["stage"],
                 "Settlement used a different stage or build")
@@ -113,6 +117,9 @@ def playthrough(studio, data, project, slot="qa"):
 
     query = {"slot": slot}
     with connect(studio, data, project) as call:
+        if project.is_file():
+            for action in ("job.list", "project.index", "pack.build", "session.open"):
+                call(action, reject=True)
         menu = call("flow.status", query)
         require(menu["screen"] == "menu" and menu["level"] == 1, "Expected a fresh profile")
         change(call, menu, "select", "polar", reject=True)
@@ -147,7 +154,7 @@ def playthrough(studio, data, project, slot="qa"):
         require(not replayed["last"]["firstClear"], "Clear counted twice")
     with connect(studio, data, project) as call:
         resumed = call("flow.status", query)
-        require(resumed == {k: v for k, v in replayed.items() if k not in {"ok", "settled", "player"}},
+        require(resumed == {k: v for k, v in replayed.items() if k not in {"ok", "settled", "player", "inputsPassed"}},
                 "Campaign changed across service restart")
         ridge = change(call, resumed, "next")
         require(ridge["stage"] == "ridge" and ridge["screen"] == "briefing", "Wrong stage")
@@ -173,10 +180,21 @@ def playthrough(studio, data, project, slot="qa"):
         require(result["screen"] == "complete" and result["level"] == 4, "Missing completion")
         require(result["credits"] == 220 and not result["canAdvance"], "Wrong final balance")
         require(len({r["ticket"] for r in receipts}) == len(receipts), "Repeated match receipt")
+        # The final scheduled event is deliberately after the match. The real
+        # outcome still counts. Never pretend all input evidence is available.
+        other = {"slot": "incomplete"}
+        test = call("flow.status", other)
+        ended = call("flow.play", dict(other, version=test["version"], frames=500,
+                                         inputs=[dict(frame=440, op="check", widget="surge")]))
+        require(ended["settled"] and ended["last"]["outcome"] == "won"
+                and ended["last"]["reward"] == 100 and ended["ok"]
+                and not ended["inputsPassed"] and not ended["player"]["passed"],
+                "An incomplete input script overrode a real outcome")
+        require(call("flow.status", query)["version"] == result["version"], "Slot leaked")
     return dict(receipts=receipts, controls=controls, credits=result["credits"], level=result["level"], screen=result["screen"])
 
 
-def demonstrate(studio, data, root, game=None, write_maps=None):
+def demonstrate(studio, data, root, game=None, write_maps=None, packed=False):
     """Show that the project digest and published assets exclude profile data."""
     exe, project = prepare(studio, data, root, SAMPLE, game)
     original = hashes(project)
@@ -185,6 +203,17 @@ def demonstrate(studio, data, root, game=None, write_maps=None):
         if write_maps:
             return dict(ok=True, generated=generated)
         base = call("project.index")["revision"]
+        require(call("project.check")["report"], "Project validation is empty")
+        # This is a disposable copy. Removing one map must break the same
+        # project.check action that the author sees inside the native editor.
+        missing = project / "Maps/ridge.map"
+        moved = root / "omitted.map"
+        missing.rename(moved)
+        try:
+            reason = call("project.check", reject=True)["message"]
+            require("ridge.map" in reason, f"Missing stage not diagnosed: {reason}")
+        finally:
+            moved.rename(missing)
         contract = call("flow.describe")
         require(contract["schema"] == 1 and contract["file"] == "flow.json", "Wrong flow contract")
         menu = call("flow.status", {"slot": "edit"})
@@ -207,7 +236,31 @@ def demonstrate(studio, data, root, game=None, write_maps=None):
                     f"Keyboard / mouse acceptance failed: {checked}")
             journeys = sum(len(case["runs"]) for case in checked["cases"])
             require(journeys == 4, "Missing controls at a requested resolution")
-    results = playthrough(exe, data, project) if game else None
+    results = None
+    if packed:
+        standalone = root / "Standalone"
+        standalone.mkdir()
+        installed, package_file = prepare(studio, data, standalone, Path(before["path"]), game)
+        before_bytes = package_file.read_bytes()
+        require(hashlib.sha256(before_bytes).hexdigest() == before["id"], "Unexpected pack")
+        require(not (standalone / "Mods").exists(), "Installed a source project")
+        results = playthrough(installed, data, package_file)
+        require(not (standalone / "Mods").exists(), "Created loose source files")
+        require(package_file.read_bytes() == before_bytes, "Campaign rewrote the package")
+        require(all(x["revision"] == before["id"] for x in results["receipts"]),
+                "Receipt is not bound to the mounted campaign")
+        # Checking an already-open package after replacement must refuse the
+        # next launch even if the saved slot and the client's version still match.
+        with connect(installed, data, package_file) as call:
+            old = call("flow.status")
+            package_file.write_bytes(before_bytes[:-2])
+            try:
+                call("flow.change", dict(version=old["version"], action="continue"), reject=True)
+            finally:
+                package_file.write_bytes(before_bytes)
+            require(call("flow.status") == old, "Invalid mount consumed a version")
+    elif game:
+        results = playthrough(exe, data, project)
     with connect(exe, data, project) as call:
         after = call("pack.build", dict(base=base))
         require(before["id"] == after["id"], "Profile leaked into the published game")
@@ -218,7 +271,7 @@ def demonstrate(studio, data, root, game=None, write_maps=None):
                 f"Unexpected campaign package: {names}")
         require(call("project.index")["revision"] == base and hashes(project) == original,
                 "Campaign play wrote to the project")
-    return dict(ok=True, generated=generated, project=base, package=after["id"],
+    return dict(ok=True, generated=generated, project=base, package=after["id"], packed=packed,
                 scenarios=tests["passed"], journeys=journeys, playthrough=results)
 
 
@@ -229,16 +282,18 @@ def main():
     parser.add_argument("--data", type=Path, required=True)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--graphics", action="store_true")
+    mode.add_argument("--package", action="store_true",
+                      help="exercise the same campaign from the compiled .oreopak alone")
     mode.add_argument("--write-maps", type=Path)
     args = parser.parse_args()
     studio = args.studio.resolve(strict=True)
     data = args.data.resolve(strict=True)
-    game = (args.game or studio.with_name("Oreo.exe")).resolve(strict=True) if args.graphics else None
+    game = (args.game or studio.with_name("Oreo.exe")).resolve(strict=True) if args.graphics or args.package else None
     for key in list(os.environ):
         if key.upper().startswith(("OREO_", "VERA20K_", "RA2_")) and key != "VERA20K_GRAPHICS_API":
             os.environ.pop(key)
     with tempfile.TemporaryDirectory(prefix="Oreo-Flow-") as folder:
-        result = demonstrate(studio, data, Path(folder), game, args.write_maps)
+        result = demonstrate(studio, data, Path(folder), game, args.write_maps, args.package)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

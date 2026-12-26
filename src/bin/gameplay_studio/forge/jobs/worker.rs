@@ -107,8 +107,11 @@ fn execute(
         ensure!(!path.join("cancel").try_exists()?, "job cancelled");
         let method = field(step, "method")?;
         let mut params = step.get("params").cloned().unwrap_or_else(|| json!({}));
-        if method == "pack.build" && params.get("base").is_none() {
-            params["base"] = json!(rev)
+        if method == "pack.build" {
+            previous_package = None;
+            if params.get("base").is_none() {
+                params["base"] = json!(rev);
+            }
         }
         if matches!(
             method,
@@ -161,10 +164,25 @@ fn execute(
             .or_else(|| result["error"].as_str())
             .or_else(|| result["preview"]["report"]["reason"].as_str())
             .map(|s| s.chars().take(320).collect::<String>());
+        let full = match method {
+            "test.suite" | "acceptance.suite" => params.get("draft").is_none(),
+            "pack.inputs" => {
+                params.get("case").is_none()
+                    && previous_package
+                        .as_ref()
+                        .is_some_and(|id| id == &params["id"])
+            }
+            _ => false,
+        };
+        let package = match method {
+            "pack.build" => result["id"].as_str(),
+            "pack.inputs" | "pack.play" | "pack.verify" => params["id"].as_str(),
+            _ => None,
+        };
         let receipt = json!({"index":i,"method":method,"ok":pass,"error":failure,
             "sha256":sha256_hex(&raw),"bytes":raw.len(),"ms":start.elapsed().as_millis() as u64,
             "passed":result["passed"].as_u64(),"total":result["total"].as_u64(),
-            "package":if method=="pack.build"{result["id"].as_str()}else{None}});
+            "package":package,"full":full,"case":params["case"].as_str()});
         status["results"]
             .as_array_mut()
             .context("expected results")?

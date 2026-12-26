@@ -30,7 +30,8 @@ fn main() -> std::process::ExitCode {
                 );
             } else {
                 eprintln!("{e:#}");
-                if std::env::args_os().len() == 1 {
+                if std::env::args_os().len() == 1 || std::env::args_os().any(|a| a == "--campaign")
+                {
                     let _ = oreo_studio::show_startup_error(&format!(
                         "{e:#}\n\n请检查游戏目录下的 Mods 项目及其读写权限。"
                     ));
@@ -59,6 +60,7 @@ fn run() -> anyhow::Result<Option<serde_json::Value>> {
     let mut input = None;
     let mut scenario = None;
     let mut archive = None;
+    let mut campaign = None;
     let mut forge = None;
     let mut data_dir = None;
     let mut map = None;
@@ -66,6 +68,12 @@ fn run() -> anyhow::Result<Option<serde_json::Value>> {
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--mod") => root = Some(PathBuf::from(args.next().context("missing --mod path")?)),
+            Some("--campaign") => {
+                ensure!(campaign.is_none(), "choose one campaign");
+                campaign = Some(PathBuf::from(
+                    args.next().context("missing --campaign FILE.oreopak")?,
+                ));
+            }
             Some("--game") => {
                 launch = Some(PathBuf::from(args.next().context("missing --game path")?))
             }
@@ -145,6 +153,7 @@ fn run() -> anyhow::Result<Option<serde_json::Value>> {
             Some("--help" | "-h") => {
                 println!(
                     "OreoStudio [--mod Mods/Name] [--new] [--game Oreo.exe] [--no-open]\n\
+                    Player: --campaign FILE.oreopak [--game Oreo.exe] [--serve | --rpc FILE]\n\
                     Automation: --json [--describe | --inspect | --check [--draft FILE] | --apply --draft FILE | --maps | --play ID [--frames 180] | --run ID --draft FILE | --scenario FILE [--draft FILE] | --suite [--draft FILE] | --export]\n\
                     Forge: --rpc FILE | --serve (stdio JSON-RPC) | --listen PORT (localhost). Optional --data PATH. Import: --unpack PACKAGE --mod NEW_DIRECTORY.\n\
                     FILE can be - for stdin. --play runs a muted, hidden test. GUI Play asks for a map."
@@ -153,6 +162,56 @@ fn run() -> anyhow::Result<Option<serde_json::Value>> {
             }
             _ => bail!("invalid option: {:?}", arg),
         }
+    }
+    if let Some(path) = campaign {
+        ensure!(
+            web.is_none()
+                && root.is_none()
+                && !demo
+                && !init
+                && input.is_none()
+                && data_dir.is_none()
+                && matches!(action.as_deref(), None | Some("forge" | "--flow-worker")),
+            "--campaign only supports player and flow operations"
+        );
+        let dir = std::env::current_exe()?
+            .canonicalize()?
+            .parent()
+            .context("missing player directory")?
+            .to_owned();
+        let exe = launch
+            .or_else(|| {
+                ["Oreo.exe", "vera20k.exe", "vera20k"]
+                    .into_iter()
+                    .map(|name| dir.join(name))
+                    .find(|p| p.is_file())
+            })
+            .context("未找到配套游戏程序")?
+            .canonicalize()?;
+        ensure!(
+            exe.parent() == Some(dir.as_path()),
+            "请把配套游戏程序放在工坊旁边"
+        );
+        let ws = project::Workspace::campaign(&path, &exe)?;
+        if let Some(entry) = forge {
+            ensure!(
+                matches!(
+                    entry,
+                    project::forge::Entry::Once(_) | project::forge::Entry::Stdio
+                ),
+                "use --rpc or --serve for a campaign"
+            );
+            return project::forge::run(entry, ws, None);
+        }
+        if action.as_deref() == Some("--flow-worker") {
+            return Ok(Some(project::forge::flow::worker(&ws)?));
+        }
+        if json_mode {
+            return Ok(Some(project::forge::flow::run(&ws, "status", &json!({}))?));
+        }
+        let desk = project::forge::desktop::Desktop::player(ws)?;
+        oreo_studio::play_campaign(move |p| desk.dispatch(p))?;
+        return Ok(None);
     }
     let action = action.as_deref().or(json_mode.then_some("--inspect"));
     if let Some(path) = archive {
@@ -195,6 +254,8 @@ fn run() -> anyhow::Result<Option<serde_json::Value>> {
         let sample = mods.join("Breakwater");
         if sample.join("Plugins").is_dir() {
             sample
+        } else if !mods.join("MyMode").exists() && mods.join("SignalRun/Plugins").is_dir() {
+            mods.join("SignalRun")
         } else if !mods.join("MyMode").exists() && mods.join("EngineLab/Plugins").is_dir() {
             mods.join("EngineLab")
         } else {

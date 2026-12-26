@@ -47,6 +47,49 @@ fn stats(v: &Value) -> String {
 impl Desk {
     pub(super) fn play_page(&self, p: &mut Page) {
         let flow = self.flow();
+        if let Some(error) = flow["error"].as_str() {
+            p.heading(
+                "进度读取失败",
+                "CAMPAIGN",
+                "可以打开其他档位，原有记录会保留。",
+            );
+            p.panel(
+                "需要处理",
+                "PROGRESS",
+                "无法载入当前进度",
+                "请检查当前档位和战役定义。",
+            );
+            p.body(&compact(error, 512));
+            p.list("本机档位", "请选择档位", "不同档位的进度分别保存。");
+            for (id, title) in [
+                ("default", "档位一"),
+                ("second", "档位二"),
+                ("third", "档位三"),
+            ] {
+                p.row(
+                    self,
+                    id,
+                    title,
+                    if self.slot == id {
+                        "当前档位"
+                    } else {
+                        "尝试读取此档位的进度"
+                    },
+                    "",
+                    "save",
+                    "切换档位不会覆盖已有进度。",
+                );
+                if self.slot != id && self.selected == id {
+                    p.primary(
+                        &format!("slot/{id}"),
+                        "切换至此档位",
+                        "save",
+                        "保留现有文件，尝试读取其他档位。",
+                    );
+                }
+            }
+            return;
+        }
         if flow["available"] != true {
             p.heading(
                 "选图试玩",
@@ -115,7 +158,7 @@ impl Desk {
         let difficulty = s(&flow["difficulty"]);
         let current = title(&flow["difficulties"], difficulty);
         let subtitle = if running {
-            "战役正在运行，返回工坊后自动刷新进度。".into()
+            "战役正在运行，对局结束后自动刷新进度。".into()
         } else {
             format!(
                 "等级 {}     /     {} 补给     /     {}难度     /     已通关 {} 关",

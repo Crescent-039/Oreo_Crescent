@@ -49,10 +49,53 @@ struct Catalog {
     files: Vec<Item>,
     chunks: Vec<Blob>,
 }
-struct Build {
-    image: Image,
-    names: Vec<String>,
-    descriptor: Value,
+pub(crate) struct Build {
+    pub(super) image: Image,
+    pub(super) names: Vec<String>,
+    pub(super) descriptor: Value,
+}
+
+impl Build {
+    pub(super) fn verify_unchanged(&self, path: &Path) -> Result<()> {
+        open_file(path, Some(field(&self.descriptor, "id")?))
+            .context("conflict: the campaign file changed, reopen it before playing")?;
+        Ok(())
+    }
+}
+
+impl Workspace {
+    pub(crate) fn campaign(path: &Path, game: &Path) -> Result<Self> {
+        ensure!(
+            path.extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("oreopak"))
+                && plain(path)?.is_file(),
+            "请选择本地战役 .oreopak 文件"
+        );
+        let root = path.canonicalize()?;
+        let game = game.canonicalize()?;
+        ensure!(plain(&game)?.is_file(), "请把 Oreo.exe 放在工坊旁边");
+        // The workbench stores content-addressed builds. Preserve that check
+        // at the new process boundary, even if the file changed on launch.
+        let expected = root
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| valid_id(s).is_ok());
+        let package = decode(&root, expected)?;
+        ensure!(
+            package.descriptor["campaign"].is_object(),
+            "此包未定义战役流程"
+        );
+        Ok(Self {
+            root,
+            name: "Campaign".into(),
+            game: Some(game),
+            report_root: None,
+            child: None,
+            trial: None,
+            task: Default::default(),
+            package: Some(package),
+        })
+    }
 }
 fn valid_id(id: &str) -> Result<()> {
     ensure!(
@@ -313,10 +356,13 @@ fn decode(path: &Path, expected: Option<&str>) -> Result<Build> {
         .iter()
         .map(|(name, version)| format!("{name}@{version}"))
         .collect();
-    let descriptor = json!({"id":id,"format":1,"bytes":total,"expanded":expanded,"uniqueBytes":logical,
+    let mut descriptor = json!({"id":id,"format":1,"bytes":total,"expanded":expanded,"uniqueBytes":logical,
         "chunks":chunks.len(),"fileCount":files.len(),"files":files,"loadOrder":names,
         "matchInputs":match_inputs(&image),"matchScope":"compiled mod file list only, excluding separately resolved includes and the engine and map handshake","rules":sha256_hex(&game.bytes),
         "presentation":presentation_inputs(&image),"hud":sha256_hex(&image.files[HUD]),"verified":true});
+    if image.files.contains_key("flow.json") {
+        descriptor["campaign"] = flow::validate_package(&image)?;
+    }
     Ok(Build {
         image,
         names,
@@ -327,7 +373,7 @@ fn decode(path: &Path, expected: Option<&str>) -> Result<Build> {
 fn packages(ws: &Workspace) -> Result<PathBuf> {
     folder(&home(ws)?, "packages")
 }
-fn path(ws: &Workspace, id: &str) -> Result<PathBuf> {
+pub(super) fn path(ws: &Workspace, id: &str) -> Result<PathBuf> {
     valid_id(id)?;
     Ok(packages(ws)?.join(format!("{id}.oreopak")))
 }
@@ -354,7 +400,11 @@ fn build(s: &mut Service, p: &Value) -> Result<Value> {
         validate_directory(&root).map_err(anyhow::Error::msg)?;
         let project = Project::read(&root).map_err(anyhow::Error::msg)?;
         let legacy = source.files.get("rules.lua").map(AsRef::as_ref);
-        let compiled = runtime::compile(&project, legacy).map_err(anyhow::Error::msg)?;
+        let compiled = match flow::owner(&source)? {
+            Some(plugin) => runtime::compile_campaign(&project, legacy, &plugin),
+            None => runtime::compile(&project, legacy),
+        }
+        .map_err(anyhow::Error::msg)?;
         s.packages = Cache {
             sources: hit_key,
             game: compiled.game.into(),
@@ -543,6 +593,20 @@ fn list(ws: &Workspace, p: &Value) -> Result<Value> {
     Ok(json!({"packages":rows,"total":total,"verified":false,"directory":pretty(&root)}))
 }
 
+pub(super) fn map_bytes<'a>(image: &'a Image, map: &str) -> Result<&'a [u8]> {
+    if map == "sample/breakwater.map" {
+        return Ok(preview::SAMPLE);
+    }
+    let rel = map
+        .strip_prefix("project/")
+        .context("expected an included project map or sample")?;
+    Ok(image
+        .files
+        .get(&format!("Maps/{rel}"))
+        .context("map is not in this package")?
+        .as_ref())
+}
+
 pub(super) fn run(s: &mut Service, mode: &str, p: &Value) -> Result<Value> {
     if mode == "list" {
         return list(&s.ws, p);
@@ -555,21 +619,25 @@ pub(super) fn run(s: &mut Service, mode: &str, p: &Value) -> Result<Value> {
     match mode {
         "inputs" => acceptance::published_inputs(&mut s.ws, &archive.image, &archive.names, p),
         "play" => {
-            let map = field(p, "map")?;
-            let frames = number(p, "frames", 1, 3600, 180)? as u32;
-            let bytes = if map == "sample/breakwater.map" {
-                preview::SAMPLE
+            let default;
+            let map = if p.get("map").is_some() {
+                field(p, "map")?
             } else {
-                let rel = map
-                    .strip_prefix("project/")
-                    .context("expected an included project map or sample")?;
-                archive
+                default = archive
                     .image
                     .files
-                    .get(&format!("Maps/{rel}"))
-                    .context("map is not in the package")?
-                    .as_ref()
+                    .keys()
+                    .find_map(|name| {
+                        let rel = name.strip_prefix("Maps/")?;
+                        let ext = rel.rsplit_once('.')?.1;
+                        matches!(ext.to_ascii_lowercase().as_str(), "map" | "mpr" | "yrm")
+                            .then(|| format!("project/{rel}"))
+                    })
+                    .unwrap_or_else(|| "sample/breakwater.map".into());
+                &default
             };
+            let frames = number(p, "frames", 1, 3600, 180)? as u32;
+            let bytes = map_bytes(&archive.image, map)?;
             let player = p
                 .get("player")
                 .map(|v| serde_json::from_value(v.clone()))
@@ -579,9 +647,13 @@ pub(super) fn run(s: &mut Service, mode: &str, p: &Value) -> Result<Value> {
                 frames,
                 bytes,
                 &archive.image,
+                None,
                 player.as_ref(),
                 archive.names,
             )?;
+            if player.is_some() && result["inputsPassed"] != true {
+                result["ok"] = json!(false);
+            }
             result["id"] = json!(id);
             Ok(result)
         }

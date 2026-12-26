@@ -55,6 +55,7 @@ pub(super) fn status(j: &Value) -> &'static str {
         "cancelling" => "正在取消",
         "failed" => "失败",
         "interrupted" => "中断",
+        "corrupt" => "记录受损",
         "queued" => "已提交",
         _ => "未运行",
     }
@@ -213,6 +214,14 @@ impl Page {
             progress: -1,
         });
     }
+    pub fn for_player(mut self) -> WorkView {
+        self.ui.section = "player".into();
+        self.buttons.retain(|b| b.key.starts_with("flow/"));
+        self.actions.retain(|b| {
+            b.key.starts_with("flow/") || b.key.starts_with("slot/") || b.key == "refresh"
+        });
+        self.finish()
+    }
     pub fn finish(mut self) -> WorkView {
         self.ui.actions = model(self.actions);
         self.ui.buttons = model(self.buttons);
@@ -311,6 +320,9 @@ impl Desk {
             "handoff" => "notes",
             _ => "",
         };
+        if self.page == "play" && self.flow()["error"].is_string() {
+            return p;
+        }
         if let Some(err) = self.overview[source]["error"].as_str().or_else(|| {
             self.overview["indexError"]
                 .as_str()

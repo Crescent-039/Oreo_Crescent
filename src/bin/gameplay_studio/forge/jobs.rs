@@ -179,6 +179,7 @@ fn validate(p: &Value) -> Result<bool> {
         let optional = info["optional"]
             .as_array()
             .context("missing method signature")?;
+        sessions::check_isolated(&params)?;
         for name in obj.keys() {
             ensure!(
                 required.iter().chain(optional).any(|field| field == name),
@@ -196,8 +197,30 @@ fn validate(p: &Value) -> Result<bool> {
     Ok(rendered)
 }
 
+fn read_status(dir: &Path) -> Result<Value> {
+    let status = read_json(&dir.join("status.json"), 1 << 20)?;
+    let id = dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .context("job path")?;
+    ensure!(
+        status["id"] == id
+            && status["created"].is_u64()
+            && status["results"]
+                .as_array()
+                .is_some_and(|r| r.len() <= MAX_STEPS)
+            && (active(&status)
+                || matches!(
+                    status["state"].as_str(),
+                    Some("passed" | "failed" | "cancelled" | "interrupted")
+                )),
+        "inconsistent job receipt"
+    );
+    Ok(status)
+}
+
 fn public(dir: &Path) -> Result<Value> {
-    let mut status = read_json(&dir.join("status.json"), 1 << 20)?;
+    let mut status = read_status(dir)?;
     if active(&status) {
         // During initial handoff the parent has not necessarily spawned yet.
         // A running owner always holds this file until the terminal receipt.
@@ -205,10 +228,15 @@ fn public(dir: &Path) -> Result<Value> {
         if (status["worker"].is_number() || now().saturating_sub(stamp) > 30_000)
             && let Some(_lock) = acquire(dir, "owner.lock")?
         {
-            status = read_json(&dir.join("status.json"), 1 << 20)?;
+            status = read_status(dir)?;
             if active(&status) {
                 status["state"] = json!("interrupted");
                 status["error"] = json!("worker stopped before publishing the terminal receipt");
+                status["ok"] = json!(false);
+                status["ended"] = json!(now());
+                // The owner lock is held until this is durable. A severely
+                // delayed worker can no longer start a job we offered to retry.
+                atomic(dir, "status.json", &status)?;
             }
         }
         if active(&status) && dir.join("cancel").try_exists()? {
@@ -218,8 +246,27 @@ fn public(dir: &Path) -> Result<Value> {
     Ok(status)
 }
 
+fn inspect(dir: &Path) -> Value {
+    public(dir).unwrap_or_else(|e| {
+        // Keep an unreadable entry inspectable without rewriting the original
+        // evidence or taking the rest of the queue down with it.
+        let owner = dir.join("owner.lock").exists()
+            && acquire(dir, "owner.lock").is_ok_and(|l| l.is_none());
+        json!({"id":dir.file_name().and_then(|n|n.to_str()),"state":"corrupt",
+            "label":"任务记录受损","ownerActive":owner,"results":[],"ok":false,"saved":false,
+            "error":format!("{e:#}").chars().take(450).collect::<String>()})
+    })
+}
+
+fn occupied(status: &Value) -> bool {
+    active(status) || (status["state"] == "corrupt" && status["ownerActive"] == true)
+}
+
 fn list(ws: &Workspace) -> Result<Vec<Value>> {
-    let dir = directory(ws)?;
+    list_from(&directory(ws)?)
+}
+
+fn list_from(dir: &Path) -> Result<Vec<Value>> {
     let mut jobs = Vec::new();
     for entry in fs::read_dir(&dir)? {
         let entry = entry?;
@@ -227,11 +274,10 @@ fn list(ws: &Workspace) -> Result<Vec<Value>> {
             continue;
         }
         let path = entry.path();
-        ensure!(plain(&path)?.is_dir(), "invalid job directory");
-        if !path.join("status.json").try_exists()? {
+        if !plain(&path).is_ok_and(|m| m.is_dir()) {
             continue;
         }
-        let mut row = public(&path)?;
+        let mut row = inspect(&path);
         let mut grades = serde_json::Map::new();
         for receipt in row["results"].as_array().into_iter().flatten() {
             let Some(method) = receipt["method"].as_str() else {
@@ -242,6 +288,12 @@ fn list(ws: &Workspace) -> Result<Vec<Value>> {
                 .or_insert_with(|| json!({"ok":true,"count":0}));
             if receipt["ok"] != true {
                 grade["ok"] = json!(false);
+            }
+            // Do not promote older unscoped receipts, partial cases or a
+            // test of an arbitrary package to a full saved-project grade.
+            grade["full"] = json!(grade["full"] != false && receipt["full"] == true);
+            if grade["package"].is_string() && grade["package"] != receipt["package"] {
+                grade["full"] = json!(false);
             }
             grade["count"] = json!(grade["count"].as_u64().unwrap_or_default() + 1);
             if receipt["total"].is_number() {
@@ -315,7 +367,7 @@ fn submit(s: &Service, request: &Value, parent: Option<&str>) -> Result<Value> {
         return Ok(out);
     }
     ensure!(
-        list(&s.ws)?.iter().filter(|v| active(v)).count() < MAX_ACTIVE,
+        list(&s.ws)?.iter().filter(|v| occupied(v)).count() < MAX_ACTIVE,
         "queue full, inspect job.list"
     );
     let rev = field(request, "base")?;
@@ -340,7 +392,7 @@ pub(super) fn run(s: &Service, op: &str, p: &Value) -> Result<Value> {
         "describe" => Ok(
             json!({"steps":MAX_STEPS,"active":MAX_ACTIVE,"headless":HEADLESS,"graphics":GRAPHICS,
             "other":["sim.*","player.*"],"lanes":{"simulation":2,"graphics":1},
-            "states":["queued","waiting","working","cancelling","cancelled","failed","passed","interrupted"],
+            "states":["queued","waiting","working","cancelling","cancelled","failed","passed","interrupted","corrupt"],
             "usage":"Use base and optional edits+candidate. key deduplicates identical submissions. Poll job.status. Each step is {method,params?}. pack.build defaults to the pinned revision; use id=$build for a following pack.verify/play. job.retry replays the original input in a fresh worker. Local recipes and results may contain private draft source."}),
         ),
         "submit" => submit(s, p, None),
@@ -349,16 +401,18 @@ pub(super) fn run(s: &Service, op: &str, p: &Value) -> Result<Value> {
             let limit = number(p, "limit", 1, 256, 36)? as usize;
             let mut jobs = list(&s.ws)?;
             let total = jobs.len();
-            let running = jobs.iter().filter(|v| active(v)).count();
+            let running = jobs.iter().filter(|v| occupied(v)).count();
             jobs.truncate(limit);
             Ok(json!({"jobs":jobs,"total":total,"active":running}))
         }
         _ => {
             let id = field(p, "id")?;
             let dir = location(&s.ws, id)?;
+            if op == "status" {
+                return Ok(inspect(&dir));
+            }
             let status = public(&dir)?;
             match op {
-                "status" => Ok(status),
                 "result" => {
                     let index = number(p, "step", 0, (MAX_STEPS - 1) as u64, 0)? as usize;
                     let summary = &status["results"][index];
@@ -394,5 +448,37 @@ pub(super) fn run(s: &Service, op: &str, p: &Value) -> Result<Value> {
                 _ => bail!("unknown job operation"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn isolates_corrupt_workers_and_persists_abandoned_jobs() {
+        let queue = tempfile::tempdir().unwrap();
+        let path = queue.path().join("a".repeat(32));
+        let broken = queue.path().join("b".repeat(32));
+        fs::create_dir(&path).unwrap();
+        fs::create_dir(&broken).unwrap();
+        atomic(
+            &path,
+            "status.json",
+            &json!({"id":"a".repeat(32),"state":"queued",
+            "created":0,"results":[]}),
+        )
+        .unwrap();
+        fs::write(broken.join("status.json"), b"{").unwrap();
+        let lock = acquire(&path, "owner.lock").unwrap().unwrap();
+        assert_eq!(public(&path).unwrap()["state"], "queued");
+        drop(lock);
+        let rows = list_from(queue.path()).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().any(|r| r["state"] == "corrupt"));
+        assert!(rows.iter().any(|r| r["state"] == "interrupted"));
+        assert_eq!(read_status(&path).unwrap()["state"], "interrupted");
+        assert_eq!(fs::read(broken.join("status.json")).unwrap(), b"{");
+        assert!(!rows.iter().any(occupied));
     }
 }

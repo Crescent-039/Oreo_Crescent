@@ -25,7 +25,9 @@ def require(condition, message):
 @contextlib.contextmanager
 def connect(studio, data, project, *, game=None):
     """A fresh service for the project. Only the caller may advance its world."""
-    command = [studio, "--mod", project, "--data", data, "--serve"]
+    command = ([studio, "--campaign", project, "--serve"] if project.is_file()
+               and project.suffix.lower() == ".oreopak" else
+               [studio, "--mod", project, "--data", data, "--serve"])
     if game is not None:
         command.extend(["--game", game])
     with subprocess.Popen(command,
@@ -61,10 +63,15 @@ def connect(studio, data, project, *, game=None):
 def prepare(studio, data, root, sample, game=None):
     """Copy only the program and the example. Never launch in an installation."""
     exe = root / "OreoStudio.exe"
-    project = root / "Mods" / sample.name
     shutil.copyfile(studio, exe)
     shutil.copymode(studio, exe)
-    shutil.copytree(sample, project)
+    if sample.is_file() and sample.suffix.lower() == ".oreopak":
+        project = root / "Campaigns" / "Playable.oreopak"
+        project.parent.mkdir()
+        shutil.copyfile(sample, project)
+    else:
+        project = root / "Mods" / sample.name
+        shutil.copytree(sample, project)
     if game is not None:
         shutil.copy2(game, root / "Oreo.exe")
         for name in ("dxcompiler.dll", "RenderAssets", "RenderFilters", "languages"):

@@ -17,7 +17,11 @@ pub(super) fn start(ws: &Workspace, p: &Value) -> Result<Value> {
     );
     let input = serde_json::to_vec(&json!({"slot":slot_name(p)?,"version":version}))?;
     let mut child = Command::new(std::env::current_exe()?)
-        .arg("--mod")
+        .arg(if ws.package.is_some() {
+            "--campaign"
+        } else {
+            "--mod"
+        })
         .arg(&ws.root)
         .arg("--game")
         .arg(game)
@@ -111,6 +115,57 @@ fn battle(
 ) -> Result<ResultData> {
     let map = &s.campaign.stage(&s.slot.profile.stage)?.map;
     let plugin = &s.campaign.plugin;
+    if let Some(pkg) = &ws.package {
+        use vera20k_core::sim::gameplay_sdk::compiled;
+        let rules = compiled::campaign_match(
+            s.image
+                .files
+                .get(compiled::GAME)
+                .context("missing compiled rules")?,
+            plugin,
+            &s.slot.profile.context(&s.campaign)?,
+        )
+        .map_err(anyhow::Error::msg)?;
+        s.image.files.insert(compiled::GAME.into(), rules.into());
+        s.image.files.remove("flow.json");
+        let bytes = pack::map_bytes(&s.image, map)?;
+        let mut instance = Workspace {
+            root: ws.root.clone(),
+            name: ws.name.clone(),
+            game: ws.game.clone(),
+            task: Default::default(),
+            child: None,
+            trial: None,
+            package: None,
+            report_root: Some(ws.output()?),
+        };
+        if let Some(n) = frames {
+            let script = inputs
+                .map(|input| -> Result<_> {
+                    Ok(preview::controls::Script {
+                        plugin: plugin.clone(),
+                        size: [1280, 720],
+                        inputs: serde_json::from_value(input.clone())?,
+                    })
+                })
+                .transpose()?;
+            let result = instance.play_compiled(
+                map,
+                n,
+                bytes,
+                &s.image,
+                None,
+                script.as_ref(),
+                pkg.names.clone(),
+            )?;
+            if script.is_some() {
+                *player = Some(result["probe"]["player"].clone());
+            }
+            return report(&result, map);
+        }
+        instance.launch_compiled(map, None, bytes, &s.image, None, None, pkg.names.clone())?;
+        return wait_for_match(ws, s, &mut instance, map);
+    }
     let mut data = s.image.json(plugin, "data")?;
     data["flow"] = s.slot.profile.context(&s.campaign)?;
     let file = s.image.role(plugin, "data")?.to_owned();
@@ -137,6 +192,15 @@ fn battle(
     let doc = Document::read(&instance.root)?;
     instance.staged_check(&doc)?;
     instance.launch_campaign(&doc, map)?;
+    wait_for_match(ws, s, &mut instance, map)
+}
+
+fn wait_for_match(
+    ws: &Workspace,
+    s: &Session,
+    instance: &mut Workspace,
+    map: &str,
+) -> Result<ResultData> {
     // Losing the GUI must not lose the running match or interrupt settlement.
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{}", s.view(ws)?);
@@ -145,6 +209,10 @@ fn battle(
     loop {
         let result = instance.status()?;
         if result["running"] == false {
+            ensure!(
+                ws.package.is_none() || result["compiled"] == true,
+                "本局未载入指定成品包"
+            );
             return report(&result, map);
         }
         thread::sleep(Duration::from_millis(150));
@@ -173,7 +241,7 @@ fn settlement_lock(ws: &Workspace) -> Result<File> {
 pub(super) fn play(ws: &Workspace, p: &Value, frames: Option<u32>) -> Result<Value> {
     ensure!(
         ws.game.is_some() && ws.report_root.is_none(),
-        "flow.play requires a playable source project"
+        "flow.play requires an offline project or a mounted campaign"
     );
     let (mut s, ticket) = {
         let _guard = transaction::lock(ws)?;
@@ -197,7 +265,11 @@ pub(super) fn play(ws: &Workspace, p: &Value, frames: Option<u32>) -> Result<Val
     let guard = settlement_lock(ws);
     let verified = played.and_then(|report| {
         ensure!(guard.is_ok(), "conflict: project busy during settlement");
-        transaction::snapshot(ws, &s.revision)?;
+        if let Some(pkg) = &ws.package {
+            pkg.verify_unchanged(&ws.root)?;
+        } else {
+            transaction::snapshot(ws, &s.revision)?;
+        }
         Ok(report)
     });
     let receipt = verified.unwrap_or_else(|e| ResultData {
@@ -214,8 +286,16 @@ pub(super) fn play(ws: &Workspace, p: &Value, frames: Option<u32>) -> Result<Val
     let mut result = s.view(ws)?;
     result["ok"] = json!(settled);
     result["settled"] = json!(settled);
-    if let Some(player) = player {
-        result["player"] = player;
+    if let Some(inputs) = p.get("inputs").and_then(Value::as_array) {
+        let evidence = player.unwrap_or(Value::Null);
+        result["inputsPassed"] = json!(
+            evidence["passed"] == true
+                && evidence["size"] == json!([1280, 720])
+                && evidence["steps"]
+                    .as_array()
+                    .is_some_and(|rows| rows.len() == inputs.len())
+        );
+        result["player"] = evidence;
     }
     Ok(result)
 }

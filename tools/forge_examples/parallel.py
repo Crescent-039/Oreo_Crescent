@@ -64,6 +64,11 @@ def example(studio, data, root, game=None):
         call("session.save", dict(id=player), reject=True)
         call("session.call", dict(id=a, method="project.apply"), reject=True)
         call("session.call", dict(id=a, method="system.shutdown"), reject=True)
+        replay = dict(record=dict(setup=dict(draft={})))
+        call("session.call", dict(id=a, method="sim.replay", params=replay), reject=True)
+        call("session.call", dict(id=player, method="player.open",
+                                   params=dict(map=MAP, draft={})), reject=True)
+        call("job.submit", dict(base=base, steps=[step("sim.replay", **replay)]), reject=True)
         ask(a, 0, "sim.open", map=MAP, seed=13)
         ask(b, 0, "sim.open", map=MAP, seed=17)
         left = ask(a, 1, "sim.step", frames=16)
@@ -73,6 +78,11 @@ def example(studio, data, root, game=None):
         require(left["frame"] == 16 and right["frame"] == 42 and
                 left["revision"] != right["revision"], "Wrong simulation snapshots")
         checkpoint = call("session.save", dict(id=a, serial=3))["checkpoint"]
+        # Dispatch failures consume the serial. Preflight refusals above do not.
+        call("session.call", dict(id=b, serial=2, method="sim.step",
+                                   params=dict(frames=-1)), reject=True)
+        call("session.call", dict(id=b, serial=2, method="sim.status"), reject=True)
+        require(ask(b, 3, "sim.status")["frame"] == 42, "Unexpected progress after invalid step")
         call("session.close", dict(id=b))
         require(len(call("session.list")["sessions"]) == 2, "Wrong room closed")
         print("PASS 2 isolated candidates, conflict detection, player scope, stale serial", flush=True)
@@ -84,6 +94,7 @@ def example(studio, data, root, game=None):
         same = call("job.submit", spec)
         require(job["id"] == same["id"] and same["reused"], "Duplicate job was started")
         call("job.submit", dict(spec, label="changed"), reject=True)
+        call("job.submit", dict(base=base, steps=[step("test.suite", draft={})]), reject=True)
         build = call("job.submit", dict(layout, key="worker-b", label="candidate package",
                      steps=[step("pack.build"), step("pack.verify", id="$build")]))
         # Hang up without waiting for either worker.

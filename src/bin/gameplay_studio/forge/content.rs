@@ -72,6 +72,9 @@ pub(super) fn digest(parts: impl IntoIterator<Item = impl AsRef<[u8]>>) -> Strin
 impl Image {
     pub fn read(ws: &Workspace) -> Result<Self> {
         let doc = Document::read(&ws.root)?;
+        Self::with_document(ws, &doc)
+    }
+    pub(in super::super) fn with_document(ws: &Workspace, doc: &Document) -> Result<Self> {
         let mut files = Self::default();
         for plugin in &doc.plugins {
             let folder = field(plugin, "folder")?;
@@ -91,7 +94,7 @@ impl Image {
         for (k, v) in &doc.files {
             files.put(path_key(k)?, v.as_slice().into())?;
         }
-        for rel in ws.extra(&doc, true)? {
+        for rel in ws.extra(doc, true)? {
             let key = path_key(&rel)?;
             if !files.files.contains_key(&key) {
                 let path = ws.root.join(rel);

@@ -105,7 +105,34 @@ fn order(v: &mut &[u8]) -> Result<Order, String> {
     Ok(list)
 }
 pub fn compile(project: &Project, legacy: Option<&[u8]>) -> Result<Records, String> {
-    let rules = project.bundle(legacy)?.ok_or("need gameplay plugins")?;
+    compile_project(project, legacy, None)
+}
+
+/// Reserve a single typed, offline-only input on a named rules plugin. A
+/// normal package has no slot. Running a campaign as a plain mod uses nil.
+pub fn compile_campaign(
+    project: &Project,
+    legacy: Option<&[u8]>,
+    owner: &str,
+) -> Result<Records, String> {
+    if !project.plugins.iter().any(|p| {
+        p.id == owner
+            && p.simulation.is_some()
+            && p.data.is_object()
+            && p.data.get("flow").is_none()
+    }) {
+        return Err("campaign requires one rules owner with a free flow field".into());
+    }
+    compile_project(project, legacy, Some(owner))
+}
+fn compile_project(
+    project: &Project,
+    legacy: Option<&[u8]>,
+    campaign: Option<&str>,
+) -> Result<Records, String> {
+    let rules = project
+        .bundle_for(legacy, campaign)?
+        .ok_or("need gameplay plugins")?;
     let ids = project
         .plugins
         .iter()
@@ -148,6 +175,60 @@ pub fn decode_game(v: &[u8]) -> Result<Game, String> {
         bytes: v.to_vec(),
     })
 }
+pub(super) fn flow_slot(owner: &str) -> Result<String, String> {
+    if !key(owner) || owner == "oreo.legacy" {
+        return Err("invalid campaign owner".into());
+    }
+    Ok(format!(
+        "-- oreo-flow-v1 {owner}\nlocal sdk_flow_data=nil\n"
+    ))
+}
+
+/// Only bind the compiler's exact preamble, before framework or author text.
+/// Use the normal data validator and encoder. The result is a private, fully
+/// validated record for this match. Neither the installed package nor the
+/// loaded HUD, visibility metadata or plugin registration order is changed.
+pub fn campaign_match(
+    bytes: &[u8],
+    owner: &str,
+    payload: &serde_json::Value,
+) -> Result<Vec<u8>, String> {
+    if !payload.is_object() {
+        return Err("campaign context must be a data object".into());
+    }
+    super::check_value(payload, 0)?;
+    let game = decode_game(bytes)?;
+    if !game.plugins.iter().any(|(id, _)| id == owner) {
+        return Err("campaign owner not registered".into());
+    }
+    let mut header = Vec::new();
+    header.extend_from_slice(NATIVE_LUA_TAG);
+    header.extend_from_slice(GAMEPLAY_HEADER);
+    header.extend_from_slice(super::mode::Vision::read(&game.bytes).line().as_bytes());
+    let rest = game
+        .bytes
+        .strip_prefix(header.as_slice())
+        .and_then(|b| b.strip_prefix(flow_slot(owner).ok()?.as_bytes()))
+        .ok_or("no matching campaign input, rebuild the package")?;
+    let mut data = String::from("local sdk_flow_data=");
+    super::lua_value(payload, &mut data);
+    if data.len() > 64 << 10 {
+        return Err("campaign context exceeds 64 KiB".into());
+    }
+    let mut out = Vec::new();
+    push(
+        &mut out,
+        &serde_json::to_vec(&game.plugins).map_err(|e| e.to_string())?,
+    );
+    out.extend_from_slice(&header);
+    out.extend_from_slice(data.as_bytes());
+    out.push(b'\n');
+    out.extend_from_slice(rest);
+    let bytes = frame(false, &out)?;
+    decode_game(&bytes)?;
+    Ok(bytes)
+}
+
 pub fn decode_hud(v: &[u8], expected: &[(String, String)]) -> Result<Vec<Hud>, String> {
     let mut v = body(true, v)?;
     let list = order(&mut v)?;
@@ -216,6 +297,32 @@ mod tests {
         (tmp, records)
     }
 
+    #[test]
+    fn gameplay_sdk_campaign_only_accepts_matching_unbound_slot_and_data() {
+        let (tmp, regular) = sample();
+        let owner = "lab.shield";
+        let project = Project::read(tmp.path()).unwrap();
+        let original = compile_campaign(&project, None, owner).unwrap();
+        let payload =
+            serde_json::json!({"stage":"relay","text":"\\\"\nend) -- ","stats":{"goal":128}});
+        let a = campaign_match(&original.game, owner, &payload).unwrap();
+        let b = campaign_match(&original.game, owner, &payload).unwrap();
+        assert_eq!(a, b);
+        assert_ne!(a, original.game);
+        let before = decode_game(&original.game).unwrap();
+        let after = decode_game(&a).unwrap();
+        assert_eq!(after.plugins, before.plugins);
+        assert_eq!(regular.hud, original.hud);
+        assert_eq!(
+            super::super::mode::Vision::read(&before.bytes).line(),
+            super::super::mode::Vision::read(&after.bytes).line()
+        );
+        assert!(campaign_match(&regular.game, owner, &payload).is_err());
+        assert!(campaign_match(&a, owner, &payload).is_err());
+        assert!(campaign_match(&original.game, "other", &payload).is_err());
+        assert!(campaign_match(&original.game, owner, &serde_json::json!({"bad":null})).is_err());
+        assert!(campaign_match(&original.game, owner, &serde_json::json!([1, 2])).is_err());
+    }
     #[test]
     fn rejects_corruption_mixed_sources_and_incompatible_hud() {
         let (source, r) = sample();

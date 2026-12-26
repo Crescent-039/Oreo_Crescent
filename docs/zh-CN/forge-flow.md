@@ -6,18 +6,36 @@
 
 把整个 `SignalRun` 目录复制到程序目录的 `Mods` 下。按 [工坊开发指南](forge.md) 配好游戏数据。打开工程的游戏流程，选择已解锁的关卡、难度和装备，点击主按钮进入对局。完成后回到工坊查看战报、首通奖励和下一关。工坊可以在战斗期间关闭，独立的本机进程会继续等候结算。重新打开同一个工程即可看到状态。
 
-直接试玩一张地图、F5、场景和 `pack.play` 使用示例的教学预设，均不会改动进度。只有从游戏流程启动的对局会获得本局的关卡、难度和装备参数。流程运行依赖**源工程**和配套的工坊、游戏程序。发布包保留 `flow.json` 供读取，`pack.play` 只用于单张地图的发布校验。
+直接试玩一张地图、F5、场景和 `pack.play` 使用示例的教学预设，均不会改动进度。只有从游戏流程启动的对局会获得本局的关卡、难度和装备参数。`pack.play` 用于单张地图的发布校验。
+
+### 只拿成品包玩战役
+
+在「构建产物」选择包，等待校验后点击「打开战役菜单」。工坊另开一个原生窗口，读入这个版本自己的关卡和难度。也可以将 `pack.build` 输出的 `.oreopak` 文件改名为 `SignalRun.oreopak`，放到配套客户端的 `Campaigns` 目录。以下命令从程序目录运行，适合没有源工程和 `Mods` 文件夹的机器。
+
+```powershell
+.\OreoStudio.exe --campaign .\Campaigns\SignalRun.oreopak
+.\OreoStudio.exe --campaign .\Campaigns\SignalRun.oreopak --json
+.\OreoStudio.exe --campaign .\Campaigns\SignalRun.oreopak --serve
+```
+
+第一条打开战役菜单。第二条输出默认档位，第三条通过标准输入输出提供 `flow.describe`、`flow.status`、`flow.change`、`flow.play` 和 `system.shutdown`。成品包入口不启动网络监听，也不提供工程和任务操作。游戏程序和工坊须放在同一个目录，保留客户端运行库、资源与指向本机游戏数据的 `config.toml`。菜单支持 `1–4` 切换页面、`Esc` 返回关卡、`F5` 刷新状态。
+
+成品包只包含编译规则、界面、流程定义及玩法资源。开局时将已验证的本局参数放入规则中该插件专用的预留位置，临时副本只服务这一局。启动和结算时重新核对包摘要。请只运行可信来源的玩法包，摘要验证不鉴定作者身份。
+
+### 复测示例工程
 
 在仓库根目录运行下列命令，可以在临时工程复测，原工程、正式客户端和已有进度保持不变。
 
 ```powershell
 python -m tools.forge_examples.flow --studio D:/Oreo/OreoStudio.exe --data D:/GameData
 python -m tools.forge_examples.flow --studio D:/Oreo/OreoStudio.exe --data D:/GameData --graphics
+python -m tools.forge_examples.flow --studio D:/Oreo/OreoStudio.exe --data D:/GameData --package
 python -m tools.forge_examples.flow --studio D:/Oreo/OreoStudio.exe --data D:/GameData --write-maps D:/NewMaps
 ```
 
 - 第一条复建两张地图并比较内容，验证难度参数、冲突拒绝、档位隔离、场景和发布包。
 - `--graphics` 需要图形设备和同目录的 `Oreo.exe`，也可以用 `--game` 指定配套游戏程序。它还会在两个分辨率检查鼠标和快捷键，用真实的隐藏静音单机验证退出、首通、重复挑战、进程重启、失败重试、升级和换装。检查输出中的 `playthrough.receipts` 和 `playthrough.controls`。
+- `--package` 额外准备没有源工程的运行目录，使用编译包重复同一条战役路线。逐局核验包摘要、跨进程恢复、档位锁和奖励，并测试包被替换的情形。
 - `--write-maps` 用 [map.generate](forge-maps.md) 复建 `ridge.map` 和 `polar.map` 到不存在的新目录。两张图的地形、单位、路径约束和种子见 [map_recipe](../../tools/forge_examples/flow.py)。首关复用工坊自带的 `sample/breakwater.map`。
 
 ## 让 AI 操作
@@ -53,7 +71,7 @@ python -m tools.forge_examples.flow --studio D:/Oreo/OreoStudio.exe --data D:/Ga
 }
 ```
 
-步骤通过游戏自己的输入处理和 HUD 执行。`command` 和 `arg` 用来核对发出的指令。`player.passed`、`player.steps` 和 `player.size` 记录实际输入结果，和 `last.outcome` 分开判断。一个任务可能在最后一步执行前结束。此时仍按真实战果结算，自动化应同时检查操控是否全部通过。
+步骤通过游戏自己的输入处理和 HUD 执行。`command` 和 `arg` 用来核对发出的指令。`player.passed`、`player.steps` 和 `player.size` 记录实际输入结果，和 `last.outcome` 分开判断。一个任务可能在最后一步执行前结束。此时仍按真实战果结算，自动化应同时检查 `inputsPassed`。只有实际分辨率、每一步和步骤总数都匹配时，此项才为真。没有指定输入脚本时不返回此项。
 
 - 分辨率固定为 1280×720，支持 1 至 64 个步骤，帧号严格递增，必须在 1 和 `frames - 1` 之间。
 - 可用 `check`、`key`、`click`、`move`、`drag`。按键限单个英文字母或数字。可以核对按钮、可见性、启用状态和文案。更多示例见 [鼠标用例](../../examples/gameplay/SignalRun/Acceptance/panel.json) 和 [快捷键用例](../../examples/gameplay/SignalRun/Acceptance/keys.json)。
@@ -126,6 +144,7 @@ local equipped = profile and profile.equipped
 ## 进度与恢复
 
 - 缺省档位为 `default`。工程通常把进度保存到 `StudioOutput/Forge/<工程名>/Flows/flow-<id>-v<season>/slot-<slot>/progress.json`，特殊工程名会使用 `ForgeById` 目录。只查询新档位不会创建进度文件。`season` 默认 1，修改不兼容的关卡或物品 ID 时可增加 `season` 建新档。
+- 在 `--campaign` 下进度位于程序旁的 `StudioOutput/Players/<包摘要>/Flows/flow-<id>-v<season>/slot-<slot>/progress.json`。同一文件改名不会丢失进度。换成不同内容的新包会建立独立进度。某个档位损坏时可以直接切到其他档位，原始文件会保留。
 - 每局启动前校验工程和档位版本，保存唯一票据并独占该档位。另一个工坊进程可以查看进度，不能同时修改同一个档位。收到 `-32009` 或等待超时后先查询 `flow.status`。持续查看运行中状态需用另一个工坊进程，同一服务上的请求串行处理。
 - 只有关联的单机进程、地图、战报、脚本健康状态、退出码和启动时的工程版本都通过检查时才结算。每个站点首次胜利发一次奖励，换难度、重复试玩和重复提交同一版本都不会重复领钱。中途退出或异常中断不会继续推演比赛。协调进程丢失后，重新查询会提示中断，可以重试。
 - 档案属于本地开发数据。多人不共享进度，也不提供防止本机用户直接改文件的保证。`pack.build` 与工程导出携带流程定义，排除个人档案、输入日志和测试用例。分发时请使用导出内容，保留自己的 `StudioOutput` 在本机。

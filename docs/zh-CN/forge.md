@@ -13,7 +13,7 @@
 
 准备配套的 `OreoStudio.exe` 和 `Oreo.exe`。把 [AegisLab](../../examples/gameplay/AegisLab)、[EngineLab](../../examples/gameplay/EngineLab) 和 [SignalRun](../../examples/gameplay/SignalRun) 复制到两者同级的 `Mods` 文件夹，把 [forge.ps1](../../tools/forge.ps1) 放在程序旁边。在 `config.toml` 的 `[paths]` 中指定本机的 `ra2_dir`。仅查询 SDK、编辑、静态检查和打包不需要游戏进程。运行真实模拟、读取战区素材和图形测试需要游戏数据。
 
-以下命令在程序目录运行。`AegisLab` 是棱镜重坦对战，`EngineLab` 是电弧、技能和行为树实验场，`SignalRun` 是三关连续战役。
+以下命令在程序目录运行。`AegisLab` 是棱镜重坦对战，`EngineLab` 是电弧、技能和行为树实验场，`SignalRun` 是三关连续战役。要试玩编译后的战役，从工作台「构建产物」里选择并打开，或者使用 `.\OreoStudio.exe --campaign .\Campaigns\SignalRun.oreopak`。详见[独立战役入口](forge-flow.md#只拿成品包玩战役)。
 
 ```powershell
 .\forge.ps1 start -Project AegisLab

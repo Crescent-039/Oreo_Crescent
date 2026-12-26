@@ -58,6 +58,8 @@ pub struct Workspace {
     // nor its caller. Keep reports beside the source so their IDs remain valid.
     report_root: Option<PathBuf>,
     task: forge::jobs::Task,
+    // A standalone campaign is read only and can never enter the editor.
+    package: Option<forge::Package>,
     child: Option<preview::Preview>,
     trial: Option<std::thread::JoinHandle<Result<Value>>>,
 }
@@ -313,6 +315,7 @@ impl Workspace {
             game,
             report_root: None,
             task: Default::default(),
+            package: None,
             child: None,
             trial: None,
         })
@@ -445,6 +448,9 @@ impl Workspace {
         }
     }
     fn staged_check(&self, doc: &Document) -> Result<String> {
+        if check_path(&self.root, Path::new("flow.json"), true)? {
+            forge::flow::validate(&forge::content::Image::with_document(self, doc)?)?;
+        }
         let staging = self.validation_dir(&std::env::temp_dir())?;
         for (p, v) in &doc.files {
             put_file(staging.path(), p, v)?;
@@ -460,7 +466,12 @@ impl Workspace {
     }
     fn output(&self) -> Result<PathBuf> {
         let parent = self.root.parent().unwrap();
-        let parent = if parent
+        let parent = if self.package.is_some() {
+            self.game
+                .as_deref()
+                .and_then(Path::parent)
+                .context("missing player folder")?
+        } else if parent
             .file_name()
             .is_some_and(|v| v.eq_ignore_ascii_case("Mods"))
         {

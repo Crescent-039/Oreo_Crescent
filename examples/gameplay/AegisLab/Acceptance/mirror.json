@@ -4,7 +4,10 @@
   "targets": [
     "lab.aegis/@layout/mirror",
     "lab.aegis/commands/mirror",
-    "lab.aegis/abilities/Mirror"
+    "lab.aegis/abilities/Mirror",
+    "lab.aegis/@layout/name",
+    "lab.aegis/@layout/mirrorCD",
+    "lab.aegis/@layout/overloadActive"
   ],
   "plugin": "lab.aegis",
   "map": "project/range.map",
@@ -34,6 +37,25 @@
       "text": "Z   反射  25",
       "command": "mirror",
       "arg": 0
+    },
+    {
+      "frame": 7,
+      "op": "check",
+      "widget": "name",
+      "text": "棱镜重坦"
+    },
+    {
+      "frame": 8,
+      "op": "check",
+      "widget": "mirrorCD",
+      "command": "mirror",
+      "enabled": false
+    },
+    {
+      "frame": 9,
+      "op": "check",
+      "widget": "overloadActive",
+      "visible": false
     },
     {
       "frame": 10,
@@ -77,8 +99,7 @@
       "actor": "pilot",
       "metric": "cooldown",
       "name": "Mirror",
-      "op": "gt",
-      "value": 0
+      "value": 136
     },
     {
       "frame": 16,

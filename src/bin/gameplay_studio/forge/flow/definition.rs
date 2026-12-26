@@ -246,6 +246,9 @@ impl Campaign {
             "plugin {} must have an object data role. The flow key is reserved for private matches",
             self.plugin
         );
+        self.check_maps(image)
+    }
+    pub(super) fn check_maps(&self, image: &content::Image) -> Result<()> {
         let mut maps = BTreeSet::new();
         for stage in &self.stages {
             if !maps.insert(&stage.map) {

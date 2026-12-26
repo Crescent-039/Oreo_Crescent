@@ -6,7 +6,9 @@ use std::{path::Path, time::Instant};
 mod actions;
 mod pages;
 mod play;
+mod player;
 mod reports;
+pub use player::play_campaign;
 mod view;
 use view::*;
 
@@ -75,7 +77,7 @@ impl Desk {
                 && self.current.as_ref().is_none_or(|q| q.method == "overview"
                     || matches!(
                         q.method.as_str(),
-                        "catalog.query" | "job.status" | "job.result"
+                        "catalog.query" | "job.status" | "job.result" | "pack.details"
                     )),
             "正在处理上一个操作，请稍候。"
         );
@@ -110,7 +112,7 @@ impl Desk {
     fn latest(&self, method: &str) -> Option<&Value> {
         self.jobs().iter().find(|j| {
             j["revision"] == self.base()
-                && j["grades"][method].is_object()
+                && j["grades"][method]["full"] == true
                 && !matches!(s(&j["state"]), "cancelled" | "interrupted")
         })
     }
@@ -200,17 +202,10 @@ impl Desk {
                 "成品包完整性",
                 vec![param("pack.verify", json!({"id":arg}))],
             ),
-            "pack-play" => {
-                let map = arr(&self.index()["maps"])
-                    .first()
-                    .and_then(Value::as_str)
-                    .map(|n| format!("project/{n}"))
-                    .unwrap_or_else(|| "sample/breakwater.map".into());
-                (
-                    "成品包实机检查",
-                    vec![param("pack.play", json!({"id":arg,"map":map,"frames":120}))],
-                )
-            }
+            "pack-play" => (
+                "成品包实机检查",
+                vec![param("pack.play", json!({"id":arg,"frames":120}))],
+            ),
             _ => bail!("未知测试操作"),
         };
         Ok(result)
@@ -313,7 +308,10 @@ impl Studio {
                         self.desk.picture = 0;
                         w.invoke_desk_side();
                     }
-                    "job.status" | "catalog.query" if fresh => {
+                    "pack.menu" => {
+                        w.set_feedback("已启动独立战役窗口    ·    使用成品包专属进度".into());
+                    }
+                    "job.status" | "catalog.query" | "pack.details" if fresh => {
                         self.desk.info = v.clone();
                     }
                     "pack.diff" if fresh => {

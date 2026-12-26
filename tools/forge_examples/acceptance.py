@@ -51,6 +51,13 @@ def exercise(studio, game, data, work, quick=False):
         blocker = {k: widget[k] for k in ("anchor", "x", "y", "w", "h")}
         blocker.update(id="glass", kind="panel", background="#00000000", color="#00000000")
         mutations = [
+            ("cooldown", dict(op="set", target="lab.aegis/abilities/Mirror",
+                              path="/cooldown", expected=145, value=144), "state"),
+            ("caption", dict(op="set", target="lab.aegis/@layout/name",
+                             path="/text", expected="棱镜重坦", value="错误名称"), "caption_mismatch"),
+            ("visible", dict(op="set", target="lab.aegis/@layout/overloadActive",
+                             path="/show_if", expected="house.overheated",
+                             value="house.mirroring"), "unexpected_visible_widget"),
             ("wrong", wrong, "command_mismatch"),
             ("missing", dict(op="remove", target=MIRROR, expected=widget), "widget_not_visible"),
             ("covered", dict(op="create", target="lab.aegis/@layout/glass",
@@ -99,6 +106,8 @@ def exercise(studio, game, data, work, quick=False):
             candidate = call("pack.inputs", dict(base=base, id=package["id"]))
             write_json(work / "pack-inputs.json", candidate)
             require(candidate["ok"] and not candidate["stateAssertions"], "Published dispatch failed")
+            require(all(c["seed"] == 20261226 for c in candidate["cases"]),
+                    "Package dispatch ignored the acceptance seed")
             # Build the wrong package in a separate copy, with the exact
             # same acceptance documents and map, outside the apply gate.
             rogue = work / "Mods/IncorrectBinding"

@@ -18,6 +18,30 @@ pub(in super::super) fn validate(image: &content::Image) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn owner(image: &content::Image) -> Result<Option<String>> {
+    image
+        .files
+        .get("flow.json")
+        .map(|raw| Ok(Campaign::read(raw)?.plugin))
+        .transpose()
+}
+
+pub(super) fn validate_package(image: &content::Image) -> Result<Value> {
+    use vera20k_core::sim::gameplay_sdk::compiled;
+    let campaign = Campaign::read(image.files.get("flow.json").context("此包未定义战役流程")?)?;
+    campaign.check_maps(image)?;
+    compiled::campaign_match(
+        image.files.get(compiled::GAME).context("没有规则文件")?,
+        &campaign.plugin,
+        &json!({}),
+    )
+    .map_err(anyhow::Error::msg)?;
+    Ok(
+        json!({"id":campaign.id, "title":campaign.title, "season":campaign.season,
+        "stages":campaign.stages.len(), "difficulties":campaign.difficulties.len()}),
+    )
+}
+
 fn slot_name(p: &Value) -> Result<&str> {
     let name = if p.get("slot").is_some() {
         field(p, "slot")?
@@ -43,15 +67,23 @@ impl Session {
             "campaign edits require the original workspace"
         );
         let name = slot_name(p)?.to_owned();
-        let image = content::Image::read(ws)?;
-        let revision = image.revision();
+        let (image, revision) = if let Some(pkg) = &ws.package {
+            pkg.verify_unchanged(&ws.root)?;
+            (pkg.image.clone(), field(&pkg.descriptor, "id")?.to_owned())
+        } else {
+            let image = content::Image::read(ws)?;
+            let rev = image.revision();
+            (image, rev)
+        };
         let campaign = Campaign::read(
             image
                 .files
                 .get("flow.json")
                 .context("no flow.json in project")?,
         )?;
-        campaign.check(&image)?;
+        if ws.package.is_none() {
+            campaign.check(&image)?;
+        }
         let slot = Slot::open(ws, &campaign, &name)?;
         ensure!(
             slot.profile.version(&revision)? == field(p, "version")?,
@@ -75,6 +107,11 @@ impl Session {
 
 fn status(ws: &Workspace, p: &Value) -> Result<Value> {
     let name = slot_name(p)?;
+    if let Some(pkg) = &ws.package {
+        let c = Campaign::read(pkg.image.files.get("flow.json").context("没有战役定义")?)?;
+        let profile = Slot::query(ws, &c, name)?;
+        return profile.response(&c, field(&pkg.descriptor, "id")?, true);
+    }
     if !check_path(&ws.root, Path::new("flow.json"), true)? {
         return Ok(json!({"available":false,"slot":name,"running":false,"canPlay":false}));
     }

@@ -13,6 +13,19 @@ impl Desktop {
     pub(crate) fn open(ws: &Workspace, data: Option<PathBuf>) -> Result<Self> {
         let root = ws.root.clone();
         let game = ws.game.clone();
+        Self::spawn(move || Workspace::open(&root, game.as_deref(), false), data)
+    }
+
+    pub(crate) fn player(ws: Workspace) -> Result<Self> {
+        ensure!(ws.package.is_some(), "missing campaign");
+        let mut mounted = Some(ws);
+        Self::spawn(move || mounted.take().context("campaign was closed"), None)
+    }
+
+    fn spawn(
+        mut open: impl FnMut() -> Result<Workspace> + Send + 'static,
+        data: Option<PathBuf>,
+    ) -> Result<Self> {
         let (tx, input) = mpsc::sync_channel::<Value>(2);
         let (output, rx) = mpsc::channel();
         std::thread::Builder::new()
@@ -22,10 +35,7 @@ impl Desktop {
                 while let Ok(body) = input.recv() {
                     let answer = (|| -> Result<Value> {
                         if service.is_none() {
-                            service = Some(Service::new(
-                                Workspace::open(&root, game.as_deref(), false)?,
-                                data.clone(),
-                            ));
+                            service = Some(Service::new(open()?, data.clone()));
                         }
                         request(service.as_mut().context("workbench unavailable")?, &body)
                     })();
@@ -185,11 +195,67 @@ fn summary(s: &mut Service, p: &Value) -> Result<Value> {
     Ok(response)
 }
 
+// Never expose a process launcher through the network or stdio API. The
+// native picker's only input is the selected digest. Resolve it locally.
+fn campaign_window(s: &mut Service, args: &Value) -> Result<Value> {
+    object(args, "id")?;
+    let id = field(args, "id")?;
+    let p = pack::path(&s.ws, id)?;
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let game =
+        s.ws.game
+            .as_deref()
+            .context("未找到配套的游戏程序")?
+            .canonicalize()?;
+    ensure!(
+        game.parent() == exe.parent(),
+        "请把配套的游戏程序放在工坊旁边"
+    );
+    let details = s.call("pack.verify", args)?;
+    ensure!(details["campaign"].is_object(), "该成品包没有战役");
+    let mut child = Command::new(exe)
+        .arg("--campaign")
+        .arg(p)
+        .arg("--game")
+        .arg(game)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("无法打开战役窗口")?;
+    std::thread::Builder::new()
+        .name("campaign-player".into())
+        .spawn(move || {
+            let _ = child.wait();
+        })?;
+    Ok(json!({"id":id,"started":true}))
+}
+
 fn request(s: &mut Service, p: &Value) -> Result<Value> {
     let method = field(p, "method")?;
     let args = &p["params"];
+    if s.ws.package.is_some() {
+        return match method {
+            "flow.start" => flow::run(&s.ws, "start", args),
+            "flow.status" | "flow.change" => s.call(method, args),
+            _ => bail!("战役菜单不支持编辑器操作"),
+        };
+    }
     match method {
         "overview" => summary(s, args),
+        "pack.menu" => campaign_window(s, args),
+        "pack.details" => {
+            // Only inspect the selected package. Do not unpack every historical
+            // build while refreshing the list or mix in the live project's maps.
+            let id = field(args, "id")?;
+            Ok(match s.call("pack.verify", args) {
+                Ok(v) => json!({"id":id,"verified":true,"fileCount":v["fileCount"],
+                    "expanded":v["expanded"],"campaign":v["campaign"]}),
+                Err(e) => {
+                    json!({"id":id,"verified":false,"error":format!("{e:#}").chars().take(650).collect::<String>()})
+                }
+            })
+        }
         "flow.start" => flow::run(&s.ws, "start", args),
         "job.result" => {
             let mut receipt = s.call(method, args)?;

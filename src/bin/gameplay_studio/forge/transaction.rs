@@ -18,6 +18,12 @@ pub(super) fn folder(root: &Path, leaf: &str) -> Result<PathBuf> {
 }
 pub(super) fn home(ws: &Workspace) -> Result<PathBuf> {
     let output = ws.output()?;
+    if let Some(package) = &ws.package {
+        return folder(
+            &folder(&output, "Players")?,
+            field(&package.descriptor, "id")?,
+        );
+    }
     // Studio accepts project names such as Demo~1. Never use those as
     // archive components or alias a normal project named after the digest.
     if content::name(&ws.name).is_err() {

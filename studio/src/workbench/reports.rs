@@ -4,6 +4,10 @@ fn reason(err: &str) -> &str {
     match err {
         "widget_not_visible" => "控件缺失或不可见",
         "widget_occluded" => "操作位置被其他控件遮挡",
+        "unexpected_visible_widget" => "应当隐藏的控件仍在显示",
+        "widget_not_interactive" => "该控件仅供显示，不能点击",
+        "hotkey_shadowed" => "快捷键由其他控件优先接收",
+        "world_label_not_screen_widget" => "世界标签无法按屏幕控件检查",
         "widget_clipped" => "控件超出画面",
         "caption_mismatch" => "显示文字不符",
         "widget_enabled_mismatch" => "可用状态不符",
@@ -116,7 +120,7 @@ impl Desk {
         );
         let glyph = match s(&j["state"]) {
             "passed" => "check",
-            "failed" | "interrupted" => "info",
+            "failed" | "interrupted" | "corrupt" => "info",
             "cancelled" => "stop",
             _ => "clock",
         };
@@ -282,7 +286,7 @@ impl Desk {
         for j in self.jobs() {
             let show = match self.sub.as_str() {
                 "active" => active(j),
-                "failed" => matches!(s(&j["state"]), "interrupted" | "failed"),
+                "failed" => matches!(s(&j["state"]), "interrupted" | "failed" | "corrupt"),
                 "passed" => j["state"] == "passed",
                 _ => true,
             };
@@ -342,6 +346,14 @@ impl Desk {
             job_name(j),
             &format!("{tag}    ·    {}", status(j)),
         );
+        if j["state"] == "corrupt" {
+            p.body(&format!(
+                "无法读取此任务的记录。文件已保留，其他任务可以正常使用。\n\n{}\n\n任务编号  {}",
+                s(&j["error"]),
+                s(&j["id"])
+            ));
+            return;
+        }
         p.fact("版本", &abbreviated(&j["revision"]), s(&j["revision"]));
         p.fact(
             "完成进度",
@@ -658,14 +670,56 @@ impl Desk {
                     "选定起点后，再选择第二个版本。",
                 );
             } else {
-                p.body("文件出现在此列表只表示已生成。完整性和实际操作需分别验证。");
-                if !arr(&self.index()["cases"]).is_empty() {
-                    p.primary(
-                        &format!("run/pack-inputs/{id}"),
-                        "验收成品包操作",
-                        "click",
-                        "使用独立目标在成品包上重放鼠标与按键，不插入测试脚本。",
+                if self.info["id"] != id {
+                    p.body("正在读取成品包并核对文件…");
+                    return;
+                }
+                if self.info["verified"] != true {
+                    p.body(&format!(
+                        "此包未通过校验。可以重新构建或选择其他版本。\n\n{}",
+                        compact(s(&self.info["error"]), 410)
+                    ));
+                    p.action(
+                        &format!("run/pack-check/{id}"),
+                        "记录校验结果",
+                        "check",
+                        "生成独立记录，方便定位问题。",
                     );
+                    return;
+                }
+                let campaign = &self.info["campaign"];
+                p.fact(
+                    "文件校验",
+                    &format!("{} 项通过", int(&self.info["fileCount"])),
+                    "已核对内容摘要、规则和界面数据。玩家操作与实机运行需另行验证。",
+                );
+                let can_open = campaign.is_object() && self.data()["playable"] == true;
+                if campaign.is_object() {
+                    p.fact("战役", s(&campaign["title"]), s(&campaign["title"]));
+                    p.body(&format!(
+                        "{} 关   /   {} 种难度\n成品包使用独立进度，和源工程分开保存。",
+                        int(&campaign["stages"]),
+                        int(&campaign["difficulties"])
+                    ));
+                    if can_open {
+                        p.primary(
+                            &format!("campaign/{id}"),
+                            "打开战役菜单",
+                            "play",
+                            "从当前成品包打开独立窗口。选择档位、关卡和装备后再开局。",
+                        );
+                    }
+                } else {
+                    p.body("已完成文件校验。请继续检查成品包中的实际操作。");
+                }
+                if !arr(&self.index()["cases"]).is_empty() {
+                    let k = format!("run/pack-inputs/{id}");
+                    let tip = "使用独立目标在成品包上重放鼠标与按键，不插入测试脚本。";
+                    if can_open {
+                        p.action(&k, "验收成品包操作", "click", tip)
+                    } else {
+                        p.primary(&k, "验收成品包操作", "click", tip)
+                    }
                 }
                 p.action(
                     &format!("run/pack-check/{id}"),

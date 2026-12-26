@@ -81,6 +81,7 @@ impl Studio {
         d.select(id, w);
         match d.page.as_str() {
             "jobs" => d.call("job.status", json!({"id":id}))?,
+            "builds" => d.call("pack.details", json!({"id":id}))?,
             "catalog" => d.call("catalog.query", json!({"target":id}))?,
             _ => {}
         }
@@ -186,6 +187,16 @@ impl Studio {
                     .call("pack.diff", json!({"id":self.desk.baseline,"other":arg}))?;
             }
             "extract" => self.desk.call("pack.extract", json!({"id":arg}))?,
+            "campaign" => {
+                ensure!(
+                    self.desk.selected == arg
+                        && self.desk.info["id"] == arg
+                        && self.desk.info["campaign"].is_object(),
+                    "请重新选择要启动的成品包"
+                );
+                self.desk.call("pack.menu", json!({"id":arg}))?;
+                w.set_feedback("正在核对成品包并打开战役".into());
+            }
             "slot" => {
                 self.desk.slot = arg.into();
                 self.desk.overview["flow"] = Value::Null;

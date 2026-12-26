@@ -308,7 +308,16 @@ impl Workspace {
                 )
             })
             .collect();
-        self.launch_folder(tmp, id, frames, plan, player, plugins, campaign)
+        self.launch_folder(
+            tmp,
+            id,
+            frames,
+            plan,
+            plan.map(|p| p.seed),
+            player,
+            plugins,
+            campaign,
+        )
     }
 
     fn ready_to_launch(&mut self) -> Result<()> {
@@ -322,19 +331,42 @@ impl Workspace {
         Ok(())
     }
 
-    pub(super) fn play_compiled(
+    pub(super) fn launch_compiled(
         &mut self,
         id: &str,
-        frames: u32,
+        frames: Option<u32>,
         bytes: &[u8],
         records: &forge::content::Image,
+        seed: Option<u32>,
         player: Option<&Script>,
         plugins: Vec<String>,
     ) -> Result<Value> {
         self.ready_to_launch()?;
         let tmp = self.offline_folder(bytes)?;
         records.stage(&tmp.path().join("Mods").join(&self.name))?;
-        self.launch_folder(tmp, id, Some(frames), None, player, plugins, false)?;
+        self.launch_folder(
+            tmp,
+            id,
+            frames,
+            None,
+            seed,
+            player,
+            plugins,
+            frames.is_none(),
+        )
+    }
+
+    pub(super) fn play_compiled(
+        &mut self,
+        id: &str,
+        frames: u32,
+        bytes: &[u8],
+        records: &forge::content::Image,
+        seed: Option<u32>,
+        player: Option<&Script>,
+        plugins: Vec<String>,
+    ) -> Result<Value> {
+        self.launch_compiled(id, Some(frames), bytes, records, seed, player, plugins)?;
         let mut result = self.await_exit(frames)?;
         if let Some(script) = player {
             let input = &result["probe"]["player"];
@@ -343,10 +375,9 @@ impl Workspace {
                 && input["steps"]
                     .as_array()
                     .is_some_and(|r| r.len() == script.inputs.len());
+            // Input coverage and the game outcome are independent. Package
+            // QA requires both. Campaign progress uses the real outcome.
             result["inputsPassed"] = json!(passed);
-            if !passed {
-                result["ok"] = json!(false)
-            }
         }
         ensure!(
             result["compiled"] == true,
@@ -361,6 +392,7 @@ impl Workspace {
         id: &str,
         frames: Option<u32>,
         plan: Option<&Trial>,
+        seed: Option<u32>,
         player: Option<&Script>,
         plugins: Vec<String>,
         campaign: bool,
@@ -380,12 +412,12 @@ impl Workspace {
                 replace_file(&tmp.path().join(file), profile.as_bytes())?;
             }
         }
-        if let Some(trial) = plan {
+        if let Some(seed) = seed {
             let spawn = tmp.path().join("spawn.ini");
             let sample = fs::read_to_string(&spawn)? == studio_session::offline(true);
             replace_file(
                 &spawn,
-                studio_session::offline_seed(sample, trial.seed).as_bytes(),
+                studio_session::offline_seed(sample, seed).as_bytes(),
             )?;
         }
         studio_session::validate(tmp.path(), exe)?;

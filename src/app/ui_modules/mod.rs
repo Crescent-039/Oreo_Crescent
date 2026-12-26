@@ -963,6 +963,7 @@ pub(crate) fn render_frame(state: &mut AppState) {
                 match_state.input.cursor_y as i32,
             ];
             hud.mirror_pause(match_state.debug_pause);
+            hud.observe_controls(state.external_launch.trial.controls_active());
             hud.update(&view, viewport, at, ms);
             for bytes in hud.take_packets() {
                 match ui
