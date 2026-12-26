@@ -1,5 +1,102 @@
 use super::*;
 
+const SLOTS: [(&str, &str); 3] = [
+    ("default", "档位一"),
+    ("second", "档位二"),
+    ("third", "档位三"),
+];
+
+pub(super) fn slot_title(name: &str) -> &str {
+    SLOTS
+        .iter()
+        .find(|(id, _)| *id == name)
+        .map(|(_, title)| *title)
+        .unwrap_or(name)
+}
+
+fn slot<'a>(flow: &'a Value, id: &str) -> &'a Value {
+    arr(&flow["slots"])
+        .iter()
+        .find(|p| p["slot"] == id)
+        .unwrap_or(&Value::Null)
+}
+
+fn slot_info(row: &Value) -> (String, &'static str) {
+    if row["error"].is_string() {
+        return ("无法读取，原始文件已保留".into(), "需检查");
+    }
+    if row["empty"] == true {
+        return ("尚未开始，可从第一关进入".into(), "新进度");
+    }
+    if !row.is_object() {
+        return ("切换后读取此档位".into(), "预备");
+    }
+    let tag = if row["running"] == true {
+        "进行中"
+    } else if row["cleared"] == row["total"] {
+        "已通关"
+    } else {
+        "可继续"
+    };
+    (
+        format!(
+            "{}    ·    {}    ·    {}/{} 关    ·    {} 补给",
+            s(&row["title"]),
+            s(&row["difficulty"]),
+            int(&row["cleared"]),
+            int(&row["total"]),
+            int(&row["credits"])
+        ),
+        tag,
+    )
+}
+
+fn briefing(p: &mut Page, flow: &Value, id: &str) {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
+    let v = &flow["briefingMap"];
+    if v["map"] != id {
+        return;
+    }
+    let (width, height) = (int(&v["width"]), int(&v["height"]));
+    if !(1..=640).contains(&width) || !(1..=320).contains(&height) {
+        return;
+    }
+    let Ok(gray) = STANDARD.decode(s(&v["gray"])) else {
+        return;
+    };
+    if gray.len() != (width * height) as usize {
+        return;
+    }
+    let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(width as u32, height as u32);
+    for (p, tone) in pixels.make_mut_bytes().chunks_exact_mut(3).zip(gray) {
+        p.fill(tone)
+    }
+    p.ui.image = Image::from_rgb8(pixels);
+    p.ui.has_image = true;
+    let theater = match s(&v["theater"]) {
+        "TEMPERATE" => "温带",
+        "SNOW" => "雪地",
+        "URBAN" => "城市",
+        "NEWURBAN" => "新城市",
+        "DESERT" => "沙漠",
+        "LUNAR" => "月面",
+        s => s,
+    };
+    p.ui.image_title = format!(
+        "{}    /    {} × {}{}",
+        theater,
+        int(&v["mapWidth"]),
+        int(&v["mapHeight"]),
+        if v["start"] == true {
+            "    /    ◇ 起点"
+        } else {
+            ""
+        }
+    )
+    .into();
+}
+
 fn result(v: &Value) -> &'static str {
     match s(&v["outcome"]) {
         "won" => "胜利",
@@ -61,21 +158,14 @@ impl Desk {
             );
             p.body(&compact(error, 512));
             p.list("本机档位", "请选择档位", "不同档位的进度分别保存。");
-            for (id, title) in [
-                ("default", "档位一"),
-                ("second", "档位二"),
-                ("third", "档位三"),
-            ] {
+            for (id, title) in SLOTS {
+                let (summary, tag) = slot_info(slot(flow, id));
                 p.row(
                     self,
                     id,
                     title,
-                    if self.slot == id {
-                        "当前档位"
-                    } else {
-                        "尝试读取此档位的进度"
-                    },
-                    "",
+                    &summary,
+                    if self.slot == id { "当前档位" } else { tag },
                     "save",
                     "切换档位不会覆盖已有进度。",
                 );
@@ -131,6 +221,7 @@ impl Desk {
             );
             p.body("需要教学、关卡选择和战后解锁时，可以打开示例项目 SignalRun。");
             if !self.selected.is_empty() {
+                briefing(p, flow, &format!("project/{}", self.selected));
                 p.primary(
                     &format!("map/{}", &self.selected),
                     "试玩此图",
@@ -176,7 +267,29 @@ impl Desk {
             "先选一张地图，再进入不结算奖励的独立对局。",
             false,
         );
-        if flow["canAdvance"] == true && !running {
+        // The primary action must always target the stage in the briefing.
+        // Never silently start the previous stage from a preview or slot picker.
+        let preview = !self.selected.is_empty() && self.selected != stage;
+        let can_select = arr(&flow["stages"])
+            .iter()
+            .any(|v| v["id"] == self.selected && v["unlocked"] == true);
+        if tab != "stages" || (preview && !can_select) {
+            p.button(
+                "section/play",
+                "返回当前关卡",
+                "right",
+                "回到当前档位的任务简报，不启动对局。",
+                true,
+            );
+        } else if preview && !running {
+            p.button(
+                &format!("flow/select/{}", self.selected),
+                "选为当前关卡",
+                "check",
+                "切换到右侧简报中的关卡，再点击开始。",
+                true,
+            );
+        } else if flow["canAdvance"] == true && !running {
             p.button(
                 "flow/next",
                 "下一关",
@@ -232,13 +345,16 @@ impl Desk {
                         "shield",
                         s(&o["description"]),
                     );
-                    if id
+                    let selected = id
                         == if self.selected.is_empty() {
                             difficulty
                         } else {
                             self.selected.as_str()
-                        }
-                    {
+                        };
+                    if let Some(row) = p.rows.last_mut() {
+                        row.active = selected;
+                    }
+                    if selected {
                         p.panel(
                             "难度详情",
                             "CHALLENGE",
@@ -380,25 +496,26 @@ impl Desk {
             }
             "profile" => {
                 p.list("本机档位", "暂无进度", "选择空档位可从教学开始。");
-                for (id, name) in [
-                    ("default", "档位一"),
-                    ("second", "档位二"),
-                    ("third", "档位三"),
-                ] {
+                for (id, name) in SLOTS {
                     let current = id == self.slot;
+                    let (summary, tag) = slot_info(slot(flow, id));
                     p.row(
                         self,
                         id,
                         name,
-                        if current {
-                            title(&flow["stages"], stage)
-                        } else {
-                            "切换后读取此档位的进度"
-                        },
-                        if current { "正在使用" } else { "预备" },
+                        &summary,
+                        if current { "正在使用" } else { tag },
                         "save",
-                        "每个档位分别保存难度、已通关关卡、购买记录和装备状态。",
+                        "分别保存难度、通关记录、补给与装备。再次打开时会沿用上次选择的档位。",
                     );
+                    if let Some(row) = p.rows.last_mut() {
+                        row.active = id
+                            == if self.selected.is_empty() {
+                                self.slot.as_str()
+                            } else {
+                                self.selected.as_str()
+                            };
+                    }
                 }
                 if self.selected.is_empty() || self.slot == self.selected {
                     p.panel(
@@ -437,11 +554,22 @@ impl Desk {
                         "显示当前档案的只读信息。",
                     );
                 } else {
+                    let selected = slot(flow, &self.selected);
+                    if selected["error"].is_string() {
+                        p.panel(
+                            "档案状态",
+                            "LOCAL SLOT",
+                            "此档位无法读取",
+                            "当前档案保持不变，受损文件已保留。",
+                        );
+                        p.body(s(&selected["error"]));
+                        return;
+                    }
                     p.panel(
                         "切换档案",
                         "LOCAL SLOT",
                         "切换本地档位",
-                        "当前进度会自动保留。未使用的档位将从第一关开始。",
+                        &slot_info(selected).0,
                     );
                     if !running {
                         p.primary(
@@ -459,7 +587,15 @@ impl Desk {
                 } else {
                     &self.selected
                 };
-                p.list("任务序列", "没有关卡", "请检查战役定义。");
+                p.list(
+                    if flow["finished"] == true {
+                        "任务序列    /    全部通关"
+                    } else {
+                        "任务序列"
+                    },
+                    "没有关卡",
+                    "请检查战役定义。",
+                );
                 for (i, o) in arr(&flow["stages"]).iter().enumerate() {
                     let id = s(&o["id"]);
                     let status = if o["unlocked"] != true {
@@ -510,6 +646,9 @@ impl Desk {
                         s(&o["title"]),
                         s(&o["objective"]),
                     );
+                    if o["unlocked"] == true {
+                        briefing(p, flow, s(&o["map"]));
+                    }
                     p.fact(
                         "地图",
                         s(&o["map"]).rsplit('/').next().unwrap_or(""),
@@ -525,15 +664,17 @@ impl Desk {
                         "首次胜利自动领取，相同关卡重试不会重复获得。",
                     );
                     let mut body = s(&o["briefing"]).to_owned();
-                    if last["stage"] == id {
-                        let detail = format!(
-                            "{}  ·  {} 帧  ·  +{} 补给",
+                    if last["stage"] == id && !running {
+                        p.ui.settlement = format!(
+                            "上局{}    /    {} 帧    /    +{} 补给",
                             result(last),
                             int(&last["frames"]),
                             int(&last["reward"])
-                        );
-                        p.fact("上次结算", result(last), &detail);
-                        body = format!("{detail}\n{}\n\n{body}", s(&last["reason"]));
+                        )
+                        .into();
+                        if matches!(s(&last["outcome"]), "lost" | "failed" | "interrupted") {
+                            body = format!("{}\n\n{body}", s(&last["reason"]));
+                        }
                     }
                     if o["unlocked"] != true {
                         body += &format!("\n\n需要通关\n{}", needs(o, "requires", &flow["stages"]));
@@ -570,4 +711,44 @@ impl Desk {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn briefing_action_targets_only_the_visible_mission() {
+    use slint::Model;
+    let mut desk = Desk::new();
+    desk.page = "play".into();
+    desk.slot = "default".into();
+    desk.overview = json!({"flow":{
+        "available":true, "stage":"a","canPlay":true,"playLabel":"Start",
+        "stages":[{"id":"a","map":"project/a.map","unlocked":true},
+                  {"id":"b","map":"project/b.map","unlocked":true},
+                  {"id":"c","map":"project/c.map","unlocked":false}],
+        "last":{"stage":"a","outcome":"won","frames":240,"reward":100}
+    }});
+    let view = |desk: &Desk| {
+        let mut page = Page::default();
+        desk.play_page(&mut page);
+        page.for_player()
+    };
+    let key = |v: &WorkView| {
+        assert_eq!(v.buttons.row_count(), 1);
+        v.buttons.row_data(0).unwrap().key.to_string()
+    };
+    let first = view(&desk);
+    assert_eq!(key(&first), "flow/start");
+    assert!(first.settlement.contains("240") && first.settlement.contains("+100"));
+    desk.selected = "b".into();
+    let other = view(&desk);
+    assert_eq!(key(&other), "flow/select/b");
+    assert!(other.settlement.is_empty());
+    assert_eq!(other.actions.row_data(0).unwrap().key, "flow/select/b");
+    desk.selected = "c".into();
+    let locked = view(&desk);
+    assert_eq!(key(&locked), "section/play");
+    assert_eq!(locked.actions.row_count(), 0);
+    desk.sub = "profile".into();
+    desk.selected = "second".into();
+    assert_eq!(key(&view(&desk)), "section/play");
 }

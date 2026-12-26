@@ -13,7 +13,7 @@ export struct WorkView {
     nav:[Item], metrics:[Item], tabs:[Item], buttons:[Item], rows:[WorkRow],
     list-title:string, empty:string, hint:string, side-title:string, side-heading:string,
     side-sub:string, body:string, facts:[Item], actions:[Item], searching:bool, query:string,
-    image:image, has-image:bool, image-title:string, label:string,
+    image:image, has-image:bool, image-title:string, label:string, settlement:string,
     refresh:bool, outdated:bool, has-more:bool,
 }
 
@@ -161,11 +161,16 @@ export component Workbench inherits Rectangle {
             VerticalLayout {padding-left:18px;padding-right:18px;padding-top:18px;padding-bottom:6px;spacing:11px;
                 if root.data.label!="": Kicker {text:root.data.label;}
                 Text {text:root.data.side-heading;wrap:word-wrap;color:white;font-weight:750;font-size:19px;vertical-stretch:0;}
+                if root.data.settlement!="": Rectangle {
+                    height:32px;background:#ededed;border-radius:3px;
+                    Label {x:10px;y:0px;width:parent.width - 20px;height:parent.height;font-size:13px;font-weight:650;color:#111;text:root.data.settlement;}
+                    Hot {title:"上局战报";tip:"这是上次完成本关时的结果。重复挑战不会再次领取首通补给。";mouse-cursor:help;}
+                }
                 if root.data.side-sub!="": Text {text:root.data.side-sub;wrap:word-wrap;font-size:13px;color:#b7b7b7;vertical-stretch:0;}
                 if root.data.has-image: Rectangle {
-                    height:root.aside*0.52;clip:true; background:black;border-radius:3px;
+                    height:root.data.section=="play" || root.player ? root.aside*(root.small ? 0.34 : 0.43) - (root.data.settlement!="" ? 26px : 0px) : root.aside*0.52;clip:true; background:black;border-radius:3px;
                     Image {x:0px;y:0px;width:parent.width;height:parent.height;source:root.data.image;image-fit:contain;}
-                    Hot {title:root.data.image-title;tip:"点击放大本次实机测试截图，按 Esc 返回。";clicked=>{root.act("do","zoom");}}
+                    Hot {title:root.data.image-title;tip:root.data.section=="play" || root.player ? "点击放大静态地图预览。按 Esc 返回，实际通行与单位位置以游戏为准。" : "点击放大本次实机测试截图，按 Esc 返回。";clicked=>{root.act("do","zoom");}}
                 }
                 if root.data.has-image: Mono {height:17px;text:root.data.image-title;font-size:12px;}
                 if root.data.facts.length>0: Rectangle {

@@ -45,7 +45,7 @@ impl Desk {
     fn new() -> Self {
         Self {
             page: "home".into(),
-            slot: "default".into(),
+            slot: String::new(),
             reload: true,
             ..Default::default()
         }
@@ -96,6 +96,13 @@ impl Desk {
     }
     fn base(&self) -> &str {
         s(&self.index()["revision"])
+    }
+    fn focused_stage(&self) -> &str {
+        if matches!(self.sub.as_str(), "" | "stages") && self.flow()["error"].is_null() {
+            &self.selected
+        } else {
+            ""
+        }
     }
     fn flow(&self) -> &Value {
         &self.overview["flow"]
@@ -266,6 +273,12 @@ impl Studio {
                             let during = self.desk.flow()["running"] == true;
                             let active = self.desk.data()["jobs"]["active"].as_u64().unwrap_or(0);
                             let changed = merged != self.desk.overview;
+                            if let Some(name) = merged["flow"]["slot"].as_str() {
+                                self.desk.slot = name.into();
+                            }
+                            if let Some(warning) = merged["flow"]["preferenceWarning"].as_str() {
+                                w.set_feedback(warning.into());
+                            }
                             self.desk.overview = merged;
                             if !self.desk.data()["detail"].is_null() {
                                 self.desk.info = self.desk.data()["detail"].clone();
@@ -370,7 +383,11 @@ impl Studio {
             self.desk.call("overview", args)?;
         }
         if let Some(q) = self.desk.pending.take() {
-            let status = (self.host)("workbench", json!({"method":q.method,"params":q.args}))?;
+            let status = (self.host)(
+                "workbench",
+                json!({"method":q.method,"params":q.args,
+                "focus":self.desk.focused_stage()}),
+            )?;
             ensure!(status["queued"] == true, "无法启动本地工作台。");
             self.desk.current = Some(q);
         }

@@ -259,3 +259,43 @@ fn gameplay_studio_flow_no_commands_or_direct_results_in_player_input() {
         assert_eq!(run(&ws, "status", &json!({})).unwrap(), before);
     }
 }
+
+#[test]
+fn gameplay_studio_menu_lists_slot_outcomes_without_adopting_the_ui_preference() {
+    let (_dir, ws) = setup();
+    let fresh = run(&ws, "slots", &json!({})).unwrap();
+    assert_eq!(fresh["slots"].as_array().unwrap().len(), 3);
+    assert!(
+        fresh["slots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["empty"] == true)
+    );
+    let campaign = campaign();
+    let mut other = Slot::open(&ws, &campaign, "second").unwrap();
+    let ticket = other.profile.begin(&"5".repeat(64)).unwrap();
+    other
+        .profile
+        .finish(&campaign, &ticket, receipt(Outcome::Won))
+        .unwrap();
+    other.persist(&campaign, "second").unwrap();
+    drop(other);
+    remember_slot(&ws, "second").unwrap();
+    assert_eq!(saved_slot(&ws).as_deref(), Some("second"));
+    assert!(remember_slot(&ws, "../other").is_err());
+    assert_eq!(run(&ws, "status", &json!({})).unwrap()["slot"], "default");
+    let mut third = Slot::open(&ws, &campaign, "third").unwrap();
+    third.persist(&campaign, "third").unwrap();
+    drop(third);
+    let file = transaction::home(&ws)
+        .unwrap()
+        .join("Flows/flow-campaign-v1/slot-third/progress.json");
+    fs::write(&file, b"unfinished").unwrap();
+    let rows = run(&ws, "slots", &json!({})).unwrap();
+    assert_eq!(rows["slots"][0]["empty"], true);
+    assert_eq!(rows["slots"][1]["credits"], 5);
+    assert_eq!(rows["slots"][1]["cleared"], 1);
+    assert!(rows["slots"][2]["error"].is_string());
+    assert_eq!(fs::read(&file).unwrap(), b"unfinished");
+}

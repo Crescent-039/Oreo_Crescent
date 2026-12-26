@@ -5,6 +5,8 @@ use definition::Campaign;
 use storage::Slot;
 
 mod definition;
+mod menu;
+pub(super) use menu::{entries as menu_entries, remember as remember_slot, saved as saved_slot};
 mod profile;
 mod runner;
 mod storage;
@@ -138,6 +140,10 @@ pub(crate) fn run(ws: &Workspace, op: &str, p: &Value) -> Result<Value> {
         "describe" => {
             object(p, "")?;
             Ok(definition::describe())
+        }
+        "slots" => {
+            object(p, "")?;
+            menu::entries(ws)
         }
         "status" => {
             object(p, "slot?")?;

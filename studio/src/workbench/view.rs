@@ -216,7 +216,8 @@ impl Page {
     }
     pub fn for_player(mut self) -> WorkView {
         self.ui.section = "player".into();
-        self.buttons.retain(|b| b.key.starts_with("flow/"));
+        self.buttons
+            .retain(|b| b.key.starts_with("flow/") || b.key == "section/play");
         self.actions.retain(|b| {
             b.key.starts_with("flow/") || b.key.starts_with("slot/") || b.key == "refresh"
         });

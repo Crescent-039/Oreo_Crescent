@@ -18,6 +18,8 @@ use vera20k_core::{
     rules::{ini_parser::IniFile, terrain_rules::LandType},
 };
 
+mod briefing;
+pub(super) use briefing::briefing;
 mod catalog;
 mod layout;
 mod survey;

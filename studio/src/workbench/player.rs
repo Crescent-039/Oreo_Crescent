@@ -22,10 +22,10 @@ impl<H: FnMut(Value) -> Result<Value>> Menu<H> {
         } else {
             self.desk.play_page(&mut p);
         }
-        let slot = match self.desk.slot.as_str() {
-            "second" => "档位二",
-            "third" => "档位三",
-            _ => "档位一",
+        let slot = if self.desk.slot.is_empty() {
+            "档位一"
+        } else {
+            super::play::slot_title(&self.desk.slot)
         };
         let cleared = int(&flow["cleared"]);
         let total = arr(&flow["stages"]).len();
@@ -36,7 +36,8 @@ impl<H: FnMut(Value) -> Result<Value>> Menu<H> {
     }
     fn send(&mut self, w: &CampaignWindow, method: &str, params: Value) -> Result<()> {
         ensure!(self.request.is_none(), "上个操作尚未完成");
-        let answer = (self.host)(json!({"method":method,"params":params}))?;
+        let answer = (self.host)(json!({"method":method,"params":params,
+            "focus":self.desk.focused_stage()}))?;
         ensure!(answer["queued"] == true, "无法读取战役状态");
         self.request = Some(method.into());
         w.set_busy(true);
@@ -54,14 +55,25 @@ impl<H: FnMut(Value) -> Result<Value>> Menu<H> {
         }
         match cmd {
             "sub" => {
+                let changed = !self.desk.focused_stage().is_empty();
                 self.desk.sub = key.into();
                 self.desk.selected.clear();
                 w.invoke_reset_list();
+                w.invoke_reset_panel();
+                if changed || key == "profile" {
+                    self.draw(w);
+                    return self.refresh(w);
+                }
             }
             "select" => {
                 self.desk.selected = key.into();
                 w.invoke_reset_panel();
+                if !self.desk.focused_stage().is_empty() {
+                    self.draw(w);
+                    return self.refresh(w);
+                }
             }
+            "do" if key == "section/play" => return self.act(w, "sub", "stages"),
             "do" if key == "refresh" => return self.refresh(w),
             "do" if key.starts_with("slot/") => {
                 self.desk.slot = key[5..].into();
@@ -123,8 +135,11 @@ impl<H: FnMut(Value) -> Result<Value>> Menu<H> {
             }
             bail!("{error}")
         }
-        let before = self.desk.flow();
         let v = &out["value"];
+        if let Some(slot) = v["slot"].as_str() {
+            self.desk.slot = slot.into();
+        }
+        let before = self.desk.flow();
         let done = before["running"] == true && v["running"] != true;
         let same = before == v;
         if done {
@@ -137,7 +152,11 @@ impl<H: FnMut(Value) -> Result<Value>> Menu<H> {
             self.desk.overview = json!({"flow":v});
             self.draw(w);
         }
-        let msg = if v["running"] == true {
+        let msg = if v["error"].is_string() {
+            "当前进度读取失败，可以选择其他档位".to_owned()
+        } else if let Some(warning) = v["preferenceWarning"].as_str() {
+            warning.to_owned()
+        } else if v["running"] == true {
             "任务进行中    ·    战斗结束后自动结算，关闭此菜单不会丢失战报".to_owned()
         } else if done {
             format!(

@@ -91,6 +91,15 @@ impl Profile {
             last: None,
         }
     }
+    pub(super) fn summary(&self, c: &Campaign) -> Result<Value> {
+        Ok(
+            json!({"slot":self.slot,"empty":self.sequence==0,"stage":self.stage,
+            "title":c.stage(&self.stage)?.title,"difficulty":c.difficulty(&self.difficulty)?.title,
+            "cleared":self.completed.len(),"total":c.stages.len(),"credits":self.credits()?,
+            "running":self.running(),"last":self.last.as_ref().map(|r| r.outcome)}),
+        )
+    }
+
     pub fn version(&self, revision: &str) -> Result<String> {
         Ok(content::digest([
             revision.as_bytes(),

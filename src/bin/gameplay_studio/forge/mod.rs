@@ -106,7 +106,7 @@ macro_rules! routes {
         impl Service {
             fn call(&mut self, method:&str,$params:&Value)->Result<Value>{
                 let $service=self;
-                if $service.ws.package.is_some() && !matches!(method, "flow.status" | "flow.describe" | "flow.change" | "flow.play" | "system.shutdown") {
+                if $service.ws.package.is_some() && !matches!(method, "flow.status" | "flow.slots" | "flow.describe" | "flow.change" | "flow.play" | "system.shutdown") {
                     bail!("a standalone campaign exposes only flow operations")
                 }
                 match method {
@@ -192,6 +192,7 @@ routes! {s,p;
     "player.step","frames? orders?","session","Issue admitted player orders and advance the battle" => s.sim("player.step",p);
 
     "flow.describe","","read","Game flow, progress, difficulty, equipment and stage contract" => flow::run(&s.ws,"describe",p);
+    "flow.slots","","read","Summaries for the three local menu slots. Errors are isolated by slot." => flow::run(&s.ws,"slots",p);
     "flow.status","slot?","read","Campaign menu, current objective, rewards and unlocks" => flow::run(&s.ws,"status",p);
     "flow.change","version action slot? id?","write","Apply a progression decision against the observed version" => flow::run(&s.ws,"change",p);
     "flow.play","version slot? frames? inputs?","test","Play a private muted stage and settle a verified result" => flow::run(&s.ws,"play",p);

@@ -63,7 +63,15 @@ impl Studio {
             "index" => ("验收目标与文件索引", d.index()),
             _ => ("步骤执行报告", &d.receipt),
         };
-        let mut body = pretty(v);
+        let mut body = if key == "flow" && v["briefingMap"].is_object() {
+            let mut plain = v.clone();
+            if let Some(o) = plain.as_object_mut() {
+                o.remove("briefingMap");
+            }
+            pretty(&plain)
+        } else {
+            pretty(v)
+        };
         if body.len() > 64 << 10 {
             body = body.chars().take(23000).collect::<String>()
                 + "\n… 详情过长，可用 job.result 读取完整记录。";
@@ -82,6 +90,7 @@ impl Studio {
         match d.page.as_str() {
             "jobs" => d.call("job.status", json!({"id":id}))?,
             "builds" => d.call("pack.details", json!({"id":id}))?,
+            "play" if !d.focused_stage().is_empty() => d.reload = true,
             "catalog" => d.call("catalog.query", json!({"target":id}))?,
             _ => {}
         }

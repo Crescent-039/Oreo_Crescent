@@ -16,12 +16,12 @@
 
 ## 成品包
 
-在「构建产物」选择打好的包，点击「打开战役菜单」。也可以从工坊程序目录运行 `.\OreoStudio.exe --campaign .\Campaigns\SignalRun.oreopak`。这个窗口只读编译后的内容，使用单独的三套档位。重新打开同一个包即可继续。`1–4` 切换关卡、难度、装备及档案，`Esc` 回关卡，`F5` 刷新。
+在「构建产物」选择打好的包，点击「打开战役菜单」。也可以从工坊程序目录运行 `.\OreoStudio.exe --campaign .\Campaigns\SignalRun.oreopak`。这个窗口只读编译后的内容，使用单独的三套档位。重新打开同一个包即可从上次选择的档位继续。点选已解锁的关卡可查看简报，点击右侧地图放大，按 `Esc` 收起。`1–4` 切换关卡、难度、装备及档案，`Esc` 回关卡，`F5` 刷新。
 
 ## 开发说明
 
 - [flow.json](flow.json) 定义菜单、关卡、前置关系、难度和装备。[logic.lua](Plugins/Signal/logic.lua) 从 `Plugin.data("flow")` 读取本局参数。
 - 直接从 F5 玩地图或运行普通场景用例时使用教学默认参数，不计入流程进度。
 - 进度存放在该工程的 `StudioOutput` 下。测试请使用独立 `slot`，不要将个人进度复制给其他玩家。
-- 在仓库根目录执行 `python -m tools.forge_examples.flow --studio PATH --data PATH --graphics`，可在隔离工程中验证三站的胜负、重试、换装、首通奖励和跨进程恢复。把 `--graphics` 换成 `--package` 可在没有源工程的独立目录里验证战役。
+- 在仓库根目录执行 `python -m tools.forge_examples.flow --studio PATH --data PATH --graphics`，可在隔离工程中验证三站的胜负、重试、换装、首通奖励和跨进程恢复。把 `--graphics` 换成 `--package` 可在没有源工程的独立目录里验证战役。使用 `--compare` 会跑完两条路线，逐局比较结算和输入记录。
 - [流程 API 与地图复建说明](../../../docs/zh-CN/forge-flow.md)

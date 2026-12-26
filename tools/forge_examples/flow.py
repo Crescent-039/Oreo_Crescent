@@ -2,8 +2,9 @@
 
 Run python -m tools.forge_examples.flow --studio PATH --data PATH.
 Add --graphics for source games or --package for a clean standalone playthrough.
-Use --write-maps DIR to reproduce
-the source maps into a new folder. No work is submitted to an existing service.
+Use --compare to check the same route in both contexts, including real inputs.
+Use --write-maps DIR to reproduce the source maps into a new folder.
+No work is submitted to an existing service.
 """
 from __future__ import annotations
 
@@ -120,6 +121,9 @@ def playthrough(studio, data, project, slot="qa"):
         if project.is_file():
             for action in ("job.list", "project.index", "pack.build", "session.open"):
                 call(action, reject=True)
+        slots = call("flow.slots")["slots"]
+        require([v["slot"] for v in slots] == ["default", "second", "third"]
+                and all(v["empty"] for v in slots), "Unexpected native slots")
         menu = call("flow.status", query)
         require(menu["screen"] == "menu" and menu["level"] == 1, "Expected a fresh profile")
         change(call, menu, "select", "polar", reject=True)
@@ -275,6 +279,50 @@ def demonstrate(studio, data, root, game=None, write_maps=None, packed=False):
                 scenarios=tests["passed"], journeys=journeys, playthrough=results)
 
 
+def compare(a, b):
+    """Each process has its own tickets. Everything observed must agree."""
+    require(not a["packed"] and b["packed"], "Need the source result then the package result")
+    for field in ("project", "package", "generated", "scenarios", "journeys"):
+        require(a[field] == b[field], f"Mismatched input: {field}")
+
+    def canonical(result):
+        summary = result["playthrough"]
+        return dict(summary, **{
+            key: [{k: v for k, v in row.items() if k not in ("ticket", "revision")}
+                  for row in summary[key]]
+            for key in ("receipts", "controls")
+        })
+
+    def check(left, right, path):
+        if type(left) is type(right):
+            if isinstance(left, dict):
+                for key in sorted(left.keys() | right.keys()):
+                    field = f"{path}.{key}"
+                    require(key in left and key in right, f"Missing value at {field}")
+                    check(left[key], right[key], field)
+                return
+            if isinstance(left, list):
+                require(len(left) == len(right), f"Different counts at {path}: {len(left)} vs {len(right)}")
+                for index, (x, y) in enumerate(zip(left, right)):
+                    check(x, y, f"{path}[{index}]")
+                return
+            if left == right:
+                return
+        raise RuntimeError(f"Mismatch at {path}: source={str(left)[:120]} package={str(right)[:120]}")
+
+    for result in (a, b):
+        route = result["playthrough"]
+        require(len(route["receipts"]) == 7 and len(route["controls"]) == 2,
+                "Expected the entire SignalRun route, including both input trials")
+        stages = {r["ticket"]: r["stage"] for r in route["receipts"]}
+        for trial in route["controls"]:
+            require(trial["passed"] and stages.get(trial["ticket"]) == trial["stage"]
+                    and len(trial["steps"]) == trial["expected"] > 0,
+                    "Input trace is incomplete or belongs to a different match")
+    check(canonical(a), canonical(b), "playthrough")
+    return dict(ok=True, sameInputs=True, sameOutcomes=True, packed=b["playthrough"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--studio", type=Path, required=True)
@@ -284,16 +332,24 @@ def main():
     mode.add_argument("--graphics", action="store_true")
     mode.add_argument("--package", action="store_true",
                       help="exercise the same campaign from the compiled .oreopak alone")
+    mode.add_argument("--compare", action="store_true",
+                      help="play both versions, comparing receipts and actual input traces")
     mode.add_argument("--write-maps", type=Path)
     args = parser.parse_args()
     studio = args.studio.resolve(strict=True)
     data = args.data.resolve(strict=True)
-    game = (args.game or studio.with_name("Oreo.exe")).resolve(strict=True) if args.graphics or args.package else None
+    game = None
+    if args.graphics or args.package or args.compare:
+        game = (args.game or studio.with_name("Oreo.exe")).resolve(strict=True)
     for key in list(os.environ):
         if key.upper().startswith(("OREO_", "VERA20K_", "RA2_")) and key != "VERA20K_GRAPHICS_API":
             os.environ.pop(key)
     with tempfile.TemporaryDirectory(prefix="Oreo-Flow-") as folder:
         result = demonstrate(studio, data, Path(folder), game, args.write_maps, args.package)
+    if args.compare:
+        with tempfile.TemporaryDirectory(prefix="Oreo-Compare-") as folder:
+            package = demonstrate(studio, data, Path(folder), game, packed=True)
+        result["comparison"] = compare(result, package)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

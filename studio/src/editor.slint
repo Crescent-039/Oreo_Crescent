@@ -299,7 +299,7 @@ export component Editor inherits Window {
         if root.enlarged: Rectangle {
             x:0px;y:0px;width:parent.width;height:parent.height;background:#050505fb;
             Image {x:22px;y:59px;width:parent.width - 44px;height:parent.height - 80px;image-fit:contain;source:root.work.image;}
-            Label {x:25px;y:15px;width:parent.width - 130px;height:30px;text:"测试实拍      /      " + root.work.image-title;}
+            Label {x:25px;y:15px;width:parent.width - 130px;height:30px;text:(root.work.section=="play" ? "地图概览      /      " : "测试实拍      /      ") + root.work.image-title;}
             TouchArea {clicked=>{root.enlarged=false;}}
             Btn {x:parent.width - 105px;y:11px;width:88px;title:"返回";glyph:"close";tip:"关闭原图预览。Esc";click=>{root.enlarged=false;}}
         }
@@ -372,12 +372,14 @@ export component CampaignWindow inherits Window {
     in property<float> progress;
     in property<bool> busy;
     out property<bool> show-tip;
+    private property<bool> enlarged;
     callback action(string,string);
     public function reset-panel() { body.reset-details(); }
     public function reset-list() { body.first(); }
     public function choose(k:string,v:string) {
         Guide.body="";
-        if !root.busy { root.action(k,v); }
+        if k=="do" && v=="zoom" && root.work.has-image { root.enlarged=true; keys.focus(); return; }
+        if !root.busy && !root.enlarged { root.action(k,v); }
     }
     title:(work.heading=="" ? "战役" : work.heading) + "   /   OREO";
     background:#090909;default-font-family:"Microsoft YaHei UI";default-font-size:14px;
@@ -385,6 +387,7 @@ export component CampaignWindow inherits Window {
     init=>{Palette.color-scheme=dark; keys.focus();}
     keys:=FocusScope {
         key-pressed(e)=>{
+            if root.enlarged { if e.text==Key.Escape {root.enlarged=false;} return accept; }
             if e.text==Key.Escape { root.choose("sub","stages");return accept; }
             if e.text==Key.F5 { root.choose("do","refresh");return accept; }
             if e.text=="1" { root.choose("sub","stages");return accept; }
@@ -399,7 +402,7 @@ export component CampaignWindow inherits Window {
             Label { x:68px;height:58px;text:"OREO";font-size:19px;font-weight:900;letter-spacing:2px;}
             Mono { x:159px;height:58px;text:"/    C A M P A I G N";font-size:12px;color:#aaa;}
             Rectangle {height:3px;border-radius:2px;background:#292929;x:(parent.width - self.width)/2;y:28px;width:parent.width*0.315;
-                Rectangle {height:3px;border-radius:2px;background:white;width:parent.width*root.progress;}
+                Rectangle {x:0px;y:0px;height:3px;border-radius:2px;background:white;width:parent.width*root.progress;}
             }
             Btn {x:parent.width - self.width - 16px; y:11px;width:202px;height:36px;glyph:"save";title:root.profile;tip:"切换独立本机档位或查看上局结算。不同成品包的进度相互隔离。";click=>{root.choose("sub","profile");}}
             Rule{y:57px;}
@@ -412,13 +415,21 @@ export component CampaignWindow inherits Window {
             Label{x:parent.width - 301px;width:280px;height:parent.height;font-size:12px;color:#aaa;horizontal-alignment:right;text:"1 – 4   切换页面      Esc   返回关卡      F5   刷新";}
         }
     }
+    if root.enlarged && root.work.has-image: Rectangle {
+        x:0px;y:0px;width:parent.width;height:parent.height;background:#050505fc;
+        Image {x:22px;y:59px;width:parent.width - 44px;height:parent.height - 80px;image-fit:contain;source:root.work.image;}
+        Label {x:25px;y:15px;width:parent.width - 130px;height:30px;text:"地图概览      /      " + root.work.image-title;}
+        TouchArea {clicked=>{root.enlarged=false;}}
+        Btn {x:parent.width - 105px;y:11px;width:88px;title:"返回";glyph:"close";tip:"关闭预览。Esc";click=>{root.enlarged=false;}}
+    }
+    changed work => { if !root.work.has-image {root.enlarged=false;} }
     private property<string> tip-owner: work.side-heading + "/" + work.list-title;
     changed tip-owner => { Guide.body=""; }
     property<string> hover-body:Guide.body;
     changed hover-body => { root.show-tip=false; if root.hover-body!="" {delay.restart();} }
     delay:=Timer { interval:420ms;running:Guide.body!="" && !root.show-tip;triggered=>{root.show-tip=Guide.body!="";} }
     Timer { interval:6500ms; running:root.show-tip; triggered=>{Guide.body="";} }
-    if root.show-tip && Guide.body!="": Rectangle {
+    if root.show-tip && Guide.body!="" && !root.enlarged: Rectangle {
         width:min(444px,root.width - 24px);height:96px; x:(root.width - self.width)/2;
         y:Guide.lower ? 139px : root.height - self.height - 57px;
         background:#f6f6f6;border-radius:6px;

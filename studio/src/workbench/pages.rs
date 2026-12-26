@@ -186,7 +186,7 @@ impl Desk {
             );
             p.fact(
                 "本地档案",
-                or(&flow["slot"], "default"),
+                super::play::slot_title(or(&flow["slot"], "default")),
                 "每个档位单独保存关卡、装备与难度。",
             );
             p.body(s(&stage["briefing"]));

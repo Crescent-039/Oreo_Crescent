@@ -2,6 +2,7 @@
 //! waits for file indexing, screenshots, validation or a game on the UI thread.
 //! Requests are bound to one project. Switching projects drops both channels.
 use super::*;
+mod menu;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 
 pub(crate) struct Desktop {
@@ -32,12 +33,13 @@ impl Desktop {
             .name("Oreo workbench".into())
             .spawn(move || {
                 let mut service = None;
+                let mut menu = menu::Menu::default();
                 while let Ok(body) = input.recv() {
                     let answer = (|| -> Result<Value> {
                         if service.is_none() {
                             service = Some(Service::new(open()?, data.clone()));
                         }
-                        request(service.as_mut().context("workbench unavailable")?, &body)
+                        menu.run(service.as_mut().context("workbench unavailable")?, body)
                     })();
                     let result = match answer {
                         Ok(v) => json!({"done":true,"value":v}),

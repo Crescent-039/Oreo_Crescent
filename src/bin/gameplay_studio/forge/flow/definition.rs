@@ -312,6 +312,7 @@ pub(super) fn describe() -> Value {
             "unequip":null,"next":null,"continue":null,"retry":null,"menu":null},
         "progression":"The first verified single-player win grants a stage reward once across all difficulties. Upgrades are passive. One gear slot. Stats add.",
         "context":"In the selected simulation plugin, Plugin.data('flow') returns {campaign, season, stage, difficulty, tutorial, level, credits, completed, owned, equipped?, stats}. IDs for completed stages and owned items are boolean table keys.",
+        "slots":"flow.slots lists default, second and third with credits, difficulty, stage and any per-slot errors. flow.status defaults to default, independent of the native menu preference.",
         "play":"Pass flow.status.version to flow.change or flow.play. The latter launches one muted, hidden single-player match for up to frames. Optional inputs are validated player steps at 1280x720. Inspect player.passed separately. No client result or file input. Read status after a timeout.",
         "example":"examples/gameplay/SignalRun"
     })

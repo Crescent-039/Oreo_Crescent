@@ -18,7 +18,7 @@
 .\OreoStudio.exe --campaign .\Campaigns\SignalRun.oreopak --serve
 ```
 
-第一条打开战役菜单。第二条输出默认档位，第三条通过标准输入输出提供 `flow.describe`、`flow.status`、`flow.change`、`flow.play` 和 `system.shutdown`。成品包入口不启动网络监听，也不提供工程和任务操作。游戏程序和工坊须放在同一个目录，保留客户端运行库、资源与指向本机游戏数据的 `config.toml`。菜单支持 `1–4` 切换页面、`Esc` 返回关卡、`F5` 刷新状态。
+第一条打开战役菜单。第二条输出默认档位，第三条通过标准输入输出提供 `flow.describe`、`flow.slots`、`flow.status`、`flow.change`、`flow.play` 和 `system.shutdown`。成品包入口不启动网络监听，也不提供工程和任务操作。游戏程序和工坊须放在同一个目录，保留客户端运行库、资源与指向本机游戏数据的 `config.toml`。菜单支持 `1–4` 切换页面、`Esc` 返回关卡、`F5` 刷新状态。
 
 成品包只包含编译规则、界面、流程定义及玩法资源。开局时将已验证的本局参数放入规则中该插件专用的预留位置，临时副本只服务这一局。启动和结算时重新核对包摘要。请只运行可信来源的玩法包，摘要验证不鉴定作者身份。
 
@@ -30,12 +30,14 @@
 python -m tools.forge_examples.flow --studio D:/Oreo/OreoStudio.exe --data D:/GameData
 python -m tools.forge_examples.flow --studio D:/Oreo/OreoStudio.exe --data D:/GameData --graphics
 python -m tools.forge_examples.flow --studio D:/Oreo/OreoStudio.exe --data D:/GameData --package
+python -m tools.forge_examples.flow --studio D:/Oreo/OreoStudio.exe --data D:/GameData --compare
 python -m tools.forge_examples.flow --studio D:/Oreo/OreoStudio.exe --data D:/GameData --write-maps D:/NewMaps
 ```
 
 - 第一条复建两张地图并比较内容，验证难度参数、冲突拒绝、档位隔离、场景和发布包。
 - `--graphics` 需要图形设备和同目录的 `Oreo.exe`，也可以用 `--game` 指定配套游戏程序。它还会在两个分辨率检查鼠标和快捷键，用真实的隐藏静音单机验证退出、首通、重复挑战、进程重启、失败重试、升级和换装。检查输出中的 `playthrough.receipts` 和 `playthrough.controls`。
 - `--package` 额外准备没有源工程的运行目录，使用编译包重复同一条战役路线。逐局核验包摘要、跨进程恢复、档位锁和奖励，并测试包被替换的情形。
+- `--compare` 依次在源工程和只有成品包的目录中完成同一套测试。它先比较工程版本、地图和成品包，再比对每局的胜负、结束帧、奖励与实际输入记录。先检查每条输入记录是否属于正确的对局，再忽略两边各自生成的票据和运行时版本标记。失败时会给出首个差异所在字段。
 - `--write-maps` 用 [map.generate](forge-maps.md) 复建 `ridge.map` 和 `polar.map` 到不存在的新目录。两张图的地形、单位、路径约束和种子见 [map_recipe](../../tools/forge_examples/flow.py)。首关复用工坊自带的 `sample/breakwater.map`。
 
 ## 让 AI 操作
@@ -44,6 +46,7 @@ python -m tools.forge_examples.flow --studio D:/Oreo/OreoStudio.exe --data D:/Ga
 
 | 方法 | 参数示例 | 作用 |
 | --- | --- | --- |
+| `flow.slots` | `{}` | 读取三个菜单档位的进度摘要。损坏档位返回自己的 `error`，其他档位仍可选 |
 | `flow.status` | `{"slot":"smoke1"}` | 读取选择、可用操作、解锁条件和最后一次结算 |
 | `flow.change` | `{"slot":"smoke1","version":"…","action":"continue"}` | 显示当前关卡的教学或简报 |
 | `flow.change` | `{"slot":"smoke1","version":"…","action":"difficulty","id":"standard"}` | 选择难度 |
@@ -143,6 +146,7 @@ local equipped = profile and profile.equipped
 
 ## 进度与恢复
 
+- 窗口提供 `default`、`second` 和 `third` 三个档位。切换成功后，界面在该工程或成品包的输出目录用 `menu-slot.txt` 记住选择。接口调用不读取此偏好，自动化可以另外指定测试档位。
 - 缺省档位为 `default`。工程通常把进度保存到 `StudioOutput/Forge/<工程名>/Flows/flow-<id>-v<season>/slot-<slot>/progress.json`，特殊工程名会使用 `ForgeById` 目录。只查询新档位不会创建进度文件。`season` 默认 1，修改不兼容的关卡或物品 ID 时可增加 `season` 建新档。
 - 在 `--campaign` 下进度位于程序旁的 `StudioOutput/Players/<包摘要>/Flows/flow-<id>-v<season>/slot-<slot>/progress.json`。同一文件改名不会丢失进度。换成不同内容的新包会建立独立进度。某个档位损坏时可以直接切到其他档位，原始文件会保留。
 - 每局启动前校验工程和档位版本，保存唯一票据并独占该档位。另一个工坊进程可以查看进度，不能同时修改同一个档位。收到 `-32009` 或等待超时后先查询 `flow.status`。持续查看运行中状态需用另一个工坊进程，同一服务上的请求串行处理。
