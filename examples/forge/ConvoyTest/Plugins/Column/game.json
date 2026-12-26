@@ -1,0 +1,44 @@
+{
+  "mode": {
+    "id": "road",
+    "victory": "script",
+    "vision": "revealed",
+    "heroOnly": true,
+    "followCamera": true,
+    "baseBuilding": false,
+    "production": false,
+    "harvest": false
+  },
+  "attributes": {
+    "size": {
+      "scope": "unit",
+      "min": 0,
+      "max": 2048,
+      "initial": 512
+    },
+    "orders": {
+      "scope": "unit",
+      "min": 0,
+      "max": 2048,
+      "initial": 0
+    },
+    "advanced": {
+      "scope": "unit",
+      "min": 0,
+      "max": 2048,
+      "initial": 0
+    },
+    "arrived": {
+      "scope": "unit",
+      "min": 0,
+      "max": 2048,
+      "initial": 0
+    },
+    "idle": {
+      "scope": "unit",
+      "min": 0,
+      "max": 2048,
+      "initial": 0
+    }
+  }
+}

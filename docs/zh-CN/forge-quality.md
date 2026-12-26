@@ -13,13 +13,17 @@ $argsLocal = @('--studio', 'D:\Oreo\OreoStudio.exe', '--game', 'D:\Oreo\Oreo.exe
 python -B -m tools.forge_examples.nightwatch @argsLocal --artifacts D:\Results\Guard01
 python -B -m tools.forge_examples.quality @argsLocal --artifacts D:\Results\Proof01 --negative --relative --keep-lab
 python -B -m tools.forge_examples.load @argsLocal --artifacts D:\Results\Fleet01 --repeats 3 --against-self
+python -B -m tools.forge_examples.convoy @argsLocal --artifacts D:\Results\Convoy01 --repeats 3 --keep-lab
 ```
 
 - [守夜电站](../../tools/forge_examples/nightwatch.py) 从配方重建原图、对照树木和通路、按键与点击、亮度和对局结果。接着把封装过的战役装到另一份干净环境，依次测试失败、重启、胜利和再次启动。
 - [协作验收](../../tools/forge_examples/quality.py) 让脚本扮演不同参与者，导入素材、局部修改地图和 HUD，跨进程交接，验证实际成品、故障归因和撤销。`--negative` 额外制造三个确定性错误。`--keep-lab` 保留可供复核的隔离环境。
-- [调度压力](../../tools/forge_examples/load.py) 对 512 和 2048 辆车重复采样，覆盖 AI 调度和渲染，不能替代战斗压力测试。`--against-self` 对同一个包再测一轮，要求两轮各至少三次。Windows 上可加 `--check-vram` 把显存采样纳入必过条件。
+- [调度压力](../../tools/forge_examples/load.py) 对 512 和 2048 辆原地运行行为树的卡车重复采样，覆盖 AI 调度和渲染。`--against-self` 对同一个包再测一轮，要求两轮各至少三次。Windows 上可加 `--check-vram` 把显存采样纳入必过条件。
+- [行驶压力](../../tools/forge_examples/convoy.py) 按相同数量在另一张平地上逐车发令。命令是否受理、原车是否至少前进 12 格、是否到达向前 36 格的指定格分别核对。相同起点的对照组不发令，要求全部三项断言实际观测到零并判为失败。`--logic-only` 仅执行两种逻辑场景。完整运行还要求打包后真正在指定时间内赢得一局。详见[车队测试说明](../../examples/forge/ConvoyTest/README.md)。
 
-使用 `--relative` 时还会在独立目录把逻辑场景指向一张 `game/` 地图，验证同名地图被覆盖时旧回执不能放行。第二个协作目标通过 `qualityBaseline` 固定第一次的回执，按相同场景和画面重新验收，复核、落盘后再撤销。
+`minMobile` 只限制场内可移动单位数量，不能证明它们正在行驶。两种压力场景使用不同地图和脚本，不可直接相减来估算寻路成本。它们都不包含大规模交火。
+
+协作验收使用 `--relative` 时还会在独立目录把逻辑场景指向一张 `game/` 地图，验证同名地图被覆盖时旧回执不能放行。第二个协作目标通过 `qualityBaseline` 固定第一次的回执，按相同场景和画面重新验收，复核、落盘后再撤销。
 
 ## AI 如何使用
 

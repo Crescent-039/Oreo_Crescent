@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "name": "Convoy - straight roads",
+  "theater": "TEMPERATE",
+  "seed": 2718,
+  "size": [
+    128,
+    128
+  ],
+  "players": 2,
+  "starts": [
+    [
+      85,
+      138
+    ],
+    [
+      213,
+      138
+    ]
+  ],
+  "homeOre": false,
+  "objects": [
+    {
+      "kind": "unit",
+      "type": "APOC",
+      "owner": "human",
+      "at": [
+        127,
+        138
+      ],
+      "facing": 192
+    },
+    {
+      "kind": "building",
+      "type": "NAHAND",
+      "owner": "computer",
+      "at": [
+        220,
+        137
+      ],
+      "footprint": [
+        2,
+        2
+      ]
+    }
+  ]
+}
