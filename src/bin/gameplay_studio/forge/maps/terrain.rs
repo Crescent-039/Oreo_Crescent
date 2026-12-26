@@ -34,7 +34,17 @@ pub(super) struct Road {
 }
 
 pub(super) fn paint(map: &mut MapFile, s: &Recipe, data: Option<&Catalog>) -> Result<()> {
-    if s.terrain.is_empty() && s.roads.is_empty() {
+    paint_parts(map, &s.terrain, &s.roads, s.seed, data)
+}
+
+pub(super) fn paint_parts(
+    map: &mut MapFile,
+    terrain: &[Patch],
+    roads: &[Road],
+    seed: u16,
+    data: Option<&Catalog>,
+) -> Result<()> {
+    if terrain.is_empty() && roads.is_empty() {
         return Ok(());
     }
     let stock = data.context("terrain and roads require --data")?;
@@ -51,17 +61,17 @@ pub(super) fn paint(map: &mut MapFile, s: &Recipe, data: Option<&Catalog>) -> Re
         used: vec![0; map.cells.len()],
         map,
         cells,
-        seed: s.seed,
+        seed,
         op: 0,
         decks: BTreeSet::new(),
     };
-    for (i, patch) in s.terrain.iter().enumerate() {
+    for (i, patch) in terrain.iter().enumerate() {
         board.op += 1;
         board
             .patch(patch)
             .with_context(|| format!("terrain[{i}]"))?;
     }
-    for (i, road) in s.roads.iter().enumerate() {
+    for (i, road) in roads.iter().enumerate() {
         board.op += 1;
         board.road(road).with_context(|| format!("roads[{i}]"))?;
     }

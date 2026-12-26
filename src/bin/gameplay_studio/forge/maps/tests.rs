@@ -127,6 +127,36 @@ fn authored_time_actions_and_flat_lighting_survive_export() -> Result<()> {
 }
 
 #[test]
+fn ambient_fade_is_quantized_in_the_map_and_remains_opt_in() -> Result<()> {
+    let mut spec = flat();
+    spec["lighting"] = json!({"ambient":1,"red":1,"green":1,"blue":1});
+    let raw = generate(&spec)?.0;
+    let map = MapFile::from_bytes(&raw).map_err(|e| anyhow!("{e}"))?;
+    assert_eq!(
+        catalog::entry(&map.ini, "AudioVisual", "AmbientChangeRate"),
+        None
+    );
+    for (ticks, step) in [(1, 1), (3, 2), (117, 93), (3600, 200)] {
+        spec["lighting"]["fade"] = json!({"everyFrames":ticks,"stepPercent":step});
+        let raw = generate(&spec)?.0;
+        let m = MapFile::from_bytes(&raw).map_err(|e| anyhow!("{e}"))?;
+        let read = |key| {
+            catalog::entry(&m.ini, "AudioVisual", key)
+                .unwrap()
+                .parse::<f64>()
+                .unwrap()
+        };
+        assert_eq!((read("AmbientChangeRate") * 900.0) as i32, ticks);
+        assert_eq!((read("AmbientChangeStep") * 100.0) as i32, step);
+    }
+    for (ticks, step) in [(0, 1), (3, 0), (3601, 2), (1, 201)] {
+        spec["lighting"]["fade"] = json!({"everyFrames":ticks,"stepPercent":step});
+        assert!(generate(&spec).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn does_not_invent_theater_assets_or_a_shared_sea() {
     for text in [STRAITS, RANDOM] {
         let s = serde_json::from_str::<Value>(text).expect("checked example");
@@ -265,6 +295,43 @@ fn extended_slots_and_valid_png_round_trip() -> Result<()> {
     let preview = image::load_from_memory(&png)?;
     assert_eq!((preview.width(), preview.height()), (248, 264));
     assert_eq!(analyze(&bytes)?["starts"], report["starts"]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs stock digital game data via OREO_FORGE_TEST_DATA"]
+fn light_overrides_require_a_placed_known_type_and_keep_rgb() -> Result<()> {
+    let path = PathBuf::from(
+        std::env::var_os("OREO_FORGE_TEST_DATA").context("missing OREO_FORGE_TEST_DATA")?,
+    );
+    let mut spec = describe()["examples"]["range"].clone();
+    let glow = json!({"type":"GAPOWR","radiusCells":3.5,"intensity":0.32,"tint":[0.6,0.1,-0.2]});
+    spec["lighting"]["emitters"] = json!([glow]);
+    assert!(generate(&spec).is_err());
+    let (raw, _) = generate_with_data(&spec, Some(&path))?;
+    let m = MapFile::from_bytes(&raw).map_err(|e| anyhow!("{e}"))?;
+    for (k, value) in [
+        ("LightVisibility", "896"),
+        ("LightIntensity", "0.3200"),
+        ("LightRedTint", "0.6000"),
+        ("LightGreenTint", "0.1000"),
+        ("LightBlueTint", "-0.2000"),
+    ] {
+        assert_eq!(catalog::entry(&m.ini, "GAPOWR", k), Some(value));
+    }
+    spec["lighting"]["emitters"] = json!([glow, glow]);
+    assert!(generate_with_data(&spec, Some(&path)).is_err());
+    for (key, val) in [
+        ("type", json!("Basic")),
+        ("type", json!("GAPILL")),
+        ("intensity", json!(7)),
+        ("radiusCells", json!(40)),
+        ("tint", json!([3.0, 0, 0])),
+    ] {
+        spec["lighting"]["emitters"] = json!([glow]);
+        spec["lighting"]["emitters"][0][key] = val;
+        assert!(generate_with_data(&spec, Some(&path)).is_err());
+    }
     Ok(())
 }
 

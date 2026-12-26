@@ -111,6 +111,12 @@ impl Image {
                 read_bounded(&p, 128 << 10)?.into(),
             )?;
         }
+        let policy = Path::new(quality::POLICY);
+        if check_path(&ws.root, policy, true)? {
+            let raw = read_bounded(&ws.root.join(policy), LIMIT)?;
+            quality::validate(&raw)?;
+            files.put(quality::POLICY.into(), raw.into())?;
+        }
         let acceptance = Path::new("Acceptance");
         if check_path(&ws.root, acceptance, true)? {
             let dir = ws.root.join(acceptance);
@@ -179,7 +185,11 @@ impl Image {
         self.capture(|_| true)
     }
     pub fn acceptance(&self) -> String {
-        self.capture(|key| key.starts_with("Scenarios/") || key.starts_with("Acceptance/"))
+        self.capture(|key| {
+            key == quality::POLICY
+                || key.starts_with("Scenarios/")
+                || key.starts_with("Acceptance/")
+        })
     }
     pub fn text(&self, k: &str) -> Result<String> {
         normalized(
@@ -221,6 +231,7 @@ impl Image {
         let mut staged = Workspace::open(&root, None, false)?;
         staged.game = ws.game.clone();
         staged.report_root = Some(ws.output()?);
+        staged.asset_source = Some(ws.asset_source.as_ref().unwrap_or(&ws.root).clone());
         staged.task = ws.task.clone();
         let image = Self::read(&staged)?;
         ensure!(
@@ -423,6 +434,12 @@ impl Image {
         object(v, "op name spec expected?")?;
         let k = format!("Maps/{}.map", name(field(v, "name")?)?);
         if let Some(prior) = self.files.get(&k) {
+            if v["spec"]["version"] == 2 {
+                ensure!(
+                    v["spec"]["source"]["map"] == format!("project/{}.map", field(v, "name")?),
+                    "conflict: a map revision cannot replace an unrelated map"
+                );
+            }
             ensure!(
                 field(v, "expected")? == sha256_hex(prior),
                 "conflict: different map on disk"
@@ -430,7 +447,7 @@ impl Image {
         } else {
             ensure!(v.get("expected").is_none(), "conflict: map missing");
         }
-        let (bytes, report) = maps::generate_with_data(&v["spec"], data)?;
+        let (bytes, report) = maps::generate_edit(self, &v["spec"], data)?;
         ensure!(report["ok"] == true, "map constraints failed");
         self.put(k, bytes.into())
     }
@@ -456,6 +473,19 @@ impl Image {
                     "unknown ini"
                 );
                 return self.put(key.into(), field(v, "text")?.as_bytes().into());
+            }
+            "quality" => {
+                object(v, "op spec expected?")?;
+                if let Some(old) = self.files.get(quality::POLICY) {
+                    ensure!(
+                        v["expected"] == sha256_hex(old),
+                        "conflict: supply current Quality.json SHA-256"
+                    );
+                } else {
+                    ensure!(v.get("expected").is_none(), "conflict: no Quality.json");
+                }
+                quality::validate(&serde_json::to_vec(&v["spec"])?)?;
+                return self.write_json(quality::POLICY.into(), &v["spec"]);
             }
             "flow" => {
                 object(v, "op spec expected?")?;
@@ -676,13 +706,17 @@ fn lookup<'a>(v: &'a mut Value, part: &str) -> Result<&'a mut Value> {
 }
 
 pub(super) fn published(key: &str) -> bool {
-    !key.starts_with("Scenarios/")
+    key != quality::POLICY
+        && !key.starts_with("Scenarios/")
         && !key.starts_with("Acceptance/")
         && !(key.starts_with("Plugins/")
             && key.ends_with("/studio.json")
             && key.split('/').count() == 3)
 }
 pub(super) fn role_kind(image: &Image, path: &str) -> &'static str {
+    if path == quality::POLICY {
+        return "editor";
+    }
     if path.starts_with("Acceptance/") {
         return "acceptance";
     }

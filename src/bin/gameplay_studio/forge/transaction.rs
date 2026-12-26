@@ -132,6 +132,16 @@ pub(super) fn snapshot(ws: &Workspace, base: &str) -> Result<Image> {
     Ok(current)
 }
 pub(super) fn commit(ws: &Workspace, a: &Image, b: &Image) -> Result<Value> {
+    commit_with_journal(ws, a, b, |_| Ok(()))
+}
+/// A coordinator can persist its recovery handle *before* publishing any files.
+/// A failed callback leaves the project unchanged.
+pub(super) fn commit_with_journal(
+    ws: &Workspace,
+    a: &Image,
+    b: &Image,
+    prepared: impl FnOnce(&str) -> Result<()>,
+) -> Result<Value> {
     let _lock = lock(ws)?;
     let base = a.revision();
     let next = b.revision();
@@ -163,6 +173,7 @@ pub(super) fn commit(ws: &Workspace, a: &Image, b: &Image) -> Result<Value> {
         }
     }
     put_file(&dir, Path::new("journal.json"), &raw)?;
+    prepared(&key)?;
     // Avoid publishing a new manifest until all of its entry points exist.
     let mut paths = modified.into_iter().collect::<Vec<_>>();
     paths.sort_by_key(|k| k.ends_with("/plugin.toml"));
@@ -287,6 +298,8 @@ pub(super) fn proposal(
         let result = if v["op"] == "map" {
             let resolved = resolve_terrain(ws, data)?;
             b.add_map(v, resolved.as_deref())
+        } else if v["op"] == "assetBuild" {
+            assets::apply(ws, &mut b, v)
         } else {
             b.edit(v)
         };
@@ -319,7 +332,8 @@ pub(super) fn describe() -> Value {
     json!({"base":"project.index revision covers all managed content including acceptance scenarios",
         "workflow":["project.index","project.plan {base,edits}","project.verify {base,edits}","project.apply {base,edits,candidate,verify:true}","project.undo {base,undo}"],
         "targets":"Use catalog.query or project.index for stable targets. plugin.id/group/name, plugin.id/@layout/id, plugin.id/behaviors/name/nodes/id, rulesmd.ini/Section. @layout and @data select full roles. path starts with /, array indexes from zero. Use catalog.describe for typed fields and examples.",
-        "operations":{"map":"name (stem),spec,expected? (required sha256 for replacement)",
+        "operations":{"assetBuild":"targets,fingerprint from asset.build (verified local assets)",
+            "map":"name (stem),spec,expected? (required sha256 for replacement)",
             "create":"target,path?,value (new keys only)",
             "set":"target,path?,value,expected? (existing keys only)",
             "append":"target,path?,value,expected?",
@@ -329,6 +343,7 @@ pub(super) fn describe() -> Value {
             "plugin":"id,folder,version?,data?,simulation?,presentation?,layout?,budget?,critical?,dependencies?,settings?",
             "source":"plugin,role (simulation or presentation),text",
             "ini":"name,text for mod.ini, rulesmd.ini, artmd.ini, aimd.ini",
+            "quality":"spec,expected? (required SHA-256 for replacement)",
             "acceptance":"name,spec (new immutable player acceptance specification)",
             "flow":"spec,expected? (sha256 required to replace flow.json)",
             "asset":"plugin,name,base64,expected? (declare new, or replace a declared resource by previous sha256)",

@@ -179,6 +179,17 @@ impl Desk {
                 );
             }
         }
+        if v["method"] == "quality.run"
+            && let Some(id) = result["receipt"].as_str()
+        {
+            p.fact("验收报告", &short(id), id);
+            p.primary(
+                &format!("prod/open/{id}"),
+                "打开验收记录",
+                "shield",
+                "查看各检查项、实机画面、性能数据或封装已通过的成品版本。",
+            );
+        }
         if result["total"].is_number() {
             p.fact(
                 "通过数",

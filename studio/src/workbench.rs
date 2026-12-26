@@ -7,6 +7,7 @@ mod actions;
 mod pages;
 mod play;
 mod player;
+mod production;
 mod reports;
 pub use player::play_campaign;
 mod view;
@@ -27,6 +28,8 @@ pub(super) struct Desk {
     search: String,
     cursors: Vec<String>,
     baseline: String,
+    proof_base: String,
+    last_edit: Value,
     note_goal: String,
     overview: Value,
     info: Value,
@@ -171,6 +174,21 @@ impl Desk {
                     },
                     steps,
                 )
+            }
+            "quality" => ("成品交付验收", self.quality_steps()?),
+            "navigation" => {
+                let policy = &self.data()["control"];
+                ensure!(
+                    policy["revision"] == self.base(),
+                    "地图策略已变化，请刷新项目。"
+                );
+                let selected: Vec<_> = arr(&policy["policy"]["navigation"])
+                    .iter()
+                    .filter(|r| r["map"] == arg)
+                    .map(|r| param("map.playability", r.clone()))
+                    .collect();
+                ensure!(!selected.is_empty(), "此地图未定义实战验证。");
+                ("地图实战验证", selected)
             }
             "build" => (
                 "构建与完整性检查",
@@ -361,6 +379,16 @@ impl Studio {
                         self.desk.picture = 0;
                         w.invoke_desk_side();
                     }
+                    method
+                        if method.starts_with("production.")
+                            || method.starts_with("quality.")
+                            || matches!(
+                                method,
+                                "asset.diagnose" | "director.context" | "project.undo"
+                            ) =>
+                    {
+                        self.production_result(w, &q, v, fresh)
+                    }
                     "pack.menu" => {
                         w.set_feedback("已启动独立战役窗口    ·    使用成品包专属进度".into());
                     }
@@ -416,6 +444,9 @@ impl Studio {
         {
             let d = &self.desk;
             let mut args = json!({"section":d.page,"slot":d.slot,"live":!d.reload && d.busy()});
+            if d.page == "production" {
+                args["tab"] = json!(d.production_section());
+            }
             if d.page == "catalog" {
                 args["search"] = json!(d.search);
                 if let Some(cursor) = d.cursors.last() {
@@ -450,7 +481,12 @@ impl Studio {
         if steps.iter().any(|v| {
             matches!(
                 s(&v["method"]),
-                "acceptance.run" | "acceptance.suite" | "pack.inputs" | "pack.play" | "test.parity"
+                "acceptance.run"
+                    | "acceptance.suite"
+                    | "pack.inputs"
+                    | "pack.play"
+                    | "test.parity"
+                    | "quality.run"
             )
         }) {
             ensure!(

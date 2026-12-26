@@ -57,6 +57,8 @@ impl Studio {
     fn desk_show_json(&mut self, w: &Editor, key: &str) {
         let d = &self.desk;
         let (title, v) = match key {
+            "production" => ("检查与交接明细", &d.info),
+            "policy" => ("交付验收计划", &d.data()["control"]),
             "object" => ("字段类型、引用与限制", &d.info),
             "delta" => ("版本差异", &d.compare),
             "flow" => ("档案、条件与结算", &d.overview["flow"]),
@@ -64,7 +66,7 @@ impl Studio {
             "index" => ("验收目标与文件索引", d.index()),
             _ => ("步骤执行报告", &d.receipt),
         };
-        let mut body = if key == "flow" && v["briefingMap"].is_object() {
+        let mut body = if v["briefingMap"].is_object() {
             let mut plain = v.clone();
             if let Some(o) = plain.as_object_mut() {
                 o.remove("briefingMap");
@@ -87,6 +89,9 @@ impl Studio {
             self.desk.navigate("jobs", "", w);
         }
         let d = &mut self.desk;
+        if d.page == "production" {
+            return d.production_select(w, id);
+        }
         d.select(id, w);
         match d.page.as_str() {
             "jobs" => d.call("job.status", json!({"id":id}))?,
@@ -103,6 +108,7 @@ impl Studio {
             "editor" | "reload" | "play" | "projects" | "export" | "help" | "check" => {
                 return self.desk_action(w, op, "");
             }
+            "prod" => return self.production_action(w, arg),
             "section" => return self.desk_action(w, "page", arg),
             "more" => {
                 let d = &mut self.desk;
@@ -265,6 +271,7 @@ impl Studio {
                     "next":text.trim(),"author":"Studio"}),
                 )?;
             }
+            "prod-apply" | "prod-undo" | "prod-region" => self.production_confirm(id, text)?,
             "job-stop" => self
                 .desk
                 .call("job.cancel", json!({"id":self.desk.selected}))?,
@@ -302,6 +309,9 @@ impl Studio {
             "sub" => {
                 let page = self.desk.page.clone();
                 self.desk.navigate(&page, v, w);
+                if page == "production" {
+                    w.set_feedback("制作与验收    ·    列表来自已保存的工程".into());
+                }
             }
             "query" => {
                 self.desk.search = v.trim().into();

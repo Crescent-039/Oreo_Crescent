@@ -27,6 +27,10 @@ struct Run {
     // the simulation, changes a match request or affects normal Studio play.
     tactical: Option<crate::sim::rng::MainRng>,
     prefix: Option<String>,
+    // Package QA has no injected trial plugin. Its exact simulation frame
+    // is the clock. Record a hash only on explicitly requested captures.
+    package: bool,
+    hashes: BTreeMap<u32, String>,
     captures: BTreeSet<u32>,
     visual: bool,
     pending: Option<Box<Visual>>,
@@ -48,11 +52,20 @@ impl Recorder {
             "unknown trial protocol"
         );
         let prefix = data["plugin"].as_str().map(|s| format!("{s}:trial."));
+        let package = data
+            .get("package")
+            .map(|v| v.as_bool().context("package must be boolean"))
+            .transpose()?
+            .unwrap_or(false);
+        ensure!(
+            !package || prefix.is_none(),
+            "compiled capture cannot use injected measurements"
+        );
         let mut captures = BTreeSet::new();
         for value in data["captures"].as_array().context("trial captures")? {
             let frame = value.as_u64().context("trial capture frame")?;
             ensure!(
-                prefix.is_some()
+                (prefix.is_some() || package)
                     && (1..=end).contains(&frame)
                     && captures.insert(frame as u32)
                     && captures.len() <= 12,
@@ -76,6 +89,8 @@ impl Recorder {
             dir,
             tactical: (!captures.is_empty()).then(|| crate::sim::rng::MainRng::new(seed.into())),
             prefix,
+            package,
+            hashes: Default::default(),
             captures,
             end: end as u32,
             last: None,
@@ -192,6 +207,14 @@ impl Recorder {
             "scenarioCursor":[rng.scenario.index_a,rng.scenario.index_b],"binaryFrame":sim.session().binary_frame(),
             "profile":metrics,"disabled":disabled,"faults":faults,
             "trace":view.trace().rev().take(20).collect::<Vec<_>>()});
+        if run.package && !run.captures.is_empty() && wanted.is_some() {
+            run.hashes
+                .entry(tick)
+                .or_insert_with(|| format!("{:016x}", sim.state_hash()));
+        }
+        if !run.hashes.is_empty() {
+            data["captureHashes"] = serde_json::to_value(&run.hashes)?;
+        }
         if let Some(player) = &run.player {
             data["player"] = player.receipt();
         }
@@ -249,6 +272,27 @@ mod tests {
         let mut record = Recorder::default();
         record.begin(dir.path().to_owned(), seed)?;
         Ok((dir, record))
+    }
+
+    #[test]
+    fn gameplay_studio_compiled_capture_has_exactly_one_clock() -> Result<()> {
+        for (compiled, plugin, valid) in [
+            (false, None, false),
+            (true, Some("source"), false),
+            (true, None, true),
+        ] {
+            let temp = tempfile::tempdir()?;
+            let v = serde_json::json!({"protocol":1,"frames":32,"captures":[12],
+                "package":compiled,"plugin":plugin,"visual":true});
+            std::fs::write(temp.path().join("studio-probe.json"), v.to_string())?;
+            let mut recorder = Recorder::default();
+            assert_eq!(recorder.begin(temp.path().to_owned(), 7).is_ok(), valid);
+            if valid {
+                assert!(recorder.needs_single_step());
+                assert!(recorder.tactical_draws().is_some());
+            }
+        }
+        Ok(())
     }
 
     #[test]

@@ -115,7 +115,7 @@ fn execute(
         }
         if matches!(
             method,
-            "pack.verify" | "pack.play" | "pack.diff" | "pack.inputs"
+            "pack.verify" | "pack.play" | "pack.diff" | "pack.inputs" | "quality.run"
         ) && params["id"] == "$build"
         {
             params["id"] = previous_package

@@ -138,6 +138,7 @@ fn battle(
             trial: None,
             package: None,
             report_root: Some(ws.output()?),
+            asset_source: None,
         };
         if let Some(n) = frames {
             let script = inputs

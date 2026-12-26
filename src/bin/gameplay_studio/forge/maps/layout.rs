@@ -50,6 +50,92 @@ pub(super) struct Lighting {
     ground: f64,
     #[serde(default)]
     level: f64,
+    fade: Option<AmbientFade>,
+    #[serde(default)]
+    emitters: Vec<Emitter>,
+}
+
+/// These are match-wide type overrides, not per-instance paint. Authoring
+/// a random section is forbidden, as it could also be a gameplay INI key.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Emitter {
+    #[serde(rename = "type")]
+    name: String,
+    radius_cells: f64,
+    intensity: f64,
+    tint: [f64; 3],
+}
+
+impl Lighting {
+    fn write_emitters(
+        &self,
+        sections: &mut String,
+        objects: &[Object],
+        data: Option<&Catalog>,
+    ) -> Result<()> {
+        ensure!(self.emitters.len() <= 32, "too many lighting.emitters");
+        let mut seen = std::collections::BTreeSet::new();
+        for e in &self.emitters {
+            let name = &e.name;
+            ensure!(
+                identifier(name)
+                    && data.is_some_and(|d| d.registered("BuildingTypes", name))
+                    && objects
+                        .iter()
+                        .any(|o| o.name == *name
+                            && matches!(o.kind, Kind::Building | Kind::Shipyard)),
+                "lighting.emitters requires --data and a placed, registered building ({name})"
+            );
+            ensure!(
+                seen.insert(name.to_ascii_uppercase()),
+                "duplicate emitter type {name}"
+            );
+            ensure!(
+                (0.25..=32.0).contains(&e.radius_cells)
+                    && (0.0..=2.0).contains(&e.intensity)
+                    && e.tint.iter().all(|n| (-2.0..=2.0).contains(n)),
+                "invalid radius, intensity or tint for emitter {name}"
+            );
+            writeln!(sections, "[{name}]")?;
+            writeln!(
+                sections,
+                "LightVisibility={}",
+                (e.radius_cells * 256.0).round() as i32
+            )?;
+            writeln!(sections, "LightIntensity={:.4}", e.intensity)?;
+            for (channel, tint) in ["Red", "Green", "Blue"].iter().zip(e.tint) {
+                writeln!(sections, "Light{channel}Tint={tint:.4}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The map's own rules control both directions of ambient changes. Keep the
+/// project interface in ticks and whole percentage points, not raw MINUTES.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct AmbientFade {
+    every_frames: u16,
+    step_percent: u8,
+}
+
+impl AmbientFade {
+    fn write(&self, sections: &mut String) -> Result<()> {
+        ensure!(
+            (1..=3600).contains(&self.every_frames) && (1..=200).contains(&self.step_percent),
+            "lighting.fade requires everyFrames in 1..3600 and stepPercent in 1..200"
+        );
+        // The game truncates rate * 900 and step * 100. Aim for the middle
+        // of the bin to survive decimal storage and the rules' float parser.
+        let rate = (f64::from(self.every_frames) + 0.5) / 900.0;
+        let step = (f64::from(self.step_percent) + 0.5) / 100.0;
+        writeln!(sections, "[AudioVisual]")?;
+        writeln!(sections, "AmbientChangeRate={rate:.8}")?;
+        writeln!(sections, "AmbientChangeStep={step:.8}")?;
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -277,6 +363,10 @@ fn metadata(map: &mut MapFile, s: &Recipe, data: Option<&Catalog>) -> Result<()>
             ensure!((0.0..=2.0).contains(&value), "lighting {name} must be 0..2");
             writeln!(sections, "{name}={value:.3}")?;
         }
+        if let Some(fade) = &l.fade {
+            fade.write(&mut sections)?;
+        }
+        l.write_emitters(&mut sections, &s.objects, data)?;
     }
     let slots = transfer_slots(s);
     if !s.triggers.is_empty() || !slots.is_empty() {
@@ -401,24 +491,35 @@ impl Occupancy {
         Ok(result)
     }
 
-    fn place(&mut self, map: &mut MapFile, stock: Option<&Catalog>, obj: &Object) -> Result<()> {
-        let [x, y] = obj.at;
-        let water = matches!(obj.kind, Kind::Ship | Kind::Shipyard);
+    fn reserve(
+        &mut self,
+        map: &MapFile,
+        stock: Option<&Catalog>,
+        name: &str,
+        kind: Kind,
+        at: Point,
+    ) -> Result<()> {
+        let water = matches!(kind, Kind::Ship | Kind::Shipyard);
         let domain = if water { &self.sea } else { &self.land };
-        let size = if matches!(obj.kind, Kind::Building | Kind::Shipyard) {
-            foundation(&map.ini, stock, &obj.name).context("missing structure dimensions")?
+        let size = if matches!(kind, Kind::Building | Kind::Shipyard) {
+            foundation(&map.ini, stock, name).context("missing structure dimensions")?
         } else {
             [1, 1]
         };
-        for p in rect(obj.at, size) {
+        for p in rect(at, size) {
             ensure!(
                 domain.contains(&p)
-                    && self.levels.get(&p) == self.levels.get(&obj.at)
+                    && self.levels.get(&p) == self.levels.get(&at)
                     && self.taken.insert(p),
-                "{} overlaps or has invalid terrain at {p:?}",
-                obj.name
+                "{name} overlaps or has invalid terrain at {p:?}"
             );
         }
+        Ok(())
+    }
+
+    fn place(&mut self, map: &mut MapFile, stock: Option<&Catalog>, obj: &Object) -> Result<()> {
+        let [x, y] = obj.at;
+        self.reserve(map, stock, &obj.name, obj.kind, obj.at)?;
         if obj.kind == Kind::Tree {
             ensure!(
                 obj.owner.is_none() && obj.facing.is_none() && obj.health.is_none(),
@@ -568,6 +669,136 @@ pub(super) fn populate(map: &mut MapFile, s: &Recipe, data: Option<&Catalog>) ->
         for start in starts {
             occ.home(map, start, s.seed)?;
         }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Relocation {
+    kind: Kind,
+    #[serde(rename = "type")]
+    name: String,
+    from: Point,
+    to: Point,
+}
+
+impl Kind {
+    fn validate_edit(self, name: &str, stock: Option<&Catalog>) -> Result<EntityCategory> {
+        ensure!(identifier(name), "invalid object ID");
+        let data = stock.context("adding or relocating objects requires --data")?;
+        let (section, category) = match self {
+            Kind::Unit | Kind::Ship => ("VehicleTypes", EntityCategory::Unit),
+            Kind::Building | Kind::Shipyard => ("BuildingTypes", EntityCategory::Structure),
+            Kind::Infantry => ("InfantryTypes", EntityCategory::Infantry),
+            Kind::Aircraft => ("AircraftTypes", EntityCategory::Aircraft),
+            Kind::Tree => bail!("relocate a tree with removeTrees and a new tree object"),
+        };
+        ensure!(
+            data.registered(section, name),
+            "unknown stock type {name} in {section}"
+        );
+        if matches!(
+            self,
+            Self::Building | Self::Shipyard | Self::Unit | Self::Ship
+        ) {
+            ensure!(
+                data.naval(name) == matches!(self, Self::Shipyard | Self::Ship),
+                "land/sea kind does not match stock type {name}"
+            );
+        }
+        Ok(category)
+    }
+}
+
+pub(super) fn standard_tree(name: &str) -> bool {
+    name.len() == 6
+        && name.strip_prefix("TREE").is_some_and(|v| {
+            v.bytes().all(|b| b.is_ascii_digit())
+                && v.parse::<u8>().is_ok_and(|index| (1..=25).contains(&index))
+        })
+}
+
+// The physical writer replaces only X and Y on an existing row. Keep its
+// owner, health, active tag, facing, group, follows index and optional
+// extension columns. Never remove/reorder indexed rows.
+pub(super) fn edit_layout(
+    map: &mut MapFile,
+    edits: &revision::Changes,
+    stock: Option<&Catalog>,
+    reserved: &BTreeSet<Point>,
+    region: revision::Region,
+    seed: u16,
+) -> Result<()> {
+    let mut occ = Occupancy::read(map, stock)?;
+    occ.taken.extend(reserved.iter().copied());
+    let mut moved = BTreeSet::new();
+    for (i, m) in edits.relocate.iter().enumerate() {
+        let category = m.kind.validate_edit(&m.name, stock)?;
+        let mut found = map.entities.iter().enumerate().filter(|(_, e)| {
+            e.category == category && e.type_id == m.name && [e.cell_x, e.cell_y] == m.from
+        });
+        let (index, e) = found
+            .next()
+            .with_context(|| format!("relocate[{i}] source not found"))?;
+        ensure!(
+            found.next().is_none() && moved.insert(index),
+            "relocate[{i}] source is ambiguous or already moved"
+        );
+        let size = entity_rect(e, &map.ini, stock);
+        ensure!(
+            rect(m.from, size)
+                .chain(rect(m.to, size))
+                .all(|p| region.contains(p) && !reserved.contains(&p)),
+            "relocate[{i}] touches a protected or out-of-region cell"
+        );
+        // Keep both the old and new reservation until the whole plan has
+        // validated. This deliberately rejects swaps and intersecting moves.
+        occ.reserve(map, stock, &m.name, m.kind, m.to)
+            .with_context(|| format!("relocate[{i}]"))?;
+        map.entities[index].cell_x = m.to[0];
+        map.entities[index].cell_y = m.to[1];
+    }
+    for (i, o) in edits.objects.iter().enumerate() {
+        ensure!(
+            o.transfer_to_slot.is_none() && o.footprint.is_none(),
+            "objects[{i}] cannot add triggers or override footprints in a region edit"
+        );
+        if o.kind == Kind::Tree {
+            ensure!(
+                standard_tree(&o.name)
+                    && stock.is_none_or(|d| d.registered("TerrainTypes", &o.name)),
+                "objects[{i}] needs a stock TREE01..TREE25"
+            );
+        } else {
+            o.kind.validate_edit(&o.name, stock)?;
+        }
+        let dims = if matches!(o.kind, Kind::Building | Kind::Shipyard) {
+            let size = stock
+                .and_then(|s| s.foundation(&o.name))
+                .context("unresolved building footprint")?;
+            ensure!(
+                foundation(&map.ini, None, &o.name).is_none_or(|p| p == size),
+                "inconsistent building footprint for {}",
+                o.name
+            );
+            size
+        } else {
+            [1, 1]
+        };
+        ensure!(
+            rect(o.at, dims).all(|p| region.contains(p)),
+            "objects[{i}] crosses the region"
+        );
+        occ.place(map, stock, o)
+            .with_context(|| format!("objects[{i}]"))?;
+    }
+    for (i, d) in edits.deposits.iter().enumerate() {
+        ensure!(
+            occ.ore(map, d, seed)?,
+            "deposits[{i}] invalid or occupied ore site at {:?}",
+            d.at
+        );
     }
     Ok(())
 }

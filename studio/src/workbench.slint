@@ -23,7 +23,7 @@ component NavButton inherits Rectangle {
     height:41px;
     background:choice.active ? #f7f7f7 : area.has-hover ? #202020 : transparent;
     border-radius:5px;
-    Icon {x:14px;y:11px;width:19px;glyph:root.choice.glyph;ink:root.choice.active ? #111 : area.has-hover ? white : #ccc;}
+    Icon {x:14px;y:(parent.height - 19px) / 2;width:19px;glyph:root.choice.glyph;ink:root.choice.active ? #111 : area.has-hover ? white : #ccc;}
     Label {x:45px;width:parent.width - 72px;height:parent.height;text:root.choice.title;color:root.choice.active ? #0b0b0b : #eee;font-weight:root.choice.active ? 750 : 500;}
     if choice.sub!="": Mono {x:parent.width - 33px;width:23px;height:parent.height;horizontal-alignment:right;text:root.choice.sub;color:root.choice.active ? #151515 : #bbb;}
     area:=Hot {title:root.choice.title;tip:root.choice.tip;clicked=>{root.select();}}
@@ -66,6 +66,7 @@ export component Workbench inherits Rectangle {
     private property<length> gap:narrow ? 16px : 23px;
     private property<length> rail:player ? 0px : narrow ? 166px : 192px;
     private property<length> aside:player ? min(440px, self.width * 0.34) : narrow ? 290px : min(388px, self.width * 0.246);
+    private property<length> nav-step: min(root.small ? 45px : 48px,(self.height - root.pad - 190px) / 9);
     private property<length> pad:small ? 15px : 23px;
     private property<length> header:hero ? (small ? 155px : 198px) : (small ? 76px : 91px);
     private property<length> measure:player ? 17px : home ? (small ? 83px : 102px) : 0px;
@@ -83,10 +84,10 @@ export component Workbench inherits Rectangle {
     if !root.player: Rectangle {x:0px;y:0px;width:root.rail;height:parent.height;background:#0c0c0c;
         Kicker {x:25px;y:root.pad;text:"WORKSPACE";}
         for n[i] in root.data.nav: NavButton {
-            x:12px; width:parent.width - 24px;y:root.pad + 35px + i * (root.small ? 45px : 48px) + (i>=5 ? 21px : 0px);
+            x:12px; width:parent.width - 24px;height:min(41px,root.nav-step - 2px);y:root.pad + 35px + i * root.nav-step + (i>=5 ? 21px : 0px);
             choice:n;select=>{root.act("page",n.key);}
         }
-        Rule {x:23px;y:root.pad + 43px + 5 * (root.small ? 45px : 48px);width:parent.width - 46px;}
+        Rule {x:23px;y:root.pad + 43px + 5 * root.nav-step;width:parent.width - 46px;}
         Btn {x:14px;width:parent.width - 28px;y:parent.height - 120px;left:true;glyph:"tree";title:"打开编辑器";tip:"编辑行为树、时间轴、战术界面、玩法参数和源码。草稿切换到工作台后继续保留。";click=>{root.act("editor","");}}
         Btn {x:14px;width:parent.width - 28px;y:parent.height - 80px;left:true;glyph:"help";title:"操作指南";tip:"查看工坊快捷键、任务规则和 AI 接口入口。F1";click=>{root.act("help","");}}
         Mono { x:23px; y:parent.height - 36px; width:parent.width - 42px;height:22px; font-size:12px;text:"REV  " + root.data.revision;color:#999; }
@@ -160,7 +161,7 @@ export component Workbench inherits Rectangle {
         side:=ScrollView {x:1px;y:49px;width:parent.width - 2px;height:parent.height - 63px - root.data.actions.length*(root.small ? 39px : 43px) - 12px;horizontal-scrollbar-policy:always-off;
             VerticalLayout {padding-left:18px;padding-right:18px;padding-top:18px;padding-bottom:6px;spacing:11px;
                 if root.data.label!="": Kicker {text:root.data.label;}
-                Text {text:root.data.side-heading;wrap:word-wrap;color:white;font-weight:750;font-size:19px;vertical-stretch:0;}
+                Text {text:root.data.side-heading;wrap:root.data.section=="production" ? char-wrap : word-wrap;color:white;font-weight:750;font-size:19px;vertical-stretch:0;}
                 if root.data.settlement!="": Rectangle {
                     height:32px;background:#ededed;border-radius:3px;
                     Label {x:10px;y:0px;width:parent.width - 20px;height:parent.height;font-size:13px;font-weight:650;color:#111;text:root.data.settlement;}
@@ -170,7 +171,7 @@ export component Workbench inherits Rectangle {
                 if root.data.has-image: Rectangle {
                     height:root.data.section=="play" || root.player ? root.aside*(root.small ? 0.34 : 0.43) - (root.data.settlement!="" ? 26px : 0px) : root.aside*0.52;clip:true; background:black;border-radius:3px;
                     Image {x:0px;y:0px;width:parent.width;height:parent.height;source:root.data.image;image-fit:contain;}
-                    Hot {title:root.data.image-title;tip:root.data.section=="play" || root.player ? "点击放大静态地图预览。按 Esc 返回，实际通行与单位位置以游戏为准。" : "点击放大本次实机测试截图，按 Esc 返回。";clicked=>{root.act("do","zoom");}}
+                    Hot {title:root.data.image-title;tip:root.data.section=="play" || root.player ? "点击放大静态地图预览。按 Esc 返回，实际通行与单位位置以游戏为准。" : root.data.section=="production" ? "点击查看原始预览，按 Esc 返回。" : "点击放大本次实机测试截图，按 Esc 返回。";clicked=>{root.act("do","zoom");}}
                 }
                 if root.data.has-image: Mono {height:17px;text:root.data.image-title;font-size:12px;}
                 if root.data.facts.length>0: Rectangle {
@@ -183,7 +184,7 @@ export component Workbench inherits Rectangle {
                         Hot {title:f.title;tip:f.tip;mouse-cursor:f.key!="" ? pointer : help;clicked=>{if f.key!=""{root.act("do",f.key);}}}
                     }
                 }
-                if root.data.body!="": Text {text:root.data.body;wrap:word-wrap; color:#ccc;font-size:13px;vertical-stretch:0;}
+                if root.data.body!="": Text {text:root.data.body;wrap:root.data.section=="production" ? char-wrap : word-wrap; color:#ccc;font-size:13px;vertical-stretch:0;}
                 Rectangle {vertical-stretch:1;}
             }
         }

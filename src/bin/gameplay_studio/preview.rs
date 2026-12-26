@@ -12,6 +12,13 @@ pub(super) const SAMPLE: &[u8] =
 pub(super) mod studio_session;
 const PROFILE: &str = "[Intro]\nPlay=no\n[Audio]\nSoundVolume=0\nVoiceVolume=0\nScoreVolume=0\nMusicVolume=0\nInGameMusic=no\n[Video]\nScreenWidth=1280\nScreenHeight=720\nWindowed=yes\n[VERA]\nGameResolution=1280x720\nFullScreen=no\n";
 
+/// A compiled clean-room run uses the engine frame, without instrumenting
+/// the project's Lua. Never mix asynchronous image readback with a benchmark.
+pub(super) enum Measurement {
+    Capture(u32),
+    Performance(u32),
+}
+
 pub(super) struct Preview {
     child: Child,
     // If the editor closes before the game, keep its working files available.
@@ -121,7 +128,7 @@ fn gameplay_studio_validates_match_exit_pairs() {
 }
 
 // A stopped module is a warning: the engine can keep simulating without it.
-fn script_failure(line: &str) -> bool {
+pub(super) fn script_failure(line: &str) -> bool {
     (line.contains(" ERROR ")
         && (line.contains("gameplay]") || line.contains("ext_module") || line.contains("lua")))
         || (line.contains(" WARN ")
@@ -318,6 +325,7 @@ impl Workspace {
             player,
             plugins,
             campaign,
+            None,
         )
     }
 
@@ -354,6 +362,7 @@ impl Workspace {
             player,
             plugins,
             frames.is_none(),
+            None,
         )
     }
 
@@ -387,6 +396,61 @@ impl Workspace {
         Ok(result)
     }
 
+    pub(super) fn measure_package(
+        &mut self,
+        package: &forge::Package,
+        id: &str,
+        seed: u32,
+        frames: u32,
+        player: Option<&Script>,
+        measurement: Measurement,
+    ) -> Result<(Value, tempfile::TempDir)> {
+        self.ready_to_launch()?;
+        let bytes = forge::package_map(&package.image, id)?;
+        let tmp = self.offline_folder(bytes)?;
+        package
+            .image
+            .stage(&tmp.path().join("Mods").join(&self.name))?;
+        self.launch_folder(
+            tmp,
+            id,
+            Some(frames),
+            None,
+            Some(seed),
+            player,
+            package.names.clone(),
+            false,
+            Some(measurement),
+        )?;
+        let mut result = self.await_exit(frames)?;
+        let dir = self
+            .child
+            .take()
+            .and_then(|mut run| run.folder.take())
+            .context("missing clean trial")?;
+        if let Some(script) = player {
+            let receipt = &result["probe"]["player"];
+            let passed = receipt["passed"] == true
+                && receipt["size"] == json!(script.size)
+                && receipt["steps"].as_array().is_some_and(|v| {
+                    v.len() == script.inputs.len()
+                        && v.iter()
+                            .zip(&script.inputs)
+                            .all(|(a, b)| a["passed"] == true && a["frame"] == b.frame)
+                });
+            result["inputsPassed"] = json!(passed);
+            if !passed {
+                result["ok"] = json!(false);
+            }
+        }
+        ensure!(
+            result["compiled"] == true,
+            "compiled rules not loaded: {}",
+            result["report"]
+        );
+        Ok((result, dir))
+    }
+
     fn launch_folder(
         &mut self,
         tmp: tempfile::TempDir,
@@ -397,6 +461,7 @@ impl Workspace {
         player: Option<&Script>,
         plugins: Vec<String>,
         campaign: bool,
+        measurement: Option<Measurement>,
     ) -> Result<Value> {
         let exe = self.game.as_ref().context("未配置试玩程序")?;
         if let Some(player) = player {
@@ -432,6 +497,7 @@ impl Workspace {
             .env_remove("OREO_LUA_SYNC_LOG")
             .env_remove("OREO_STUDIO_PROBE")
             .env_remove("OREO_STUDIO_CAMPAIGN")
+            .env_remove("VERA20K_SPAWN_FRAME_COST")
             .env("RUST_LOG", "info,gameplay=info,ext_module=info")
             .env("OREO_STUDIO_PREVIEW", "1")
             .arg("--mod")
@@ -451,9 +517,28 @@ impl Workspace {
         }
         if let Some(count) = frames {
             ensure!((1..=3600).contains(&count), "--frames 取值 1 到 3600");
-            let probe = json!({"protocol":1,"frames":plan.map_or(count,|p|p.frames),"visual":plan.is_some_and(|p|p.visual),
+            let mut probe = json!({"protocol":1,"frames":plan.map_or(count,|p|p.frames),"visual":plan.is_some_and(|p|p.visual),
                 "plugin":plan.map(|p|p.plugin.as_str()),"captures":plan.map_or(&[][..],|p|p.captures.as_slice()),
                 "player":player});
+            match measurement {
+                Some(Measurement::Capture(frame)) => {
+                    ensure!(
+                        plan.is_none() && (1..count).contains(&frame),
+                        "invalid capture frame"
+                    );
+                    probe["package"] = json!(true);
+                    probe["captures"] = json!([frame]);
+                    probe["visual"] = json!(true);
+                }
+                Some(Measurement::Performance(warmup)) => {
+                    ensure!(
+                        plan.is_none() && warmup < count,
+                        "invalid measurement range"
+                    );
+                    command.env("VERA20K_SPAWN_FRAME_COST", warmup.to_string());
+                }
+                None => {}
+            }
             put_file(
                 tmp.path(),
                 Path::new("studio-probe.json"),

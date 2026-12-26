@@ -1,7 +1,9 @@
 //! A private, paused-by-default world. The ordinary frame lane, resolved
 //! launch, rules, module loader, commands and gameplay VM are all production
 //! code. No render loop or client transports are needed.
+mod cartography;
 mod player;
+pub(super) use cartography::playability;
 mod replay;
 use super::*;
 use player::order;
@@ -114,6 +116,7 @@ impl Recipe {
             ws.map_bytes(&map)?
         };
         let parsed = MapFile::from_bytes(&bytes).context("invalid map")?;
+        player::validate_starts(&parsed, &params["battle"])?;
         ensure!(
             parsed.waypoints.contains_key(&0) && parsed.waypoints.contains_key(&1),
             "need starting waypoints 0 and 1"

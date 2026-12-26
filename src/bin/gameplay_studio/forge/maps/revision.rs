@@ -1,0 +1,462 @@
+//! Local map transforms. Keep the exact source and result digests in the
+//! proposal. project.plan/apply repeat the same transform against the
+//! transaction's input image, never an arbitrary path or submitted map blob.
+use super::*;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use layout::Relocation;
+
+mod decorate;
+mod delta;
+mod physical;
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(transparent)]
+pub(super) struct Region([u16; 4]);
+
+impl Region {
+    fn validate(self) -> Result<()> {
+        let [x, y, w, h] = self.0;
+        ensure!(
+            x > 0
+                && y > 0
+                && w > 0
+                && h > 0
+                && u32::from(x) + u32::from(w) <= 1000
+                && u32::from(y) + u32::from(h) <= 1000
+                && u32::from(w) * u32::from(h) <= 65_536,
+            "invalid region {:?}, use a non-empty [x,y,width,height] of at most 65536 cells",
+            self.0
+        );
+        Ok(())
+    }
+
+    pub(super) fn contains(self, [a, b]: Point) -> bool {
+        let [x, y, w, h] = self.0;
+        a >= x && b >= y && a - x < w && b - y < h
+    }
+
+    fn removals(self, regions: &[Self]) -> Result<BTreeSet<Point>> {
+        ensure!(
+            regions.len() <= 64,
+            "at most 64 clearing rectangles per layer"
+        );
+        let mut cells = BTreeSet::new();
+        let mut area = 0u32;
+        for &rect in regions {
+            rect.validate()?;
+            let [x, y, w, h] = rect.0;
+            area += u32::from(w) * u32::from(h);
+            ensure!(
+                area <= 131_072 && self.contains([x, y]) && self.contains([x + w - 1, y + h - 1]),
+                "clearing rectangles exceed the operation budget or escape the region"
+            );
+            cells.extend(layout::rect([x, y], [w, h]));
+        }
+        Ok(cells)
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub(super) struct Changes {
+    remove_trees: Vec<Region>,
+    remove_ore: Vec<Region>,
+    terrain: Vec<Patch>,
+    roads: Vec<Road>,
+    pub(super) deposits: Vec<Deposit>,
+    pub(super) objects: Vec<Object>,
+    pub(super) relocate: Vec<Relocation>,
+}
+
+struct Product {
+    bytes: Vec<u8>,
+    report: Value,
+    source_sha: String,
+}
+
+fn source_bytes(image: &content::Image, source: &Value, data: Option<&Path>) -> Result<Vec<u8>> {
+    if source.get("map").is_some() {
+        object(source, "map")?;
+        let id = field(source, "map")?;
+        let rel = id
+            .strip_prefix("project/")
+            .context("choose a project/ map ID or a version 1 spec")?;
+        content::safe(rel)?;
+        let ext = rel
+            .rsplit_once('.')
+            .context("missing map extension")?
+            .1
+            .to_ascii_lowercase();
+        ensure!(
+            matches!(ext.as_str(), "map" | "mpr" | "yrm"),
+            "unsupported map extension"
+        );
+        let raw = image
+            .files
+            .get(&format!("Maps/{rel}"))
+            .context("map absent from project image")?;
+        ensure!(raw.len() <= MAX_BYTES, "map exceeds 8 MiB");
+        Ok(raw.to_vec())
+    } else {
+        object(source, "spec")?;
+        // Deliberately no recursive v2 transformation chains.
+        generate_with_data(&source["spec"], data).map(|v| v.0)
+    }
+}
+
+pub(in super::super) fn generate_edit(
+    image: &content::Image,
+    spec: &Value,
+    data: Option<&Path>,
+) -> Result<(Vec<u8>, Value)> {
+    if spec["version"] != 2 {
+        return generate_with_data(spec, data);
+    }
+    object(
+        spec,
+        "version source sourceSha256 operation options resultSha256",
+    )?;
+    let out = produce(
+        image,
+        data,
+        &spec["source"],
+        Some(field(spec, "sourceSha256")?),
+        field(spec, "operation")?,
+        &spec["options"],
+    )?;
+    ensure!(
+        field(spec, "resultSha256")? == sha256_hex(&out.bytes),
+        "conflict: map preview changed. Preview the operation again"
+    );
+    ensure!(
+        out.report["ok"] == true,
+        "map constraints failed: {}",
+        out.report["issues"]
+    );
+    Ok((out.bytes, out.report))
+}
+
+pub(in super::super) fn revise(
+    ws: &Workspace,
+    data: Option<&Path>,
+    p: &Value,
+    automatic: bool,
+) -> Result<Value> {
+    let image = content::Image::read(ws)?;
+    let base = image.revision();
+    if p.get("base").is_some() {
+        ensure!(field(p, "base")? == base, "conflict: changed project");
+    }
+    ensure!(
+        p.get("map").is_some() != p.get("spec").is_some(),
+        "choose a project map ID or a v1 recipe"
+    );
+    let id = p.get("map").map(|_| field(p, "map")).transpose()?;
+    let source = if let Some(id) = id {
+        json!({"map":id})
+    } else {
+        json!({"spec":p["spec"]})
+    };
+    let name = if p.get("name").is_some() {
+        field(p, "name")?
+    } else {
+        id.and_then(|x| x.strip_prefix("project/"))
+            .and_then(|x| x.strip_suffix(".map"))
+            .context("supply a destination name for recipes, subfolders and non-.map sources")?
+    };
+    content::name(name)?;
+    let key = format!("Maps/{name}.map");
+    let output = format!("project/{name}.map");
+    let replace = image.files.contains_key(&key);
+    ensure!(
+        !replace || id == Some(output.as_str()),
+        "conflict: choose a new name. Overwriting another map is forbidden"
+    );
+    let include = match p.get("includeBase64") {
+        Some(v) => v.as_bool().context("includeBase64 must be boolean")?,
+        None => false,
+    };
+    let mut options = p.clone();
+    let fields = options.as_object_mut().context("missing options")?;
+    for key in ["map", "spec", "name", "expected", "base", "includeBase64"] {
+        fields.remove(key);
+    }
+    let operation = if automatic { "decorate" } else { "patch" };
+    let expected = p
+        .get("expected")
+        .map(|_| field(p, "expected"))
+        .transpose()?;
+    let dir = resolve_terrain(ws, data)?;
+    let generated = produce(
+        &image,
+        dir.as_deref(),
+        &source,
+        expected,
+        operation,
+        &options,
+    )?;
+    transaction::snapshot(ws, &base)?;
+    let result_sha = sha256_hex(&generated.bytes);
+    let mut edit = json!({"op":"map","name":name,"spec":{"version":2,"source":source,
+        "sourceSha256":generated.source_sha,"operation":operation,"options":options,"resultSha256":result_sha}});
+    if replace {
+        edit["expected"] = json!(generated.source_sha);
+    }
+    let ok = generated.report["ok"] == true;
+    let mut reply = json!({"ok":ok,"saved":false,"base":base,"map":output,"replace":replace,
+        "bytes":generated.bytes.len(),"sha256":result_sha,"sourceSha256":generated.source_sha,
+        "edit":ok.then_some(edit),"report":generated.report});
+    if include {
+        reply["base64"] = json!(STANDARD.encode(&generated.bytes));
+    }
+    ensure!(
+        serde_json::to_vec(&reply)?.len() + 4096 < transport::LIMIT_BYTES as usize,
+        "map response too large. Omit includeBase64 or reduce the source recipe"
+    );
+    Ok(reply)
+}
+
+fn reserved(map: &MapFile, starts: &[Point]) -> Result<BTreeSet<Point>> {
+    let mut cells = BTreeSet::new();
+    for &[x, y] in starts {
+        cells.extend(layout::rect(
+            [x.saturating_sub(2), y.saturating_sub(2)],
+            [5, 5],
+        ));
+    }
+    cells.extend(map.waypoints.values().map(|p| [p.rx, p.ry]));
+    cells.extend(map.smudges.iter().map(|s| [s.rx, s.ry]));
+    if let Some(tags) = map.ini.section("CellTags") {
+        for key in tags.keys() {
+            let n = key
+                .parse::<u32>()
+                .context("ambiguous CellTags coordinate")?;
+            ensure!(n < 1_000_000, "unsupported CellTags coordinate");
+            cells.insert([(n % 1000) as u16, (n / 1000) as u16]);
+        }
+    }
+    Ok(cells)
+}
+
+fn objects(map: &MapFile, stock: Option<&Catalog>) -> Result<BTreeSet<Point>> {
+    let mut blocked = BTreeSet::new();
+    for e in &map.entities {
+        let size = if e.category == EntityCategory::Structure {
+            layout::foundation(&map.ini, stock, &e.type_id).with_context(|| {
+                format!(
+                    "unknown building footprint {}, cannot safely reserve occupied cells",
+                    e.type_id
+                )
+            })?
+        } else {
+            [1, 1]
+        };
+        blocked.extend(layout::rect([e.cell_x, e.cell_y], size));
+    }
+    Ok(blocked)
+}
+
+fn produce(
+    image: &content::Image,
+    data: Option<&Path>,
+    source: &Value,
+    expected: Option<&str>,
+    mode: &str,
+    opts: &Value,
+) -> Result<Product> {
+    match mode {
+        "patch" => object(opts, "region changes seed? constraints?")?,
+        "decorate" => object(opts, "region seed? style? count? spacing? constraints?")?,
+        _ => bail!("unrecognized map operation"),
+    }
+    let region: Region = serde_json::from_value(opts["region"].clone()).context("region")?;
+    region.validate()?;
+    let seed = number(
+        opts,
+        "seed",
+        0,
+        65535,
+        source["spec"]["seed"].as_u64().unwrap_or(0),
+    )? as u16;
+    let limits: Limits = opts
+        .get("constraints")
+        .or_else(|| source["spec"].get("constraints"))
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose()?
+        .unwrap_or_default();
+    check_limits(&limits)?;
+    let bytes = source_bytes(image, source, data)?;
+    let source_sha = sha256_hex(&bytes);
+    ensure!(
+        expected.is_none_or(|v| v == source_sha),
+        "conflict: source map changed"
+    );
+    let original = MapFile::from_bytes(&bytes).context("read map")?;
+    physical::admit(&bytes, &original)?;
+    let cap = skirmish_player_capacity(&original.ini);
+    ensure!((2..=30).contains(&cap), "expected 2..30 starts");
+    let starts = start_list(&original, cap as u8)?;
+    let theater = original.header.theater.to_ascii_uppercase();
+    ensure!(
+        matches!(
+            theater.as_str(),
+            "TEMPERATE" | "SNOW" | "URBAN" | "DESERT" | "NEWURBAN"
+        ),
+        "unsupported theater"
+    );
+    let stock = data.map(|d| Catalog::open(d, &theater)).transpose()?;
+    let stock = stock.as_ref();
+    let grid = survey::Grid::from_map(&original, stock)?;
+    let protected = reserved(&original, &starts)?;
+    let occupied = objects(&original, stock)?;
+    let mut next = MapFile::from_bytes(&bytes)?;
+    let mut decoration = Value::Null;
+    if mode == "decorate" {
+        let paths = grid.preserve_paths(&starts, &limits)?;
+        decoration = decorate::plant(
+            &mut next,
+            stock,
+            region,
+            seed,
+            opts,
+            decorate::Protection {
+                starts: &starts,
+                paths: &paths,
+                fixed: &protected,
+                occupied: &occupied,
+            },
+        )?;
+    } else {
+        let edits: Changes = serde_json::from_value(opts["changes"].clone()).context("changes")?;
+        ensure!(
+            edits.terrain.len() <= 128
+                && edits.roads.len() <= 128
+                && edits.deposits.len() <= 128
+                && edits.objects.len() <= 512
+                && edits.relocate.len() <= 256,
+            "too many regional map operations"
+        );
+        let trees = region.removals(&edits.remove_trees)?;
+        let ore = region.removals(&edits.remove_ore)?;
+        next.terrain_objects
+            .retain(|o| !(layout::standard_tree(&o.name) && trees.contains(&[o.rx, o.ry])));
+        next.overlays
+            .retain(|o| !(matches!(o.overlay_id,27..=38|102..=113) && ore.contains(&[o.rx, o.ry])));
+        let mut blocked = occupied;
+        blocked.extend(next.terrain_objects.iter().map(|o| [o.rx, o.ry]));
+        blocked.extend(next.overlays.iter().map(|o| [o.rx, o.ry]));
+        if !edits.terrain.is_empty() || !edits.roads.is_empty() {
+            ensure!(
+                original.ini.section("Tubes").is_none(),
+                "terrain painting is not supported on a map with tunnel routes"
+            );
+            let previous = next.overlays.len();
+            terrain::paint_parts(&mut next, &edits.terrain, &edits.roads, seed, stock)?;
+            // A low bridge changes the deck overlay, not the water tile.
+            // Check that layer too so a ship cannot be buried under a deck.
+            for deck in &next.overlays[previous..] {
+                let p = [deck.rx, deck.ry];
+                ensure!(
+                    blocked.insert(p),
+                    "new bridge overlaps an occupant at {p:?}"
+                );
+            }
+            for (a, b) in original.cells.iter().zip(&next.cells) {
+                if delta::tile(a) != delta::tile(b) {
+                    let p = [a.rx, a.ry];
+                    ensure!(
+                        !blocked.contains(&p) && stock.is_some_and(|s| s.editable_ground(a)),
+                        "cannot paint over an occupant, slope, road or protected template at {p:?}"
+                    );
+                }
+            }
+        }
+        layout::edit_layout(&mut next, &edits, stock, &protected, region, seed)?;
+    }
+    let revised = survey::Grid::from_map(&next, stock)?;
+    let changes = delta::compare(&original, &next, region, &protected, stock)?;
+    let (output, decoded, physical) = physical::write(
+        &bytes,
+        &original,
+        &next,
+        (&grid, &revised),
+        &starts,
+        &changes,
+        stock,
+    )?;
+    physical::admit(&output, &decoded)?;
+    revised.check_tiles(&decoded)?;
+    layout::check_placements(&next, &decoded)?;
+    ensure!(
+        next.cells.len() == decoded.cells.len()
+            && next.overlays.len() == decoded.overlays.len()
+            && next
+                .cells
+                .iter()
+                .zip(&decoded.cells)
+                .all(|(a, b)| (a.rx, a.ry, delta::tile(a)) == (b.rx, b.ry, delta::tile(b)))
+            && next.waypoints == decoded.waypoints,
+        "reloading revised map changed cells or starts"
+    );
+    let mut report = inspect(&decoded, stock, &limits, &output)?;
+    report["seed"] = json!(seed);
+    report["operation"] = json!(mode);
+    report["region"] = json!(region.0);
+    report["changes"] = changes.report();
+    report["preservation"] = physical;
+    if !decoration.is_null() {
+        if decoration["placed"] != decoration["requested"] {
+            report["ok"] = json!(false);
+            report["issues"]
+                .as_array_mut()
+                .context("map report")?
+                .push(json!(
+                    "Not enough safe sites. Expand the region, reduce count or adjust spacing."
+                ));
+        }
+        report["decoration"] = decoration;
+    }
+    if output == bytes || changes.empty() {
+        report["ok"] = json!(false);
+        report["issues"]
+            .as_array_mut()
+            .context("map report")?
+            .push(json!("No map cell changed."));
+    }
+    Ok(Product {
+        bytes: output,
+        report,
+        source_sha,
+    })
+}
+
+pub(super) fn describe() -> Value {
+    json!({
+        "source":"Supply exactly one of map (project/...map, .mpr, .yrm) or spec (v1). Name is a new .map stem or defaults to the original top-level .map. No overwrite of another map.",
+        "preview":"Read only. Check ok and report. Send {base,edits:[edit]} to project.plan. Source and result SHA256 are rechecked. includeBase64 is optional.",
+        "region":"[x,y,width,height], at most 65536 cells. Include whole footprints, coast, ramp and LAT margins.",
+        "map.patch":{"changes":{"terrain":"v1 terrain stamps on unoccupied flat ground","roads":"v1 including new low bridges",
+            "removeTrees":"array of rectangles, TREE01..TREE25 only","removeOre":"array of rectangles, ore and gems only",
+            "objects":"v1 stock additions without transferToSlot or footprint","deposits":"v1 deposits",
+            "relocate":"kind, type, from, to. One matching unit per source. Cannot swap or overlap."}},
+        "map.decorate":{"style":["grove","scatter","verge"],"count":"1..512","spacing":"1..8 minimum Chebyshev distance","seed":"0..65535"},
+        "map.playability":{"required":"map,checks[]","options":["base","expected","seed","verifyReplay","includeReplay"],
+            "limits":"1..16 trials, 1..15000 frames each (default 6000), total 96000",
+            "common":"kind,country? America/Russia/Yuri,start? 0..29,frames?",
+            "move":"to,unit? (default current MCV),from?","mine":"near? refinery, ore? requested cell. America/Russia.",
+            "shipyard":"near? yard, to, ship? Float naval type, scout? {unit,from?,to}",
+            "bridge":"unit?,from?,to,at (center lane),gun,gunAt? low bridges only"},
+        "examples":{
+            "patch":{"map":"project/Harbor.map","region":[50,76,17,17],"changes":{"deposits":[{"at":[59,84],"radius":2,"density":6}]}},
+            "decorate":{"map":"project/Harbor.map","region":[50,76,17,17],"style":"grove","count":14,"seed":321},
+            "playability":{"map":"project/Harbor.map","verifyReplay":true,"checks":[
+                {"kind":"move","unit":"MTNK","to":[109,78]},
+                {"kind":"mine","near":[78,95]},
+                {"kind":"shipyard","country":"Russia","scout":{"unit":"MTNK","to":[82,89]},"near":[84,89],"to":[94,99]},
+                {"kind":"bridge","unit":"MTNK","to":[109,78],"at":[84,78],"gun":"APOC","frames":14000}
+            ]}
+        }
+    })
+}

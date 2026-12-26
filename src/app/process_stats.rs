@@ -18,16 +18,20 @@
 //! every thread in the machine, so it is refreshed at most once a second while
 //! CPU and memory refresh on every sample.
 
+#[cfg(any(feature = "telemetry-dashboard", feature = "perf"))]
 use std::time::Instant;
 
+#[cfg(any(feature = "telemetry-dashboard", feature = "perf"))]
 use crate::sim::telemetry::ProcessStats;
 
 /// Refresh interval for the thread count, which walks every thread in the
 /// process — too expensive to repeat at snapshot rate.
+#[cfg(any(feature = "telemetry-dashboard", feature = "perf"))]
 const THREAD_REFRESH: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Stateful CPU sampler: CPU share is a delta between two readings, so the
 /// previous CPU time has to live somewhere.
+#[cfg(any(feature = "telemetry-dashboard", feature = "perf"))]
 #[derive(Debug, Default)]
 pub struct ProcessStatsSampler {
     last_cpu_seconds: f64,
@@ -36,6 +40,7 @@ pub struct ProcessStatsSampler {
     last_thread_poll: Option<Instant>,
 }
 
+#[cfg(any(feature = "telemetry-dashboard", feature = "perf"))]
 impl ProcessStatsSampler {
     /// Sample CPU share, memory and thread count.
     ///
@@ -81,6 +86,7 @@ impl ProcessStatsSampler {
     }
 }
 
+#[cfg(any(feature = "telemetry-dashboard", feature = "perf"))]
 fn logical_cores() -> u32 {
     static CORES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *CORES.get_or_init(|| {
@@ -91,6 +97,13 @@ fn logical_cores() -> u32 {
     })
 }
 
+/// The optional spawn benchmark uses the same OS accounting even in a
+/// packaged client. It never requests an expensive whole-system thread walk.
+pub(super) fn working_set_mib() -> (f64, f64) {
+    let (_, current, peak) = platform::read_cpu_memory();
+    (bytes_to_mb(current), bytes_to_mb(peak))
+}
+
 fn bytes_to_mb(bytes: u64) -> f64 {
     bytes as f64 / (1024.0 * 1024.0)
 }
@@ -98,6 +111,13 @@ fn bytes_to_mb(bytes: u64) -> f64 {
 // ---------------------------------------------------------------- windows
 
 #[cfg(windows)]
+#[cfg_attr(
+    not(any(feature = "telemetry-dashboard", feature = "perf")),
+    allow(
+        dead_code,
+        reason = "thread enumeration is used only by the optional dashboard"
+    )
+)]
 mod platform {
     //! Read-only Win32 queries; local ABI declarations avoid enabling additional
     //! windows-sys feature groups solely for these process statistics.
@@ -252,6 +272,13 @@ mod platform {
 // ----------------------------------------------------------------- linux
 
 #[cfg(target_os = "linux")]
+#[cfg_attr(
+    not(any(feature = "telemetry-dashboard", feature = "perf")),
+    allow(
+        dead_code,
+        reason = "thread enumeration is used only by the optional dashboard"
+    )
+)]
 mod platform {
     /// CPU seconds (`utime + stime` from `/proc/self/stat`), working set and
     /// peak working set (resident pages, page size from `/proc/self/statm`).
@@ -321,6 +348,13 @@ mod platform {
 // ---------------------------------------------------------------- macOS
 
 #[cfg(target_os = "macos")]
+#[cfg_attr(
+    not(any(feature = "telemetry-dashboard", feature = "perf")),
+    allow(
+        dead_code,
+        reason = "thread enumeration is used only by the optional dashboard"
+    )
+)]
 mod platform {
     fn task_info() -> Option<libc::proc_taskinfo> {
         let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
@@ -370,6 +404,13 @@ mod platform {
 // --------------------------------------------------------------- fallback
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+#[cfg_attr(
+    not(any(feature = "telemetry-dashboard", feature = "perf")),
+    allow(
+        dead_code,
+        reason = "thread enumeration is used only by the optional dashboard"
+    )
+)]
 mod platform {
     pub(super) fn read_cpu_memory() -> (f64, u64, u64) {
         (0.0, 0, 0)

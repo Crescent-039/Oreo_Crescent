@@ -22,6 +22,8 @@ mod briefing;
 pub(super) use briefing::briefing;
 mod catalog;
 mod layout;
+mod revision;
+pub(super) use revision::{generate_edit, revise};
 mod survey;
 mod terrain;
 #[cfg(test)]
@@ -36,6 +38,7 @@ const MAX_BYTES: usize = 8 << 20;
 const RANGE: &str = include_str!("../../../../examples/forge/maps/range.json");
 const RANDOM: &str = include_str!("../../../../examples/forge/maps/random.json");
 const STRAITS: &str = include_str!("../../../../examples/forge/maps/straits.json");
+const HARBOR: &str = include_str!("../../../../examples/forge/maps/harbor.json");
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -113,6 +116,26 @@ struct PathCheck {
     max_steps: Option<u32>,
 }
 
+fn check_limits(limits: &Limits) -> Result<()> {
+    ensure!(
+        limits.min_routes.unwrap_or(1) <= 4,
+        "minRoutes must be 0..4"
+    );
+    ensure!(
+        limits.min_base_cells.unwrap_or(0) <= 361,
+        "minBaseCells must be 0..361"
+    );
+    ensure!(
+        limits.paths.len() <= 32
+            && limits
+                .paths
+                .iter()
+                .all(|p| p.from != p.to && p.max_steps != Some(0)),
+        "provide at most 32 paths with distinct endpoints and positive maxSteps"
+    );
+    Ok(())
+}
+
 fn recipe(v: &Value) -> Result<Recipe> {
     let s: Recipe = serde_json::from_value(v.clone()).context("map recipe")?;
     ensure!(s.version == 1, "map version must be 1");
@@ -131,22 +154,7 @@ fn recipe(v: &Value) -> Result<Recipe> {
             && s.triggers.len() <= 64,
         "too many map operations"
     );
-    ensure!(
-        s.constraints.min_routes.unwrap_or(1) <= 4,
-        "minRoutes must be 0..4"
-    );
-    ensure!(
-        s.constraints.min_base_cells.unwrap_or(0) <= 361,
-        "minBaseCells must be 0..361"
-    );
-    ensure!(
-        s.constraints.paths.len() <= 32
-            && s.constraints
-                .paths
-                .iter()
-                .all(|p| p.from != p.to && p.max_steps != Some(0)),
-        "provide at most 32 paths with distinct endpoints and positive maxSteps"
-    );
+    check_limits(&s.constraints)?;
     if let Some(r) = &s.random {
         ensure!(
             s.starts.is_none()
@@ -374,12 +382,15 @@ pub(super) fn describe() -> Value {
         "homeOre":"default true. Each start receives one nearby field in plan mode.",
         "deposits":"up to 128. at, radius 1..12, density 1..12, gems (optional bool)",
         "objects":{"limit":2048,"kind":["unit","building","infantry","aircraft","tree","ship","shipyard"],"fields":["type","at","owner?","facing?","health?","footprint?","transferToSlot?"],"owner":"Neutral, computer or human (units only). transferToSlot grants a neutral building or shipyard to a zero-based start slot via a time-zero trigger. Multiple triggers can resolve on different simulation frames."},
-        "lighting":"ambient, red, green, blue in 0..2, optional ground and level",
+        "lighting":"ambient, red, green, blue in 0..2, optional ground, level and fade {everyFrames:1..3600, stepPercent:1..200} for ambient triggers",
+        "lighting.emitters":"Up to 32 overrides {type,radiusCells:0.25..32,intensity:0..2,tint:[red,green,blue] in -2..2}. Requires --data and a placed stock building. Applies to ALL buildings of each given type in this map.",
         "triggers":"up to 64. elapsed time (after in simulation seconds) with revealAll or setAmbient. Values use the engine's integer units.",
         "constraints":{"minBaseCells":"0..361 flat cells within 9","minOre":"units within 24 movement steps, gems count double","maxOreSpread":"max minus min","minRoutes":"0..4 conservative disjoint routes per pair. 0 allows islands.","sharedSea":"require a shared water component with 3x3 space near each start",
             "paths":"up to 32. from and to game cells. Optional sea:true for ships, maxSteps for a route budget"},
         "diagnostic":"Static planning only. Verify the actual map in simulations with the target mod and players.",
+        "cartography":revision::describe(),
         "examples":{"range":serde_json::from_str::<Value>(RANGE).unwrap_or(Value::Null),
+                    "harbor":serde_json::from_str::<Value>(HARBOR).unwrap_or(Value::Null),
                     "random":serde_json::from_str::<Value>(RANDOM).unwrap_or(Value::Null),
                     "straits":serde_json::from_str::<Value>(STRAITS).unwrap_or(Value::Null)}
     })

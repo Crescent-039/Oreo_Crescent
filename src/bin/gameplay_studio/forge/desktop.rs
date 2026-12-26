@@ -3,6 +3,7 @@
 //! Requests are bound to one project. Switching projects drops both channels.
 use super::*;
 mod menu;
+mod production;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 
 pub(crate) struct Desktop {
@@ -207,6 +208,17 @@ fn summary(s: &mut Service, p: &Value) -> Result<Value> {
         if section == "diff" {
             collect("history", "project.history", json!({"limit":48}));
         }
+        if section == "production" {
+            match p["tab"].as_str() {
+                Some("assets") => collect("materials", "asset.list", json!({})),
+                Some("team") => collect("team", "director.list", json!({"limit":64})),
+                Some("maps") => collect("control", "quality.plan", json!({})),
+                _ => {
+                    collect("control", "quality.plan", json!({}));
+                    collect("quality", "quality.list", json!({"limit":32}));
+                }
+            }
+        }
         if section == "catalog" {
             let mut args = json!({"limit":98});
             for key in ["search", "after", "kind"] {
@@ -268,6 +280,15 @@ fn request(s: &mut Service, p: &Value) -> Result<Value> {
     }
     match method {
         "overview" => summary(s, args),
+        "production.map" => production::inspect_map(s, args),
+        "production.asset" => production::inspect_asset(s, args),
+        "production.build" => production::build(s, args),
+        "production.decorate" => production::decorate(s, args),
+        "production.publish" => production::publish(s, args),
+        "production.report" => production::report(s, args),
+        "asset.diagnose" | "director.context" | "quality.compare" | "quality.check"
+        | "quality.seal" => s.call(method, args),
+        "project.undo" => production::saved(s, method, args),
         "pack.menu" => campaign_window(s, args),
         "pack.details" => {
             // Only inspect the selected package. Do not unpack every historical

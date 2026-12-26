@@ -69,6 +69,8 @@ pub(super) fn method_label(id: &str) -> &str {
         "pack.build" => "构建成品包",
         "pack.verify" => "包完整性",
         "pack.inputs" => "成品包操作",
+        "quality.run" => "交付验收",
+        "map.playability" => "地图实战",
         "pack.play" => "成品包实机检查",
         "acceptance.run" => "玩家操作",
         "acceptance.suite" => "玩家验收",
@@ -289,6 +291,12 @@ impl Desk {
                 "file",
                 "查看 AI 与开发者的交接记录，留下结论和下一步行动。",
             ),
+            (
+                "production",
+                "制作与验收",
+                "layers",
+                "预览素材和地图变更、实测交付版本、核对协作进展和交接简报。",
+            ),
         ] {
             let mut it = item(k, title, g, tip);
             it.active = k == self.page;
@@ -311,6 +319,7 @@ impl Desk {
             "catalog" => self.catalog_page(&mut p),
             "builds" | "diff" => self.builds_page(&mut p),
             "handoff" => self.notes_page(&mut p),
+            "production" => self.production_page(&mut p),
             _ => self.home_page(&mut p, project),
         }
         let source = match self.page.as_str() {

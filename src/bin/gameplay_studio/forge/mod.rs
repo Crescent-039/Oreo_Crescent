@@ -3,10 +3,12 @@
 use super::*;
 use vera20k_core::util::sha256::{Sha256, digest_hex, sha256_hex};
 mod acceptance;
+mod assets;
 mod catalog;
 pub(super) mod content;
 mod contract;
 pub(crate) mod desktop;
+mod director;
 pub(crate) mod flow;
 mod index;
 pub(crate) mod jobs;
@@ -14,7 +16,9 @@ pub(super) mod map_choice;
 mod maps;
 mod pack;
 mod pipeline;
+pub(super) use pack::map_bytes as package_map;
 pub(crate) use pack::{Build as Package, unpack};
+mod quality;
 mod regression;
 mod sessions;
 mod simulation;
@@ -29,6 +33,7 @@ struct Service {
     data: Option<PathBuf>,
     world: Option<Box<simulation::Room>>,
     packages: pack::Cache,
+    verified_assets: assets::Verified,
     sessions: BTreeMap<String, sessions::Session>,
     done: bool,
 }
@@ -40,6 +45,7 @@ impl Service {
             data,
             world: None,
             packages: pack::Cache::default(),
+            verified_assets: assets::Verified::default(),
             sessions: BTreeMap::new(),
             done: false,
         }
@@ -120,6 +126,28 @@ macro_rules! routes {
 }
 
 routes! {s,p;
+    "director.describe","","read","Structured work templates, identities, dependencies and acceptance" => director::run(s,"describe",p);
+    "director.register","agent secret?","write","Register one local collaborator. Keep the returned secret private." => director::run(s,"register",p);
+    "director.create","agent secret reviewer base goal criteria requirements decisions? baseline? retries? quality?","write","Pin a design, constraints and a generated work plan on the current project" => director::run(s,"create",p);
+    "director.list","limit?","read","Project goals, progress, stale versions and next steps" => director::run(s,"list",p);
+    "director.context","id","read","Resume with decisions, tasks, owners, dependencies, tests and handoff. No credentials or edit payloads." => director::run(s,"context",p);
+    "director.plan","id task?","read","Read the saved task template or exact combined edits for inspection" => director::run(s,"plan",p);
+    "director.note","id version agent secret decision","write","Append a design decision before integration" => director::run(s,"note",p);
+    "director.claim","id task serial agent secret seconds?","write","Claim one ready task. Keep the returned lease private." => director::run(s,"claim",p);
+    "director.renew","id task serial agent secret lease seconds?","write","Renew an active task lease" => director::run(s,"renew",p);
+    "director.release","id task serial agent secret lease next to? seconds? base? edits? candidate? checkpoint?","write","Release a task with next action, optional reservation, draft and matching session checkpoint" => director::run(s,"release",p);
+    "director.submit","id task serial agent secret lease base candidate edits?","write","Recompute an exact scoped proposal. Never writes the project." => director::run(s,"submit",p);
+    "director.reopen","id version agent secret task reason","write","Reopen a task, reset dependent drafts and invalidate prior review and tests" => director::run(s,"reopen",p);
+    "director.combine","id version agent secret","write","Validate independent proposals in both orders and seal the combined candidate" => director::run(s,"combine",p);
+    "director.session","id candidate task? playerOnly?","session","Open an isolated lab on a submitted task or the whole candidate" => director::run(s,"session",p);
+    "director.test","id version agent secret candidate","build","Run required full suites and optional quality checks on the combined draft" => director::run(s,"test",p);
+    "director.poll","id job","test","Collect exact receipts, locate failures and advance bounded retries" => director::run(s,"poll",p);
+    "director.diagnose","id candidate attempts?","test","Minimize the first failing scenario in isolation" => director::run(s,"diagnose",p);
+    "director.review","id version agent secret candidate job evidence checks reason","write","Accept or reject each criterion as the designated independent reviewer" => director::run(s,"review",p);
+    "director.apply","id version agent secret candidate evidence","write","Verify review and evidence again. Commit with a pre-recorded undo ID." => director::run(s,"apply",p);
+    "director.rollback","id version agent secret candidate undo","write","Restore only the unchanged revision from this goal's own transaction" => director::run(s,"rollback",p);
+    "director.recover","id version agent secret","write","Reconcile an interrupted transaction. Never overwrites project content." => director::run(s,"recover",p);
+
     "system.describe","","read","Methods, arguments and framing" => Ok(interface());
     "system.status","","read","Active project, current Studio revision and runtime availability" => {
         let doc=Document::read(&s.ws.root)?;
@@ -205,6 +233,9 @@ routes! {s,p;
         let (bytes,report)=maps::generate_with_data(&p["spec"],dir.as_deref())?;
         Ok(json!({"bytes":bytes.len(),"sha256":sha256_hex(&bytes),"base64":base64::engine::general_purpose::STANDARD.encode(&bytes),"report":report}))
     };
+    "map.patch","map? spec? name? region changes seed? constraints? expected? base? includeBase64?","read","Preview a deterministic region edit on a project map or a v1 recipe. Submit the returned edit through project.plan." => maps::revise(&s.ws,s.data.as_deref(),p,false);
+    "map.decorate","map? spec? name? region style? count? spacing? seed? constraints? expected? base? includeBase64?","read","Place a deterministic protected grove, verge or sparse scatter and preview the resulting map transaction." => maps::revise(&s.ws,s.data.as_deref(),p,true);
+    "map.playability","map checks base? expected? seed? verifyReplay? includeReplay?","test","Run independent headless player orders for movement, mining, naval production or loss of a bridge. Check ok and evidence per case." => simulation::playability(&s.ws,s.data.as_deref(),p);
     "map.analyze","map? base64?","read","Re-read and check an actual map by ID or payload" => {
         use base64::Engine as _;
         ensure!(p.get("map").is_some()!=p.get("base64").is_some(),"choose map ID or payload");
@@ -223,10 +254,27 @@ routes! {s,p;
     "test.compare","baseline draft?","test","Compare traces and assertions with a sealed suite" => regression::run(s,"compare",p);
     "test.minimize","scenario draft? attempts?","test","Reduce a failing test preserving its failure" => regression::run(s,"minimize",p);
 
+    "asset.describe","","read","Local recipes, validation rules, cache and import workflow" => Ok(assets::describe());
+    "asset.list","","read","List declared recipes, dependencies and installed output digests" => assets::run(s,"list",p);
+    "asset.inspect","id","read","Decode a declared output and inspect its full dependency closure without writing assets" => assets::run(s,"inspect",p);
+    "asset.plan","targets?","read","Check recipes, source fingerprints, installed assets and incremental work" => assets::run(s,"plan",p);
+    "asset.build","base targets? fingerprint?","build","Verify and cache local assets. Pass returned edits to project.plan, verify and apply." => assets::run(s,"build",p);
+    "asset.diagnose","targets?","read","Inspect declared source and output files even if the managed project cannot load" => assets::diagnose(&s.ws,p);
+    "asset.audit","","read","Verify all declared outputs against their local recipes and installed content" => assets::run(s,"audit",p);
+
     "visual.describe","","read","Available GPU, HUD and asset probes" => Ok(visual::describe());
     "visual.inspect","trial frame layer? point? rect? entity?","read","Inspect a captured frame" => visual::inspect(&s.ws.output()?,p);
     "visual.compare","trial frame other otherFrame? layer? rect? tolerance?","read","Compare rendered layers" => visual::compare(&s.ws.output()?,p);
     "visual.asset","file seam? palette? frame?","read","Inspect an asset in this project" => visual::asset(&s.ws,p);
+
+    "quality.describe","","read","Evidence, budgets, package verification, real match outcomes and local client requirements" => quality::dispatch(s,"describe",p);
+    "quality.plan","","read","Read the active policy, default settings and suggested isolated job" => quality::dispatch(s,"plan",p);
+    "quality.run","id base? baseline?","test","Verify this exact build with an isolated deployment, actual matches and the project policy" => quality::dispatch(s,"run",p);
+    "quality.list","limit?","read","Recent reports and revision hints. Revalidate before reuse." => quality::dispatch(s,"list",p);
+    "quality.report","receipt","read","Read a content-addressed quality record, including any failed checks" => quality::dispatch(s,"report",p);
+    "quality.check","receipt","read","Revalidate all inputs and supporting artifacts for a passing receipt" => quality::dispatch(s,"check",p);
+    "quality.compare","before after","read","Attribute runtime, rule, file, image, logic and performance changes between receipts" => quality::dispatch(s,"compare",p);
+    "quality.seal","base receipt","build","Wrap an unchanged, play-tested .oreopak and public proof into a checked content-only ZIP. Never upload." => quality::dispatch(s,"seal",p);
 
     "pack.build","base","build","Compile gameplay, UI and assets to a checked .oreopak" => pack::run(s,"build",p);
     "pack.list","limit?","read","Inventory local packages by modification time without asserting integrity" => pack::run(s,"list",p);

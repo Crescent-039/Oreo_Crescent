@@ -57,6 +57,7 @@ pub(super) fn proposal(
         );
     }
     if save {
+        assets::recheck(ws, &next, &p["edits"])?;
         report["transaction"] = transaction::commit(ws, &base, &next)?;
         report["saved"] = json!(true);
     }
@@ -219,6 +220,10 @@ pub(super) const PROBES: &[&str] = &[
     "project.check",
     "engine.describe",
     "map.list",
+    "quality.plan",
+    "map.patch",
+    "map.decorate",
+    "map.playability",
     "map.analyze",
     "sim.open",
     "sim.replay",
@@ -230,6 +235,11 @@ pub(super) const PROBES: &[&str] = &[
     "test.sweep",
     "trial.run",
     "trial.suite",
+    "asset.list",
+    "asset.plan",
+    "asset.inspect",
+    "asset.diagnose",
+    "asset.audit",
     "visual.asset",
 ];
 pub(super) fn probe(s: &mut Service, p: &Value) -> Result<Value> {

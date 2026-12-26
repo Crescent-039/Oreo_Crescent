@@ -57,6 +57,9 @@ pub struct Workspace {
     // A temporary read-only snapshot can outlive neither its source project
     // nor its caller. Keep reports beside the source so their IDs remain valid.
     report_root: Option<PathBuf>,
+    // Original authoring root for asset recipes. Snapshots never stage raw
+    // sources or accept an alternate directory from an RPC request.
+    asset_source: Option<PathBuf>,
     task: forge::jobs::Task,
     // A standalone campaign is read only and can never enter the editor.
     package: Option<forge::Package>,
@@ -314,6 +317,7 @@ impl Workspace {
             name,
             game,
             report_root: None,
+            asset_source: None,
             task: Default::default(),
             package: None,
             child: None,

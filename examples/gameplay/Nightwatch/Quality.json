@@ -1,0 +1,110 @@
+{
+  "version": 1,
+  "navigation": [
+    {
+      "map": "project/watch.map",
+      "seed": 57022,
+      "verifyReplay": true,
+      "checks": [
+        {"kind":"move", "unit":"APOC", "from":[50,50], "to":[56,46], "frames":720},
+        {"kind":"move", "unit":"APOC", "from":[50,50], "to":[52,58], "frames":720}
+      ]
+    }
+  ],
+  "shots": [
+    {
+      "map": "project/watch.map",
+      "seed": 57022,
+      "id": "dusk",
+      "frame": 35,
+      "player": {
+        "plugin": "grid.watch",
+        "size": [1280, 720],
+        "inputs": [
+          {"frame": 3, "op": "check", "widget": "service", "enabled": false, "command": "service"},
+          {"frame": 5, "op": "key", "key": "C", "widget": "turbine", "text": "C   改装   36", "command": "turbine", "arg": 0}
+        ]
+      },
+      "regions": [
+        {"layer": "world", "metric": "contrast", "min": 16},
+        {"layer": "bodies", "metric": "occupied", "owner": "GAPOWR", "min": 256},
+        {"layer": "objects", "metric": "occupied", "owner": "APOC", "min": 96},
+        {"layer": "objects", "metric": "covered", "owner": "GAPOWR", "max": 4096},
+        {"layer": "uiDelta", "metric": "lit", "rect": [12, 18, 300, 168], "min": 900},
+        {"layer": "world", "metric": "meanLuma", "rect": [851, 476, 156, 128], "min": 116, "max": 172}
+      ]
+    },
+    {
+      "map": "project/watch.map",
+      "seed": 57022,
+      "id": "midnight",
+      "frame": 302,
+      "player": {
+        "plugin": "grid.watch",
+        "size": [1280, 720],
+        "inputs": [
+          {"frame": 3, "op": "check", "widget": "service", "enabled": false, "command": "service"},
+          {"frame": 5, "op": "key", "key": "C", "widget": "turbine", "text": "C   改装   36", "command": "turbine", "arg": 0},
+          {"frame": 40, "op": "check", "widget": "turbine", "enabled": false, "command": "turbine"},
+          {"frame": 50, "op": "check", "widget": "service", "enabled": false, "command": "service"},
+          {"frame": 94, "op": "check", "widget": "service", "enabled": true, "command": "service"}
+        ]
+      },
+      "regions": [
+        {"layer": "world", "metric": "contrast", "min": 16},
+        {"layer": "bodies", "metric": "occupied", "owner": "GAPOWR", "min": 256},
+        {"layer": "objects", "metric": "occupied", "owner": "APOC", "min": 96},
+        {"layer": "uiDelta", "metric": "lit", "rect": [16, 590, 456, 112], "min": 1024},
+        {"layer": "world", "metric": "meanLuma", "rect": [851, 476, 156, 128], "min": 52, "max": 100}
+      ]
+    }
+  ],
+  "benchmarks": [
+    {
+      "map": "project/watch.map",
+      "seed": 57022,
+      "id": "raid",
+      "frames": 178,
+      "warmup": 65,
+      "budgets": {"minPictures": 6, "minTicks": 55, "maxDrawP99Ms": 96, "maxWorkingSetMiB": 3584, "maxTickP99Ms": 24},
+      "player": {
+        "plugin": "grid.watch",
+        "size": [1280, 720],
+        "inputs": [
+          {"frame": 3, "op": "check", "widget": "service", "enabled": false, "command": "service"},
+          {"frame": 5, "op": "key", "key": "C", "widget": "turbine", "text": "C   改装   36", "command": "turbine", "arg": 0},
+          {"frame": 40, "op": "check", "widget": "turbine", "enabled": false, "command": "turbine"},
+          {"frame": 50, "op": "check", "widget": "service", "enabled": false, "command": "service"},
+          {"frame": 94, "op": "check", "widget": "service", "enabled": true, "command": "service"}
+        ]
+      }
+    }
+  ],
+  "journeys": [
+    {
+      "map": "project/watch.map",
+      "seed": 57022,
+      "id": "dawn",
+      "frames": 900,
+      "minEndFrame": 750,
+      "maxEndFrame": 780,
+      "player": {
+        "plugin": "grid.watch",
+        "size": [1280, 720],
+        "inputs": [
+          {"frame": 3, "op": "check", "widget": "service", "enabled": false, "command": "service"},
+          {"frame": 5, "op": "key", "key": "C", "widget": "turbine", "text": "C   改装   36", "command": "turbine", "arg": 0},
+          {"frame": 40, "op": "check", "widget": "turbine", "enabled": false, "command": "turbine"},
+          {"frame": 50, "op": "check", "widget": "service", "enabled": false, "command": "service"},
+          {"frame": 94, "op": "check", "widget": "service", "enabled": true, "command": "service"},
+          {"frame": 330, "op": "key", "widget": "pulse", "text": "Z   脉冲   24", "command": "pulse", "arg": 0, "key": "Z"},
+          {"frame": 418, "op": "click", "widget": "service", "text": "X   检修   22", "command": "service", "arg": 0},
+          {"frame": 495, "op": "click", "widget": "pulse", "text": "Z   脉冲   24", "command": "pulse", "arg": 0},
+          {"frame": 617, "op": "key", "key": "X", "widget": "service", "text": "X   检修   22", "command": "service", "arg": 0}
+        ]
+      },
+      "outcome": "won"
+    },
+    {"map": "project/watch.map", "seed": 57022, "id": "blackout", "frames": 560, "minEndFrame": 455, "maxEndFrame": 475, "outcome": "lost"}
+  ]
+}

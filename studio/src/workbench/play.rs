@@ -51,7 +51,7 @@ fn slot_info(row: &Value) -> (String, &'static str) {
     )
 }
 
-fn briefing(p: &mut Page, flow: &Value, id: &str) {
+pub(super) fn briefing(p: &mut Page, flow: &Value, id: &str) {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
     let v = &flow["briefingMap"];

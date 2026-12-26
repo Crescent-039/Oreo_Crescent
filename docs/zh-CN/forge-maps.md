@@ -123,6 +123,8 @@ with subprocess.Popen(args + ["--serve"], stdin=subprocess.PIPE, stdout=subproce
 - 若要指定建筑给某个出生点，使用 `{"kind":"building","type":"GAPOWR","at":[38,56],"footprint":[2,2],"transferToSlot":0}`。建筑或船厂以中立身份加载，使用零秒时间事件过户给实际占用该出生点的玩家。槽位从 0 开始，空槽没有可接收的玩家。每个目标槽位只生成一组独立标签与时间动作，未选中该选项的建筑保持原有归属。引擎会在正常事件调度中逐批执行过户。多槽位可能分布在不同帧，编写验收时请检查目标建筑的实际归属再下达后续命令。
 - `homeOre` 默认开启，每处出生点放一块半径 3、密度 10 的普通矿。`deposits` 最多 128 项，写 `at`、`radius`、`density` 和可选 `gems:true`，半径和密度范围均为 1 至 12。矿区须完全落在空闲平地。
 - `lighting` 要求 `ambient`、`red`、`green`、`blue`，可加 `ground` 和 `level`，均为 0 至 2。靶场夜间对照可用 `{"ambient":0.45,"red":0.62,"green":0.75,"blue":1.0}`，其他布局不动。
+- 可选 `lighting.fade` 按逻辑帧控制后续环境光触发器的渐变速度。[守夜电站配方](../../examples/forge/maps/watch.json)使用 `{"everyFrames":3,"stepPercent":2}`，每 3 个逻辑帧向目标靠近 2 个百分点。间隔限 1 至 3600 帧，步长限 1 至 200。工坊写入地图自己的 `[AudioVisual]`。省略时沿用游戏规则。`setAmbient` 改变目标值，实际亮度逐步变化。
+- `lighting.emitters` 给本图指定类型的所有建筑配置局部光源。需要游戏数据，类型必须已注册且初始地图包含该建筑。最多 32 种，不重复。每项形如 `{"type":"GALITE","radiusCells":3.5,"intensity":0.34,"tint":[0.46,0.21,-0.22]}`。半径以格为单位，范围 0.25 至 32。强度 0 至 2，三通道增量分别为 −2 至 2。建议同时测环境光值和远处地面的 `meanLuma`，避免局部灯光过强盖住夜色。
 - `triggers` 最多 64 项，支持 `{"action":"revealAll","after":3}` 和 `{"action":"setAmbient","after":120,"percent":95}`。`after` 是模拟秒，0 至 65535，`percent` 范围为 0 至 200。生成一次性触发器、标签、时间事件和动作。
 
 ### 随机生成

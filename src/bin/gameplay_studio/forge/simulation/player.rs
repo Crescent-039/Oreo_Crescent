@@ -62,13 +62,42 @@ fn country(v: &Value, key: &str, default: LaunchCountry) -> Result<LaunchCountry
     Ok(LaunchCountry::ALL[index])
 }
 
+fn positions(p: &Value) -> Result<(u8, u8)> {
+    let start = number(p, "start", 0, 29, 0)? as u8;
+    let other = number(p, "opponentStart", 0, 29, u64::from(start == 0))? as u8;
+    ensure!(start != other, "players cannot share a starting waypoint");
+    Ok((start, other))
+}
+
+// Reject a mistyped start before the launcher's automatic fallback can
+// silently test a different corner of the same map.
+pub(super) fn validate_starts(map: &MapFile, p: &Value) -> Result<()> {
+    if p.get("start").is_none() && p.get("opponentStart").is_none() {
+        return Ok(());
+    }
+    let (a, b) = positions(p)?;
+    let cap = vera20k_core::map::waypoints::skirmish_player_capacity(&map.ini);
+    for n in [a, b] {
+        ensure!(
+            i32::from(n) < cap && map.waypoints.contains_key(&u32::from(n)),
+            "map has no player start {n}"
+        );
+    }
+    Ok(())
+}
+
 // Opt-in at player.open. Studio scenarios still use exactly the graphical
 // launch recipe. A recording includes this validated setup and no private IDs.
 pub(super) fn configure(config: &mut SkirmishLaunchSession, p: &Value) -> Result<()> {
     object(
         p,
-        "country? opponent? difficulty? credits? shortGame? superWeapons? mcvRedeploy? unitCount? techLevel? fogOfWar?",
+        "country? opponent? start? opponentStart? difficulty? credits? shortGame? superWeapons? mcvRedeploy? unitCount? techLevel? fogOfWar?",
     )?;
+    if p.get("start").is_some() || p.get("opponentStart").is_some() {
+        let (a, b) = positions(p)?;
+        config.humans[0].slot.start_position = LaunchStartPosition::Position(a);
+        config.opponents[0].start_position = LaunchStartPosition::Position(b);
+    }
     config.humans[0].slot.country = country(p, "country", LaunchCountry::America)?;
     config.opponents[0].country = country(p, "opponent", LaunchCountry::Yuri)?;
     config.opponents[0].difficulty = match p.get("difficulty") {
@@ -97,7 +126,7 @@ pub(super) fn describe() -> Value {
     json!({
         "scope":"Offline human seat. A trusted host opens the match. Give a bot only player.observe, player.check, player.placeOptions and player.step. Authoring tools remain privileged.",
         "setup":{"map":"map.list ID, preferably project/<name>.map", "battle":{
-            "country":"America","opponent":"Yuri","difficulty":"normal","credits":10000,"unitCount":0,"techLevel":10,
+            "country":"America","opponent":"Yuri","start":0,"opponentStart":1,"difficulty":"normal","credits":10000,"unitCount":0,"techLevel":10,
             "shortGame":true, "superWeapons":true, "mcvRedeploy":true,"fogOfWar":true
         },"sampleOverrides":{"credits":0,"shortGame":false},"countries":COUNTRIES,"difficulty":["easy","normal","hard"]},
         "params":{"actor":"owned live ID","actors":"distinct selectable owned IDs","target":"visible ID","cell":"[x,y] in native map cells",
@@ -346,6 +375,23 @@ mod tests {
             assert_eq!(launch.humans[0].slot.country, LaunchCountry::ALL[index]);
             assert_eq!(launch.opponents[0].country, LaunchCountry::ALL[index]);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_starts_are_distinct_and_bounded() -> Result<()> {
+        let mut config = fixture();
+        configure(&mut config, &json!({"start":1}))?;
+        assert_eq!(
+            config.humans[0].slot.start_position,
+            LaunchStartPosition::Position(1)
+        );
+        assert_eq!(
+            config.opponents[0].start_position,
+            LaunchStartPosition::Position(0)
+        );
+        assert!(configure(&mut config, &json!({"start":2,"opponentStart":2})).is_err());
+        assert!(configure(&mut config, &json!({"start":30})).is_err());
         Ok(())
     }
 

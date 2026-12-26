@@ -107,7 +107,20 @@ fn desktop_editor() -> Result<()> {
         );
     };
     wait_desk(|v| !v.revision.is_empty());
-    assert_eq!(w.get_work().nav.row_count(), 8);
+    assert_eq!(w.get_work().nav.row_count(), 9);
+    w.invoke_desk_click("page".into(), "production".into());
+    wait_desk(|v| v.section == "production" && v.tabs.row_count() == 4);
+    snap("desk-production")?;
+    for tab in ["assets", "maps", "team", "quality"] {
+        w.invoke_desk_click("sub".into(), tab.into());
+        assert!(
+            w.get_work()
+                .tabs
+                .iter()
+                .any(|item| item.active && item.key == tab)
+        );
+    }
+    w.invoke_desk_click("page".into(), "home".into());
     w.invoke_desk_click("do".into(), "refresh".into());
     for _ in 0..100 {
         slint::platform::update_timers_and_animations();

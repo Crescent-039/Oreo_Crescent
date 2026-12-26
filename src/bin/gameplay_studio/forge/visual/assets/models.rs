@@ -284,7 +284,7 @@ pub(super) fn glb(bytes: &[u8], p: &Value) -> Result<Preview> {
 // The generic runtime reader reconstructs each referenced span, including
 // shared columns. Cap expanded work before handing it a user-selected file.
 // This also bounds malformed runs that never advance Z.
-fn limit_voxels(bytes: &[u8]) -> Result<()> {
+pub(in super::super::super) fn limit_voxels(bytes: &[u8]) -> Result<()> {
     let d = |at| u32_at(bytes, at).map(|n| n as usize);
     let (pages, limbs, tails, body) = (d(16)?, d(20)?, d(24)?, d(28)?);
     ensure!(

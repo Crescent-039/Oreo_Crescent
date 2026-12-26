@@ -50,8 +50,8 @@ struct Catalog {
     chunks: Vec<Blob>,
 }
 pub(crate) struct Build {
-    pub(super) image: Image,
-    pub(super) names: Vec<String>,
+    pub(in super::super) image: Image,
+    pub(in super::super) names: Vec<String>,
     pub(super) descriptor: Value,
 }
 
@@ -90,6 +90,7 @@ impl Workspace {
             name: "Campaign".into(),
             game: Some(game),
             report_root: None,
+            asset_source: None,
             child: None,
             trial: None,
             task: Default::default(),
@@ -97,7 +98,7 @@ impl Workspace {
         })
     }
 }
-fn valid_id(id: &str) -> Result<()> {
+pub(super) fn valid_id(id: &str) -> Result<()> {
     ensure!(
         id.len() == 64
             && id
@@ -212,7 +213,7 @@ fn cache_chunk(root: &Path, key: &str, raw: &[u8]) -> Result<(PathBuf, usize, bo
     replace_file(&p, &data)?;
     Ok((p, data.len(), false))
 }
-fn hash_file(file: &mut File) -> Result<String> {
+pub(super) fn hash_file(file: &mut File) -> Result<String> {
     file.rewind()?;
     let mut sha = Sha256::new();
     let mut temp = vec![0; 65536];
@@ -276,7 +277,7 @@ fn presentation_inputs(image: &Image) -> String {
             || vera20k_core::util::mod_package::is_mod_strings_file(name)
     })
 }
-fn decode(path: &Path, expected: Option<&str>) -> Result<Build> {
+pub(super) fn decode(path: &Path, expected: Option<&str>) -> Result<Build> {
     let (id, mut file) = open_file(path, expected)?;
     let total = file.metadata()?.len();
     let mut magic = [0; 8];
@@ -497,12 +498,15 @@ fn build(s: &mut Service, p: &Value) -> Result<Value> {
         "deduplicated":catalog.files.len()-catalog.chunks.len()});
     report["excludes"] = json!([
         "Scenarios",
+        "Acceptance",
+        "Assets",
+        "Quality.json",
         "editor metadata",
         "loose gameplay source files"
     ]);
     Ok(report)
 }
-fn materialize(build: &Build, to: &Path) -> Result<()> {
+pub(super) fn materialize(build: &Build, to: &Path) -> Result<()> {
     let parent = to.parent().context("missing install parent")?;
     ensure!(plain(parent)?.is_dir(), "missing or linked install parent");
     ensure!(
@@ -593,7 +597,7 @@ fn list(ws: &Workspace, p: &Value) -> Result<Value> {
     Ok(json!({"packages":rows,"total":total,"verified":false,"directory":pretty(&root)}))
 }
 
-pub(super) fn map_bytes<'a>(image: &'a Image, map: &str) -> Result<&'a [u8]> {
+pub(in super::super) fn map_bytes<'a>(image: &'a Image, map: &str) -> Result<&'a [u8]> {
     if map == "sample/breakwater.map" {
         return Ok(preview::SAMPLE);
     }
