@@ -51,6 +51,7 @@ impl Studio {
         w.invoke_reset_pan();
         w.set_query("".into());
         w.set_desk(false);
+        w.set_feedback(format!("已定位    ·    {target}").into());
         self.show(w)
     }
     fn desk_show_json(&mut self, w: &Editor, key: &str) {
@@ -129,6 +130,7 @@ impl Studio {
             }
             "refresh" => {
                 self.desk.reload = true;
+                self.desk.manual_refresh = true;
                 w.set_feedback("正在读取磁盘上的最新状态".into());
             }
             "inspect" => return self.inspect_target(w),
@@ -281,6 +283,7 @@ impl Studio {
                 self.show(w)?;
                 w.set_desk(true);
                 w.set_playing(false);
+                w.set_feedback("工作台读取已保存的项目    ·    Ctrl + 2 打开编辑器".into());
                 self.desk.reload = true;
             }
             "editor" => {

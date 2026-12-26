@@ -37,6 +37,7 @@ pub(super) struct Desk {
     current: Option<Request>,
     pending: Option<Request>,
     pub(super) reload: bool,
+    manual_refresh: bool,
     next: Option<Instant>,
     generation: u64,
 }
@@ -52,6 +53,7 @@ impl Desk {
     }
     fn navigate(&mut self, page: &str, sub: &str, w: &Editor) {
         if self.page != page {
+            self.manual_refresh = false;
             self.search.clear();
             self.cursors.clear();
             self.compare = Value::Null;
@@ -115,6 +117,23 @@ impl Desk {
             .iter()
             .find(|v| v["id"] == self.selected)
             .unwrap_or(&Value::Null)
+    }
+    // Don't keep showing "queued" after a short job has finished between
+    // polls. Only the selected row can update its own status in the footer.
+    fn job_notice(&self, previous: &str) -> Option<String> {
+        if self.page != "jobs" || self.selected.is_empty() || !self.receipt.is_null() {
+            return None;
+        }
+        let job = self.selected_job();
+        let next = job["state"].as_str()?;
+        if next == previous {
+            return None;
+        }
+        Some(format!(
+            "{}    ·    {}",
+            compact(job_name(job), 32),
+            status(job)
+        ))
     }
     fn latest(&self, method: &str) -> Option<&Value> {
         self.jobs().iter().find(|j| {
@@ -247,62 +266,83 @@ impl Studio {
             }
             let q = self.desk.current.take().context("工坊查询已结束")?;
             let out = out?;
-            if let Some(err) = out["error"].as_str() {
+            let fresh = q.generation == self.desk.generation;
+            if !fresh && q.method == "overview" {
+                // Even a failed response belongs to the page that requested it.
+                self.desk.reload = true;
+            } else if let Some(err) = out["error"].as_str() {
                 self.desk.next = Some(now + Duration::from_secs(10));
                 if q.method == "overview" {
+                    self.desk.manual_refresh = false;
                     self.desk.overview = json!({"indexError":err});
-                    w.set_feedback(format!("请检查项目    ·    {err}").into());
+                    if w.get_desk() {
+                        w.set_feedback(format!("请检查项目    ·    {err}").into());
+                        self.draw_desk(w);
+                    }
                 } else {
                     self.desk.reload = true;
                     bail!("{err}")
                 }
             } else {
-                let fresh = q.generation == self.desk.generation;
                 let v = &out["value"];
                 match q.method.as_str() {
                     "overview" => {
-                        if fresh {
-                            let mut merged = if q.args["live"] == true {
-                                self.desk.overview.clone()
-                            } else {
-                                json!({})
-                            };
-                            for (k, row) in v.as_object().context("工作台数据格式无效")? {
-                                merged[k] = row.clone()
-                            }
-                            let during = self.desk.flow()["running"] == true;
-                            let active = self.desk.data()["jobs"]["active"].as_u64().unwrap_or(0);
-                            let changed = merged != self.desk.overview;
-                            if let Some(name) = merged["flow"]["slot"].as_str() {
-                                self.desk.slot = name.into();
-                            }
-                            if let Some(warning) = merged["flow"]["preferenceWarning"].as_str() {
-                                w.set_feedback(warning.into());
-                            }
-                            self.desk.overview = merged;
-                            if !self.desk.data()["detail"].is_null() {
-                                self.desk.info = self.desk.data()["detail"].clone();
-                            }
-                            if during && self.desk.flow()["running"] == false {
-                                self.desk.reload = true;
-                                w.set_feedback("对局已结束    ·    进度与结算已刷新".into());
-                            }
-                            if active > 0 && self.desk.data()["jobs"]["active"] == 0 {
-                                self.desk.reload = true;
-                            }
-                            if changed || w.get_work().refresh {
-                                self.draw_desk(w);
-                            }
-                            self.desk.next = Some(
-                                now + Duration::from_millis(if self.desk.busy() {
-                                    760
-                                } else {
-                                    4400
-                                }),
-                            );
+                        let mut merged = if q.args["live"] == true {
+                            self.desk.overview.clone()
                         } else {
+                            json!({})
+                        };
+                        for (k, row) in v.as_object().context("工作台数据格式无效")? {
+                            merged[k] = row.clone()
+                        }
+                        let during = self.desk.flow()["running"] == true;
+                        let active = self.desk.data()["jobs"]["active"].as_u64().unwrap_or(0);
+                        let changed = merged != self.desk.overview;
+                        if let Some(name) = merged["flow"]["slot"].as_str() {
+                            self.desk.slot = name.into();
+                        }
+                        let prior = s(&self.desk.selected_job()["state"]).to_owned();
+                        self.desk.overview = merged;
+                        // If the request predates the refresh click, the next
+                        // full overview is still pending. Wait for that one.
+                        let refreshed =
+                            !self.desk.reload && std::mem::take(&mut self.desk.manual_refresh);
+                        if w.get_desk() {
+                            if let Some(warning) = self.desk.flow()["preferenceWarning"].as_str() {
+                                w.set_feedback(warning.into());
+                            } else if let Some(note) = self.desk.job_notice(&prior) {
+                                w.set_feedback(note.into());
+                            } else if refreshed {
+                                let data = self.desk.data();
+                                let error = data["indexError"]
+                                    .as_str()
+                                    .or_else(|| data["flow"]["error"].as_str())
+                                    .or_else(|| data["content"]["error"].as_str());
+                                if let Some(err) = error {
+                                    w.set_feedback(format!("请检查项目    ·    {err}").into());
+                                } else {
+                                    w.set_feedback(
+                                        "已刷新当前页面    ·    编辑器草稿保持不变".into(),
+                                    );
+                                }
+                            }
+                        }
+                        if !self.desk.data()["detail"].is_null() {
+                            self.desk.info = self.desk.data()["detail"].clone();
+                        }
+                        if during && self.desk.flow()["running"] == false {
+                            self.desk.reload = true;
+                            w.set_feedback("对局已结束    ·    进度与结算已刷新".into());
+                        }
+                        if active > 0 && self.desk.data()["jobs"]["active"] == 0 {
                             self.desk.reload = true;
                         }
+                        if changed || w.get_work().refresh {
+                            self.draw_desk(w);
+                        }
+                        self.desk.next = Some(
+                            now + Duration::from_millis(if self.desk.busy() { 760 } else { 4400 }),
+                        );
                     }
                     "job.submit" | "job.retry" => {
                         if fresh {
@@ -328,6 +368,12 @@ impl Studio {
                         self.desk.info = v.clone();
                     }
                     "pack.diff" if fresh => {
+                        let count = arr(&v["changed"]).len();
+                        if w.get_desk() {
+                            w.set_feedback(
+                                format!("版本对比完成    ·    {count} 个文件变化").into(),
+                            );
+                        }
                         self.desk.compare = v.clone();
                         self.desk.sub = "files".into();
                         self.desk.select("", w);
@@ -442,4 +488,30 @@ impl Studio {
         }
         self.desk.call("flow.change", args)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn job_footer_reports_a_fast_result_only_for_the_selected_row() {
+    let mut d = Desk::new();
+    d.page = "jobs".into();
+    d.selected = "build".into();
+    d.overview = json!({"jobs":{"jobs":[
+       {"id":"other","label":"其他任务","state":"failed"},
+       {"id":"build","label":"构建检查","state":"passed"}
+    ]}});
+    assert_eq!(d.job_notice("").as_deref(), Some("构建检查    ·    通过"));
+    assert_eq!(
+        d.job_notice("queued").as_deref(),
+        Some("构建检查    ·    通过")
+    );
+    assert!(d.job_notice("passed").is_none());
+    d.selected = "missing".into();
+    assert!(d.job_notice("").is_none());
+    d.selected = "other".into();
+    d.receipt = json!({"step":0});
+    assert!(d.job_notice("working").is_none());
+    d.receipt = Value::Null;
+    d.page = "play".into();
+    assert!(d.job_notice("working").is_none());
 }

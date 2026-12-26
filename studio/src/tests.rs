@@ -108,6 +108,19 @@ fn desktop_editor() -> Result<()> {
     };
     wait_desk(|v| !v.revision.is_empty());
     assert_eq!(w.get_work().nav.row_count(), 8);
+    w.invoke_desk_click("do".into(), "refresh".into());
+    for _ in 0..100 {
+        slint::platform::update_timers_and_animations();
+        if w.get_feedback().starts_with("已刷新当前页面") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        w.get_feedback().starts_with("已刷新当前页面"),
+        "{}",
+        w.get_feedback()
+    );
     snap("workbench")?;
     w.invoke_desk_click("page".into(), "play".into());
     wait_desk(|v| {
