@@ -4,7 +4,7 @@ use super::*;
 
 const NAMES: [&str; 3] = ["default", "second", "third"];
 
-fn definition(ws: &Workspace) -> Result<Option<Campaign>> {
+pub(super) fn definition(ws: &Workspace) -> Result<Option<Campaign>> {
     if let Some(package) = &ws.package {
         return Ok(Some(Campaign::read(
             package

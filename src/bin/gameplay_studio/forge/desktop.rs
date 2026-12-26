@@ -150,6 +150,29 @@ fn summary(s: &mut Service, p: &Value) -> Result<Value> {
                 .collect::<Vec<_>>();
             out["scenarios"] = json!(scenarios);
             out["maps"] = json!(maps);
+            if p["section"] == "play" && !image.files.contains_key("flow.json") {
+                // Keep the quick list small even with thousands of installed maps.
+                // The full inventory remains in the searchable F5 picker.
+                if let Ok(inventory) = s.ws.map_list() {
+                    out["playMaps"] = Value::Array(
+                        inventory["maps"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|id| {
+                                id.as_str().is_some_and(|id| {
+                                    id.starts_with("project/")
+                                        || id.starts_with("sample/")
+                                        || inventory["recommendation"]["id"] == id
+                                })
+                            })
+                            .take(128)
+                            .cloned()
+                            .collect(),
+                    );
+                    out["recommendation"] = inventory["recommendation"].clone();
+                }
+            }
             out["files"] = json!(image.files.len());
             out["document"] = json!(Document::read(&s.ws.root)?.revision);
             Ok(out)

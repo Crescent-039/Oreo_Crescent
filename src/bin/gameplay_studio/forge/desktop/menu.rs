@@ -33,6 +33,9 @@ impl Menu {
             }
             Err(e) => return Err(e),
         };
+        let suggested = response["index"]["recommendation"]["id"]
+            .as_str()
+            .map(str::to_owned);
         let flow = if player {
             &mut response
         } else {
@@ -64,7 +67,10 @@ impl Menu {
             flow["slots"] = entries["slots"].take();
         }
         if flow["running"] != true && flow["error"].is_null() {
-            let focus = body["focus"].as_str().filter(|s| !s.is_empty());
+            let focus = body["focus"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or(suggested.as_deref());
             if let Some(value) = self.preview(s, flow, focus) {
                 flow["briefingMap"] = value;
             }
@@ -84,15 +90,15 @@ impl Menu {
                 flow["projectRevision"].as_str()?.to_owned(),
             )
         } else {
-            // Only the project's own map picker uses this branch.
-            let name = focus?;
+            // map_bytes resolves only trusted inventory IDs. A selection
+            // or a scenario can never be used as an arbitrary path.
+            let id = focus?;
             if s.ws.package.is_some() {
                 return None;
             }
-            let id = format!("project/{name}");
-            let bytes = s.ws.map_bytes(&id).ok()?;
+            let bytes = s.ws.map_bytes(id).ok()?;
             let digest = sha256_hex(&bytes);
-            return self.load(s, &id, &digest, &bytes);
+            return self.load(s, id, &digest, &bytes);
         };
         if let Some((old, version, pic)) = &self.cache
             && old == &map

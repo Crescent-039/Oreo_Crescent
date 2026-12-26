@@ -173,7 +173,7 @@ impl Studio {
             }
             _ => {
                 rows = self.maps()?;
-                if self.map.is_empty() {
+                if !rows.iter().any(|r| r.key == self.map.as_str()) {
                     self.map = rows.first().map(|r| r.key.to_string()).unwrap_or_default();
                 }
                 for r in &mut rows {

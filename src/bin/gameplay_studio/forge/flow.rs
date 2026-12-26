@@ -13,6 +13,16 @@ mod storage;
 #[cfg(test)]
 mod tests;
 
+pub(super) fn opening_map(ws: &Workspace) -> Option<String> {
+    menu::definition(ws)
+        .ok()
+        .flatten()?
+        .stages
+        .into_iter()
+        .next()
+        .map(|s| s.map)
+}
+
 pub(in super::super) fn validate(image: &content::Image) -> Result<()> {
     if let Some(bytes) = image.files.get("flow.json") {
         Campaign::read(bytes)?.check(image)?;

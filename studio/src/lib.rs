@@ -103,6 +103,13 @@ fn trial_detail(r: &Value) -> String {
 fn model<T: 'static + Clone>(v: Vec<T>) -> ModelRc<T> {
     Rc::new(VecModel::from(v)).into()
 }
+fn map_origin(kind: &str) -> &'static str {
+    match kind {
+        "game" => "游戏地图",
+        "project" => "项目地图",
+        _ => "内置示例",
+    }
+}
 fn item(k: &str, name: &str, g: &str, tip: &str) -> Item {
     Item {
         key: k.into(),
@@ -343,12 +350,16 @@ impl Studio {
                 let id = s(v);
                 let (kind, name) = id.split_once('/').unwrap_or(("", id));
                 let mut a = item(id, name, "map", id);
-                a.sub = match kind {
-                    "game" => "游戏地图",
-                    "project" => "项目地图",
-                    _ => "内置示例",
+                let origin = map_origin(kind);
+                if maps["recommendation"]["id"] == id {
+                    let source = s(&maps["recommendation"]["source"]);
+                    a.sub = format!("推荐 · {origin}").into();
+                    a.tip = format!("{id}\n项目在 {source} 中使用了此图。独立试玩不写入战役档案。")
+                        .into();
+                } else {
+                    a.sub = origin.into();
+                    a.tip = format!("{id}\n其他地图可能缺少此玩法需要的单位或建筑。").into();
                 }
-                .into();
                 a.active = self.map == id;
                 a
             })
@@ -692,7 +703,7 @@ impl Studio {
                 ensure!(!self.running, "已有试玩正在运行。请先结束该对局。");
                 let maps = self.maps()?;
                 self.modal(w, "list", "map", "选择地图，直接试玩", "", "试玩首项", maps);
-                w.set_alert("单机对局  ·  一名电脑对手  ·  请使用可信地图".into());
+                w.set_alert("单机试玩  ·  建议选用项目推荐地图，其他地图可能缺少任务单位".into());
                 return Ok(());
             }
             "map-play" => {

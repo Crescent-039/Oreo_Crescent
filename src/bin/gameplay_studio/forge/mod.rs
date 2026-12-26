@@ -10,6 +10,7 @@ pub(crate) mod desktop;
 pub(crate) mod flow;
 mod index;
 pub(crate) mod jobs;
+pub(super) mod map_choice;
 mod maps;
 mod pack;
 mod pipeline;
@@ -135,7 +136,7 @@ routes! {s,p;
         if p.get("draft").is_none() {draft=json!({"revision":Document::read(&s.ws.root)?.revision,"edits":[]});}
         s.ws.dispatch("/api/check",&serde_json::to_vec(&draft)?)
     };
-    "map.list","","read","List trusted map IDs" => s.ws.map_list();
+    "map.list","","read","List trusted map IDs, first suggested ID and its declared source" => s.ws.map_list();
     "trial.play","map frames?","test","Muted isolated match with the saved project" => s.ws.play_test(field(p,"map")?,number(p,"frames",1,3600,180)? as u32);
     "trial.run","scenario draft?","test","Render a scenario object or project filename (including .json) and return its trial ID" => pipeline::render(s,p);
     "trial.suite","draft?","test","Run the project's scenarios against disk or an isolated draft" => s.ws.run_suite(optional_json(p,"draft")?.as_deref());

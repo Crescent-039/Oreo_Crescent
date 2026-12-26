@@ -194,36 +194,65 @@ impl Desk {
                 true,
             );
             p.list(
-                "本项目的地图",
-                "未添加自定义地图",
-                "可用内置地图直接试玩，或打开 SignalRun 体验连续关卡。",
+                "快捷选图",
+                "没有可用的地图",
+                "按 F5 打开完整地图列表，检查游戏配置和工程地图目录。",
             );
-            for map in arr(&self.index()["maps"]) {
+            let recommended = &self.index()["recommendation"];
+            let maps = arr(&self.index()["playMaps"]);
+            let pick =
+                if self.selected.is_empty() || !maps.iter().any(|v| v == self.selected.as_str()) {
+                    s(&recommended["id"])
+                } else {
+                    &self.selected
+                };
+            for map in maps {
+                let id = s(map);
+                let (prefix, name) = id.split_once('/').unwrap_or(("", id));
+                let primary = recommended["id"] == id;
                 p.row(
                     self,
-                    s(map),
-                    s(map),
-                    "项目地图",
-                    "可试玩",
+                    id,
+                    name,
+                    map_origin(prefix),
+                    if primary { "推荐" } else { "" },
                     "map",
-                    "点击查看地图名称和试玩入口。",
+                    if primary {
+                        "项目使用了此图。选择后可以预览地形和起点。"
+                    } else {
+                        "其他地图可能缺少脚本要求的单位。点选后可预览。"
+                    },
                 );
+                if let Some(row) = p.rows.last_mut() {
+                    row.active = id == pick
+                }
             }
             p.panel(
                 "地图试玩",
                 "SINGLE MATCH",
-                if self.selected.is_empty() {
+                if pick.is_empty() {
                     "独立对局"
                 } else {
-                    &self.selected
+                    pick.rsplit('/').next().unwrap_or(pick)
                 },
-                "此项目没有配置连续关卡。按 F5 随时选择地图试玩。",
+                if !pick.is_empty() && recommended["id"] == pick {
+                    "项目推荐。目标与单位配置请参照本项目的玩法说明。"
+                } else {
+                    "按 F5 查找全部地图。其他地图可能缺少任务单位。"
+                },
             );
-            p.body("需要教学、关卡选择和战后解锁时，可以打开示例项目 SignalRun。");
-            if !self.selected.is_empty() {
-                briefing(p, flow, &format!("project/{}", self.selected));
+            if !pick.is_empty() {
+                briefing(p, flow, pick);
+                if recommended["id"] == pick {
+                    p.fact(
+                        "推荐来源",
+                        s(&recommended["source"]).rsplit('/').next().unwrap_or(""),
+                        s(&recommended["source"]),
+                    );
+                }
+                p.body(pick);
                 p.primary(
-                    &format!("map/{}", &self.selected),
+                    &format!("map/{pick}"),
                     "试玩此图",
                     "play",
                     "使用已保存的玩法直接启动本地图，不更改联机配置。",

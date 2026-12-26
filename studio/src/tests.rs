@@ -44,6 +44,8 @@ fn desktop_editor() -> Result<()> {
     let game = base.path().join("game.stub");
     // The list test only opens the modal. A dummy file can never start a match.
     std::fs::write(&game, b"studio fixture")?;
+    std::fs::create_dir(base.path().join("Maps"))?;
+    std::fs::write(base.path().join("Maps/Alpine.map"), b"unrelated map")?;
     let mut ws = project::Workspace::open(&root, Some(&game), false)?;
     let list = ws.dispatch("/api/scenarios", b"{}")?;
     assert_eq!(list[0]["name"], "arc.json");
@@ -107,6 +109,27 @@ fn desktop_editor() -> Result<()> {
     wait_desk(|v| !v.revision.is_empty());
     assert_eq!(w.get_work().nav.row_count(), 8);
     snap("workbench")?;
+    w.invoke_desk_click("page".into(), "play".into());
+    wait_desk(|v| {
+        v.section == "play" && v.rows.row_count() > 0 && v.rows.row_data(0).unwrap().active
+    });
+    assert_eq!(
+        w.get_work().rows.row_data(0).unwrap().key,
+        "sample/breakwater.map"
+    );
+    assert_eq!(
+        w.get_work().actions.row_data(0).unwrap().key,
+        "map/sample/breakwater.map"
+    );
+    act("play", "");
+    assert_eq!(w.get_dialog_title(), "选择地图，直接试玩");
+    let selected = w.get_options().row_data(0).unwrap();
+    assert_eq!(selected.key, "sample/breakwater.map");
+    assert!(selected.sub.starts_with("推荐"));
+    act("search", "Alpine");
+    assert_eq!(w.get_options().row_count(), 1);
+    assert_eq!(w.get_options().row_data(0).unwrap().key, "game/Alpine.map");
+    act("cancel", "");
     mouse(93., 289., true);
     wait_desk(|v| v.section == "tests" && v.rows.row_count() == 5);
     snap("workbench-tests")?;

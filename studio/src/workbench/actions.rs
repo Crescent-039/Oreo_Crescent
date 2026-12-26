@@ -118,10 +118,10 @@ impl Studio {
             "map" => {
                 ensure!(self.base == self.project, "请先保存草稿。");
                 ensure!(
-                    arr(&self.desk.index()["maps"]).iter().any(|v| v == arg),
+                    arr(&self.desk.index()["playMaps"]).iter().any(|v| v == arg),
                     "请重新选择地图。"
                 );
-                self.start(w, &format!("project/{arg}"))?;
+                self.start(w, arg)?;
             }
             "job" => {
                 self.desk.navigate("jobs", "", w);

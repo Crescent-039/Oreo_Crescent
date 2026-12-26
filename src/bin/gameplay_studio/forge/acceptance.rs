@@ -93,6 +93,9 @@ impl Case {
         }
     }
 }
+pub(super) fn case_map(raw: &[u8]) -> Result<String> {
+    Ok(Case::parse(&serde_json::from_str(&normalized(raw)?)?)?.map)
+}
 pub(super) fn validate(spec: &Value) -> Result<()> {
     Case::parse(spec).map(|_| ())
 }

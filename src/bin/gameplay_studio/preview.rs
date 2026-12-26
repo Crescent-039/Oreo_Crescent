@@ -168,7 +168,8 @@ impl Workspace {
         let mut ids: Vec<_> = self.maps()?.into_keys().collect();
         ids.sort_by_key(|id| !id.starts_with("project/"));
         ids.push("sample/breakwater.map".to_owned());
-        Ok(json!({"maps":ids}))
+        let recommendation = forge::map_choice::prefer(self, &mut ids);
+        Ok(json!({"maps":ids,"recommendation":recommendation}))
     }
 
     pub(super) fn map_bytes(&self, id: &str) -> Result<Vec<u8>> {

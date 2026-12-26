@@ -648,8 +648,16 @@ mod tests {
 // threads. Status polling keeps the editor responsive during GPU readback.
 impl Workspace {
     pub(super) fn plans(&self) -> Result<BTreeMap<String, PathBuf>> {
+        self.test_files("Scenarios")
+    }
+
+    pub(super) fn test_files(&self, folder: &str) -> Result<BTreeMap<String, PathBuf>> {
+        ensure!(
+            matches!(folder, "Scenarios" | "Acceptance"),
+            "unknown test directory"
+        );
         let mut found = BTreeMap::new();
-        let base = Path::new("Scenarios");
+        let base = Path::new(folder);
         if !check_path(&self.root, base, true)? {
             return Ok(found);
         }
