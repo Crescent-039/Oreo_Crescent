@@ -18,16 +18,31 @@ pub(super) fn proposal(
             "conflict: expected candidate hash differs"
         );
     }
-    if verify {
+    let protected = acceptance::has_cases(&next);
+    if verify || save && protected {
         let dir = simulation::data_dir(ws, data)?;
-        let (_tmp, staged) = next.isolated(ws)?;
-        let tests = regression::suite(&staged, &dir, &json!({}), &next)?;
-        let mut passed = tests["ok"] == true;
+        let (_tmp, mut staged) = next.isolated(ws)?;
+        let logic = next.files.keys().any(|file| file.starts_with("Scenarios/"));
+        let tests = if protected && !logic {
+            json!({"status":"not_run","total":0,"passed":0,"rendered":false})
+        } else {
+            regression::suite(&staged, &dir, &json!({}), &next)?
+        };
+        let mut passed = !logic || tests["ok"] == true;
         if p.get("baseline").is_some() {
+            ensure!(logic, "a simulation baseline requires logic scenarios");
             let compare = regression::compare(ws, field(p, "baseline")?, &next, &tests)?;
             passed &= compare["ok"] == true;
             report["comparison"] = compare;
         }
+        if protected {
+            let player = acceptance::suite(&mut staged, &next)?;
+            passed &= player["ok"] == true;
+            report["playerTests"] = player;
+        } else {
+            report["playerTests"] = json!({"status":"not_run","total":0});
+        }
+        report["verified"] = json!(passed);
         report["ok"] = json!(passed);
         report["tests"] = tests;
         transaction::snapshot(ws, &base.revision())?;
@@ -35,6 +50,7 @@ pub(super) fn proposal(
             return Ok(report);
         }
     } else {
+        report["verified"] = json!(false);
         ensure!(
             p.get("baseline").is_none(),
             "a baseline requires verify=true"
@@ -171,6 +187,7 @@ pub(super) fn sweep(s: &Service, p: &Value) -> Result<Value> {
     let mut entries = vec![];
     let mut passed = 0usize;
     for v in seeds {
+        s.ws.task.progress("seed", entries.len(), seeds.len())?;
         case["seed"] = v.clone();
         match regression::evaluate(&s.ws, &data, &case, p.get("draft")) {
             Ok(result) => {
@@ -191,7 +208,13 @@ pub(super) fn sweep(s: &Service, p: &Value) -> Result<Value> {
 /// Rebuild a plan using its original base and candidate hashes. No arbitrary
 /// nested RPC, writes, packaging or daemon controls can run on a proposal.
 pub(super) const PROBES: &[&str] = &[
+    "acceptance.list",
+    "acceptance.run",
+    "acceptance.suite",
     "project.index",
+    "catalog.query",
+    "catalog.describe",
+    "player.open",
     "project.inspect",
     "project.check",
     "engine.describe",
@@ -227,7 +250,7 @@ pub(super) fn probe(s: &mut Service, p: &Value) -> Result<Value> {
     let mut runner = Service::new(staged, s.data.clone());
     let report = runner.call(method, &params)?;
     transaction::snapshot(&s.ws, &base.revision())?;
-    if matches!(method, "sim.open" | "sim.replay") {
+    if matches!(method, "sim.open" | "sim.replay" | "player.open") {
         // Room::open privately pins all inputs needed by restores.
         s.world = runner.world.take();
     }

@@ -127,7 +127,7 @@ fn run() -> anyhow::Result<Option<serde_json::Value>> {
             }
             Some(
                 op @ ("--inspect" | "--check" | "--apply" | "--maps" | "--play" | "--run"
-                | "--suite" | "--export" | "--describe"),
+                | "--suite" | "--export" | "--describe" | "--flow-worker" | "--job-worker"),
             ) => {
                 ensure!(
                     action.replace(op.to_owned()).is_none(),
@@ -231,7 +231,11 @@ fn run() -> anyhow::Result<Option<serde_json::Value>> {
                 .parent()
                 .context("项目没有父目录")?
                 .to_owned();
+            let mut desk = project::forge::desktop::Desktop::open(&workspace, data_dir.clone())?;
             oreo_studio::open(move |op, body| {
+                if op == "workbench" {
+                    return desk.dispatch(body);
+                }
                 if op == "projects" {
                     let mut projects = vec![];
                     for item in std::fs::read_dir(&parent)?.take(4096) {
@@ -255,6 +259,7 @@ fn run() -> anyhow::Result<Option<serde_json::Value>> {
                     }
                     let mut next = project::Workspace::open(&path, launch.as_deref(), false)?;
                     let response = next.dispatch("/api/open", b"{}")?;
+                    desk = project::forge::desktop::Desktop::open(&next, data_dir.clone())?;
                     workspace = next;
                     return Ok(response);
                 }
@@ -275,6 +280,8 @@ fn run() -> anyhow::Result<Option<serde_json::Value>> {
         Ok(data)
     }
     let mut result = match op {
+        "--flow-worker" => project::forge::flow::worker(&workspace)?,
+        "--job-worker" => project::forge::jobs::work(&workspace, data_dir)?,
         "--suite" => {
             let draft = input.map(|v| input_bytes(v, 16 << 20)).transpose()?;
             workspace.run_suite(draft.as_deref())?

@@ -66,6 +66,88 @@ layout="local/layout.json"
 }
 
 #[test]
+fn gameplay_sdk_authoring_identity_excludes_only_reserved_test_documents() {
+    let (root, write) = folder("sdk-acceptance");
+    let digest = || read_for_match(&root).unwrap().found.digest();
+    let scenario=br#"{"version":1,"map":"sample/breakwater.map","frames":30,"plugin":"lab","actors":{},"assertions":[{"frame":10,"kind":"money","value":0}]}"#;
+    let acceptance=br#"{"version":1,"map":"project/m.map","frames":30,"plugin":"lab","actors":{},"assertions":[{"frame":10,"kind":"money","value":0}],"goal":"fire","targets":["lab/@layout/z"],"inputs":[{"frame":5,"op":"key","key":"Z"}]}"#;
+    write("mod.ini", b"[Mod]\nName=Lab\n");
+    let plain = digest();
+    write("Acceptance/first.json", acceptance);
+    assert_ne!(digest(), plain, "mods without SDK must compare everything");
+    write(
+        "Plugins/Lab/plugin.toml",
+        br#"
+[plugin]
+id="lab"
+version="1.0.0"
+api="1.0"
+[runtime]
+simulation="rules.lua"
+"#,
+    );
+    write("Plugins/Lab/rules.lua", b"return {}");
+    let sdk = digest();
+    let list = checked(&root).found.len();
+    write(
+        "Acceptance/first.json",
+        &[acceptance.as_slice(), b"\r\n"].concat(),
+    );
+    write("aCcEpTaNcE/Hud.Demo-v2_1.JsOn", acceptance);
+    write("Scenarios/01-battle.json", scenario);
+    write("sCeNaRiOs/关卡 2.JsOn", scenario);
+    assert_eq!(digest(), sdk);
+    assert_eq!(
+        checked(&root).found.len(),
+        list + 3,
+        "Check Files still lists authoring documents"
+    );
+    for item in [
+        "Acceptance/extra/first.json",
+        "Acceptance/0bad.json",
+        "Acceptance/name..with.dots.json",
+        "Acceptance/weapon.ini",
+        "Acceptance/HUD.json.lua",
+        "Other/Acceptance/first.json",
+        "Acceptances/first.json",
+        "Scenarios/inner/first.json",
+        "Scenarios/weapon.ini",
+        "Scenarios/submission.lua",
+        "Scenarios.json",
+        "flow.json",
+        "Maps/game.map",
+        "model.vxl",
+    ] {
+        let before = digest();
+        let test: &[u8] = if item.starts_with("Scenarios/") {
+            scenario
+        } else {
+            acceptance
+        };
+        write(item, test);
+        assert_ne!(digest(), before, "unrelated file filtered: {item}");
+    }
+    for item in ["Scenarios/object.json", "Acceptance/extra.json"] {
+        let before = digest();
+        write(item, b"[NewAsset]\nWeapon=Spark\n");
+        assert_ne!(
+            digest(),
+            before,
+            "resource with a JSON suffix lost from match: {item}"
+        );
+        write(item, br#"{"map":"project/m.map","nodes":[]}"#);
+        assert_ne!(digest(), before, "non-test JSON filtered: {item}");
+        write(item,br#"{"version":1,"map":"m","frames":30,"plugin":"missing","actors":{},"assertions":[{}]}"#);
+        assert_ne!(
+            digest(),
+            before,
+            "test for an inactive plugin filtered: {item}"
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn compiled_match_identity_ignores_only_the_root_hud_stream() {
     use crate::sim::gameplay_sdk::{Project, compiled};
     let (root, write) = folder("compiled-match");

@@ -123,7 +123,11 @@ fn dispatch(s: &mut Service, raw: &[u8], token: Option<&str>) -> Option<Value> {
                 } else {
                     -32000
                 };
-                error(id, code, &msg)
+                let mut reply = error(id, code, &msg);
+                if let Some(data) = catalog::failure(&e) {
+                    reply["error"]["data"] = data;
+                }
+                reply
             }
         }
     };

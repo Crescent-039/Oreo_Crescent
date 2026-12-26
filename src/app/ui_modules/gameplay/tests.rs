@@ -19,6 +19,33 @@ fn gameplay_sdk_hud_counts_down_without_republishing_values() {
     );
 }
 
+#[test]
+fn gameplay_studio_input_reserves_only_explicit_visible_keys_and_ignores_repeats() {
+    let mut hud = grid(true, false);
+    hud.huds[0].widgets[1].hotkey = "Z".to_owned();
+    assert!(!hud.claimed_shortcut("z", false));
+    hud.huds[0].widgets[1].capture_hotkey = true;
+    assert!(!hud.claimed_shortcut("x", false));
+    assert!(hud.claimed_shortcut("z", true));
+    assert_eq!(hud.huds[0].widgets[1].text, "open");
+    for h in &mut hud.hits {
+        if h.node == 1 {
+            h.disabled = true
+        }
+    }
+    assert!(hud.claimed_shortcut("z", false));
+    assert_eq!(hud.huds[0].widgets[1].text, "open");
+    for h in &mut hud.hits {
+        if h.node == 1 {
+            h.disabled = false
+        }
+    }
+    assert!(hud.claimed_shortcut("Z", false));
+    assert_eq!(hud.huds[0].widgets[1].text, "close");
+    hud.hits.clear();
+    assert!(!hud.claimed_shortcut("Z", false));
+}
+
 fn grid(with_callback: bool, sync: bool) -> Gameplay {
     let root = tempfile::tempdir().unwrap();
     let folder = root.path().join("Plugins/Belt");

@@ -1,5 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
-slint::slint! { #[edition = "1.19"] export { Editor, StartupError, Item, Field, Tile, Link } from "editor.slint"; }
+slint::slint! { #[edition = "1.19"] export { Editor, StartupError, Item, Field, Tile, Link, WorkView, WorkRow } from "editor.slint"; }
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, ModelRc, VecModel};
@@ -11,11 +11,13 @@ use std::{
 };
 mod graph;
 mod present;
+mod workbench;
 type Host = Box<dyn FnMut(&str, Value) -> Result<Value>>;
 type Catalog = Vec<(i32, String, String, String, String, Value, i32)>;
 type Edit = (usize, String, String);
 struct Studio {
     host: Host,
+    desk: workbench::Desk,
     base: Value,
     project: Value,
     catalog: Catalog,
@@ -134,6 +136,7 @@ impl Studio {
         let base = host("open", json!({}))?;
         let mut a = Self {
             host,
+            desk: workbench::Desk::default(),
             project: base.clone(),
             base,
             catalog: serde_json::from_str(include_str!("catalog.json"))?,
@@ -354,6 +357,7 @@ impl Studio {
         let d = self.draft();
         let res = (self.host)("save", d)?;
         self.base = res["project"].clone();
+        self.desk.reload = true;
         self.project = self.base.clone();
         w.set_feedback(res["warning"].as_str().unwrap_or("已保存并通过校验").into());
         Ok(())
@@ -411,6 +415,7 @@ impl Studio {
             }
             match id.as_str() {
                 "ok" => {}
+                "note-goal" | "note-next" | "job-stop" => return self.desk_confirm(w, &id, v),
                 "quit" => {
                     self.pending.clear();
                     w.hide()?;
@@ -427,6 +432,7 @@ impl Studio {
                     self.tab = 0;
                     self.doc.clear();
                     self.reset();
+                    self.begin_desk(w)?;
                     w.set_feedback("已打开项目".into());
                     w.set_query("".into());
                     w.invoke_reset_pan();
@@ -479,6 +485,7 @@ impl Studio {
                     self.undo.clear();
                     self.redo.clear();
                     self.reset();
+                    self.desk.reload = true;
                     w.set_feedback("已从磁盘重新加载".into());
                 }
                 "resolution" if v == "custom" => {
@@ -532,7 +539,7 @@ impl Studio {
         let mut rows = vec![];
         match k {
             "help" => {
-                self.message(w,"工坊指南","行为树    点左侧节点添加，拖动卡片排版。点父节点底部的 + 再点子节点建立连线。用滚轮缩放，拖动空白处平移。\n\n时间轴    点轨道定位，再点左侧类型添加关键帧。界面控件可以拖动并在右下角调整尺寸。\n\n字段    输入后按 Enter 应用。悬停查看设置说明，Esc 取消连接或关闭弹窗。\n\nCtrl + S 保存　Ctrl + Z / Y 撤销与恢复　F5 选图试玩　F7 场景测试\nAI 自动化    OreoStudio.exe --describe --json");
+                self.message(w,"工坊指南","工作台    Ctrl + 1 查看项目、测试、后台任务与构建。Ctrl + 2 返回编辑器。任务按已保存版本运行。切换到其他页面或关闭工坊后，任务仍会继续。\n\n试玩    F5 任选地图进入独立对局。需要进度和奖励时，从「试玩与战役」进入当前关卡。\n\n行为树    点左侧节点添加，拖动卡片排版。点父节点底部的 + 再点子节点建立连线。用滚轮缩放，拖动空白处平移。\n\n时间轴    点轨道定位，再点左侧类型添加关键帧。界面控件可以拖动并在右下角调整尺寸。\n\n字段    输入后按 Enter 应用。悬停查看设置说明，Esc 取消连接或关闭弹窗。\n\nCtrl + S 保存　Ctrl + Z / Y 撤销与恢复　F5 选图试玩　F7 场景测试\nAI 自动化    OreoStudio.exe --describe --json");
                 return Ok(());
             }
             "projects" => {
@@ -939,6 +946,7 @@ fn create(
     let window = Editor::new()?;
     let mut studio = Studio::new(Box::new(host))?;
     studio.show(&window)?;
+    studio.begin_desk(&window)?;
     window.set_feedback("就绪    ·    将鼠标悬停在选项上查看说明".into());
     let state = Rc::new(RefCell::new(studio));
     // Callbacks only hold a weak window reference. Programmatic field updates
@@ -958,6 +966,7 @@ fn create(
             });
         }};
     }
+    handle!(on_desk_action, |a, w, k, v| { a.desk_action(&w, &k, &v) });
     handle!(on_act, |a, w, k, v| { a.act(&w, &k, &v) });
     handle!(on_set_field, |a, w, k, v| {
         a.pending.insert(k.to_string(), v.to_string());
@@ -1028,13 +1037,20 @@ fn create(
     });
     let weak = window.as_weak();
     let poll = slint::Timer::default();
+    let mut pulse = 0u8;
     poll.start(
         slint::TimerMode::Repeated,
-        Duration::from_millis(800),
+        Duration::from_millis(125),
         move || {
             if let Some(w) = weak.upgrade() {
                 if let Ok(mut a) = state.try_borrow_mut() {
-                    if let Err(e) = a.poll(&w) {
+                    if let Err(e) = a.desk_tick(&w) {
+                        a.error(&w, e);
+                    }
+                    pulse = (pulse + 1) % 6;
+                    if pulse == 0
+                        && let Err(e) = a.poll(&w)
+                    {
                         a.error(&w, e);
                     }
                 }

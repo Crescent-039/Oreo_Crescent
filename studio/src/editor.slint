@@ -1,6 +1,7 @@
 import { ScrollView, TextEdit, Palette } from "std-widgets.slint";
 import { Item, Tile, Link, Field, Label, Mono, Rule, Guide, Hot, Btn, Entry } from "controls.slint";
-export {Item,Tile,Link,Field}
+import {Workbench,WorkView,WorkRow} from "workbench.slint";
+export {Item,Tile,Link,Field,WorkView,WorkRow}
 import { Icon } from "icons.slint";
 import { Board } from "board.slint";
 
@@ -29,6 +30,18 @@ export component Editor inherits Window {
     preferred-width:1410px; preferred-height:874px; min-width:1080px; min-height:680px;
     background:#090909;default-font-family:"Microsoft YaHei UI";default-font-size:14px;
     init => { Palette.color-scheme=dark; }
+    in property<bool> desk;
+    in property<WorkView> work;
+    in-out property<bool> enlarged;
+    callback desk-action(string,string);
+    public function desk-first() { workspace.first(); }
+    public function desk-side() { workspace.reset-details(); }
+    public function desk-click(k:string,v:string) {
+        Guide.body="";
+        if k=="do" && v=="zoom" {root.enlarged=true;keys.focus();return;}
+        if k!="query" { keys.focus(); }
+        root.desk-action(k,v);
+    }
     in property<string> project;
     in property<string> plugin;
     in property<string> doc;
@@ -96,8 +109,20 @@ export component Editor inherits Window {
     keys := FocusScope {
         width:parent.width; height:parent.height;
         key-pressed(e) => {
+            if root.enlarged { if e.text==Key.Escape {root.enlarged=false;} return accept; }
             if e.text==Key.Escape {root.action("cancel","");return accept;}
             if root.dialog!="" {return reject;}
+            if e.modifiers.control && e.text=="1" {root.desk-click("open","");return accept;}
+            if e.modifiers.control && e.text=="2" {root.desk-click("editor","");return accept;}
+            if root.desk {
+                if e.text==Key.F1 {root.action("help","");return accept;}
+                if e.text==Key.F5 {root.action("play","");return accept;}
+                if e.text==Key.F7 {root.action("scenarios","");return accept;}
+                if e.modifiers.control && e.text=="s" {root.action("save","");return accept;}
+                if e.modifiers.control && e.text==Key.Return {root.action("check","");return accept;}
+                if e.modifiers.control && e.text=="f" && root.work.searching { workspace.focus-query(); return accept; }
+                return reject;
+            }
             if e.text==" " && root.tab==1 {root.action("toggle","");return accept;}
             if e.modifiers.control && e.text==Key.Return {root.action("check","");return accept;}
             if e.text==Key.F7 {root.action("scenarios","");return accept;}
@@ -122,13 +147,18 @@ export component Editor inherits Window {
         }
         top := Rectangle { y:0px;
             height:66px;width:parent.width;background:#070707;
+            TouchArea { changed has-hover => { if self.has-hover { Guide.body=""; } } }
             Image { x:20px;y:15px;width:36px;height:36px;source:@image-url("oreo.svg"); }
             Label { x:70px; y:11px; height:28px; text:"OREO"; font-weight:900; letter-spacing:2px; font-size:20px; }
             Mono { x:71px; y:36px; height:17px; text:"STUDIO";letter-spacing:3px;font-size:11px;color:#ccc; }
             Rectangle {x:163px; y:18px;height:30px;width:1px;background:#383838;}
             Btn { x:180px;y:15px;height:36px; width:163px;left:true;title:root.project;glyph:"folder";tip:"打开同目录的其他玩法项目，或在 Mods 中新建项目。切换前请先保存草稿。";click=>{root.action("projects","");}}
             Icon { x:328px;y:25px;width:16px;glyph:"down";ink:#bbb;}
-            if root.width>1140px: Label {x:365px;height:parent.height; width:115px;text:root.dirty ? "●   未保存" : "✓   已保存";color:root.dirty ? white : #aaa;font-size:13px;}
+            Rectangle {x:356px;y:14px;width:174px;height:38px;background:#111;border-radius:6px;border-width:1px;border-color:#343434;
+                Btn {x:3px;y:3px;height:32px;width:83px;strong:root.desk;title:"工作台";tip:"浏览当前项目、后台任务、试玩进度、测试截图与构建。Ctrl + 1";click=>{root.desk-click("open","");}}
+                Btn {x:88px;y:3px;height:32px;width:83px;strong:!root.desk;title:"编辑器";tip:"切换到行为树、时间轴、界面、模式参数与源码编辑。Ctrl + 2";click=>{root.desk-click("editor","");}}
+            }
+            if root.width>1190px: Label {x:549px;height:parent.height; width:103px;text:root.dirty ? "●   未保存" : "✓   已保存";color:root.dirty ? white : #aaa;font-size:13px;}
             row := Rectangle {x:parent.width - 539px; width:519px; height:36px; y:15px;
                 Btn {x:0px;glyph:"undo";muted:!root.can-undo; tip:"撤销上一次修改。Ctrl + Z";click=>{root.action("undo","");}}
                 Btn {x:37px;glyph:"redo";muted:!root.can-redo;tip:"恢复刚撤销的修改。Ctrl + Y";click=>{root.action("redo","");}}
@@ -140,7 +170,7 @@ export component Editor inherits Window {
             }
             Rule {y:65px;}
         }
-        rail := Rectangle { x:0px;
+        rail := Rectangle {visible:!root.desk; x:0px;
             y:top.height; width:76px;height:parent.height - self.y - 34px;background:#090909;
             for n[i] in root.tabs: Rectangle {
                 x:7px; y:13px + i * 73px; width:62px;height:63px;border-radius:6px;
@@ -152,7 +182,7 @@ export component Editor inherits Window {
             Btn { x:17px; y:parent.height - 55px; width:42px; height:40px; size:21px; glyph:"help"; tip:"工坊操作指南、常用快捷键和 AI 自动化入口。F1"; click=>{root.action("help","");}}
             Rectangle {width:1px;height:parent.height;x:75px;background:#393939;}
         }
-        library := Rectangle {
+        library := Rectangle {visible:!root.desk;
             x:76px; y:top.height; width:root.left-size; height:rail.height;background:#101010;
             Label {x:17px; y:11px; height:25px; text:"当前插件";font-size:12px;color:#aaa;}
             Btn {x:13px;y:41px;width:parent.width - 26px; title:root.plugin;left:true;outline:true; glyph:"cube";tip:"插件是玩法的独立单元。切换时会保留当前项目各个插件的未保存修改。"; click=>{root.action("plugins","");}}
@@ -179,7 +209,7 @@ export component Editor inherits Window {
             if root.items.length==0: Label { y:207px;x:16px; text:"没有匹配项";color:#aaa; }
             Rectangle { width:1px; height:parent.height;x:parent.width - 1px;background:#343434; }
         }
-        main := Rectangle {
+        main := Rectangle {visible:!root.desk;
             x:root.content-x;y:top.height;width:root.content-w;height:rail.height;
             Rectangle {y:0px;height:57px;width:parent.width;background:#101010;
                 Btn {x:12px;y:10px;height:36px; width:min(241px,parent.width - toolsbar.width - 36px);
@@ -234,7 +264,7 @@ export component Editor inherits Window {
                 }
             }
         }
-        inspector := Rectangle {
+        inspector := Rectangle {visible:!root.desk;
             x:root.width - root.right-size; y:top.height; height:rail.height;width:root.right-size; background:#101010;
             Rectangle {x:0px;height:parent.height; width:1px;background:#343434;}
             Icon {x:19px;y:19px;glyph:"mode";width:18px;}
@@ -254,12 +284,24 @@ export component Editor inherits Window {
                 }
             }
         }
+        workspace:=Workbench {
+            visible:root.desk; x:0px;y:top.height; width:parent.width;height:parent.height - top.height - 34px;
+            data:root.work;dirty:root.dirty;
+            act(k,v)=>{root.desk-click(k,v);}
+        }
         bottom:=Rectangle {
             y:parent.height - 34px; width:parent.width; height:34px; background:#111;
             Rule {y:0px;}
             Icon {x:17px;y:10px; width:14px;glyph:root.dirty ? "file" : "check";ink:white;}
             Label {x:40px; height:parent.height; width:parent.width - 360px; text:root.feedback; font-size:12px;color:#ddd;}
             Mono {x:parent.width - 308px; width:288px; text:"F1  帮助       Ctrl + S  保存       F5  试玩";horizontal-alignment:right;height:parent.height;font-size:12px;color:#aaa;}
+        }
+        if root.enlarged: Rectangle {
+            x:0px;y:0px;width:parent.width;height:parent.height;background:#050505fb;
+            Image {x:22px;y:59px;width:parent.width - 44px;height:parent.height - 80px;image-fit:contain;source:root.work.image;}
+            Label {x:25px;y:15px;width:parent.width - 130px;height:30px;text:"测试实拍      /      " + root.work.image-title;}
+            TouchArea {clicked=>{root.enlarged=false;}}
+            Btn {x:parent.width - 105px;y:11px;width:88px;title:"返回";glyph:"close";tip:"关闭原图预览。Esc";click=>{root.enlarged=false;}}
         }
         shade:=Rectangle {
             visible:root.dialog!="";background:#000b; width:parent.width;height:parent.height;
@@ -292,10 +334,15 @@ export component Editor inherits Window {
         }
     }
     out property<bool> show-tip;
+    // A delayed answer may replace a button without a pointer leave event.
+    private property<string> tip-context: desk ? work.section + "/" + work.side-title + "/" + work.side-heading + "/" + work.side-sub : project + "/" + doc;
+    changed tip-context => { Guide.body=""; }
+    changed dialog => { Guide.body=""; }
     property<string> hover-body:Guide.body;
     changed hover-body => { root.show-tip=false; if root.hover-body!="" {delay.restart();} }
     delay:=Timer { interval:420ms;running:Guide.body!="" && !root.show-tip;triggered=>{root.show-tip=Guide.body!="";} }
-    if root.show-tip && Guide.body!="": Rectangle {
+    Timer { interval:6500ms; running:root.show-tip; triggered=>{Guide.body="";} }
+    if root.show-tip && Guide.body!="" && !root.enlarged: Rectangle {
         width:min(444px,root.content-w - 24px);height:96px; x:root.content-x + (root.content-w - self.width)/2;
         y:Guide.lower ? 139px : root.height - self.height - 57px;
         background:#f6f6f6;border-radius:6px;

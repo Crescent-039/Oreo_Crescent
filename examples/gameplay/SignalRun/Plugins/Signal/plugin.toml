@@ -1,0 +1,11 @@
+[plugin]
+id = "signal.run"
+version = "1.0.0"
+api = "1.0"
+critical = true
+budget = 120000
+
+[runtime]
+simulation = "logic.lua"
+layout = "ui.json"
+data = "game.json"

@@ -1,0 +1,19 @@
+{
+  "version":1,
+  "title":"中继车进入有效范围并开始上传",
+  "plugin":"signal.run",
+  "map":"project/ridge.map",
+  "frames":64,
+  "actors":{"pilot":{"owner":"human","type":"APOC"}},
+  "actions":[],
+  "assertions":[
+    {"frame":2,"actor":"pilot","metric":"attribute","name":"packets","value":0},
+    {"frame":2,"actor":"pilot","metric":"attribute","name":"link","value":100},
+    {"frame":2,"actor":"pilot","metric":"resource","name":"power","value":60},
+    {"frame":17,"actor":"pilot","metric":"attribute","name":"packets","value":10},
+    {"frame":17,"actor":"pilot","metric":"attribute","name":"link","value":98},
+    {"frame":62,"actor":"pilot","metric":"attribute","name":"packets","value":40},
+    {"frame":62,"actor":"pilot","metric":"attribute","name":"link","value":92}
+  ],
+  "captures":[18,62]
+}

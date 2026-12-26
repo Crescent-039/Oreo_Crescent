@@ -52,6 +52,9 @@ pub struct Widget {
     pub image: String,
     pub pulse: i32,
     pub hotkey: String,
+    /// Optional ownership of a plain letter/digit in an active custom HUD.
+    /// Normal widgets defer to the user's existing game bindings.
+    pub capture_hotkey: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -100,6 +103,13 @@ fn parsed(text: &str) -> Result<Output, String> {
         }
         if !w.command.is_empty() && !key(&w.command) || !w.drop.is_empty() && !key(&w.drop) {
             return Err(error("invalid command"));
+        }
+        if w.capture_hotkey
+            && (w.hotkey.is_empty() || !matches!(w.kind, Kind::Button | Kind::Grid | Kind::List))
+        {
+            return Err(error(
+                "capture_hotkey requires a button, grid or list with a hotkey",
+            ));
         }
         if !w.hotkey.is_empty()
             && (w.hotkey.len() != 1 || !w.hotkey.as_bytes()[0].is_ascii_alphanumeric())

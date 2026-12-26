@@ -3,6 +3,8 @@
 //! Replays and saves use exactly those bytes, even if the mod changes.
 mod abilities;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod authoring;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod check;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod compiled;
@@ -120,6 +122,33 @@ pub struct Project {
 }
 
 impl Project {
+    /// Filter only files belonging to a validated loose SDK project. A
+    /// candidate must still match what the original file scan observed.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn is_local_file(&self, root: &Path, path: &str, digest: &[u8; 32]) -> bool {
+        if self.local_files.contains(&path.to_ascii_uppercase()) {
+            return true;
+        }
+        let Some(case) = authoring::Case::path(path) else {
+            return false;
+        };
+        let at = root.join(path);
+        if self.plugins.is_empty()
+            || !at
+                .parent()
+                .is_some_and(|p| plain(p).is_ok_and(|m| m.is_dir()))
+            || !plain(&at).is_ok_and(|m| m.is_file() && m.len() <= authoring::LIMIT as u64)
+        {
+            return false;
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(&at)
+            .and_then(|f| f.take(authoring::LIMIT as u64 + 1).read_to_end(&mut bytes))
+            .is_ok()
+            && crate::util::sha256::sha256_bytes(&bytes) == *digest
+            && case.recognizes(&bytes, |id| self.plugins.iter().any(|p| p.id == id))
+    }
+
     pub fn read(root: &Path) -> Result<Self, String> {
         let dir = root.join("Plugins");
         if !dir.try_exists().map_err(|e| e.to_string())? {

@@ -102,7 +102,7 @@ class Smoke(unittest.TestCase):
                 timed_out.append(proc)
                 raise
             self.assertFalse(b'"token"' in out + err)
-            self.assertEqual(proc.returncode, 0, action)
+            self.assertEqual(proc.returncode, 0, f"{action}: {err.decode(errors='replace')[:500]}")
             obj = json.loads(out)
             return obj.get("result", obj)
 
@@ -168,7 +168,8 @@ class Smoke(unittest.TestCase):
         new = self.call("project.index")
         self.assertIn("lab.other/abilities/Fix",new["objects"])
         arc = self.call("project.index", {"target": "lab.arc/@manifest"})
-        self.assertIn({"object": "lab.other/@manifest", "paths": ["/dependencies/lab.arc"]},
+        self.assertIn({"object": "lab.other/@manifest", "paths": ["/dependencies/lab.arc"],
+                       "indexed": True},
                       arc["usedBy"])
         other = self.call("project.index", {"target": "lab.other/@manifest"})
         self.assertEqual(other["value"]["dependencies"], {"lab.arc": "^1.0"})
@@ -312,7 +313,9 @@ class Smoke(unittest.TestCase):
         # An accepted test changes the editable identity, never the distributable.
         sample = json.loads((self.mod/"Scenarios/arc.json").read_bytes())
         pending, info = self.plan(dict(op="scenario",name="Clone",scenario=sample))
-        self.assertTrue(info["recheckLooseMultiplayer"])
+        self.assertTrue(info["acceptanceChanged"])
+        self.assertFalse(info["recheckMultiplayer"])
+        self.assertFalse(info["recheckLooseMultiplayer"])
         self.assertFalse(info["recheckPackMultiplayer"])
         self.call("project.apply",pending)
         self.assertEqual(build()["id"], before["id"])

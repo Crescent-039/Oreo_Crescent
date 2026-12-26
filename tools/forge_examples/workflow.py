@@ -23,9 +23,12 @@ def require(condition, message):
 
 
 @contextlib.contextmanager
-def connect(studio, data, project):
+def connect(studio, data, project, *, game=None):
     """A fresh service for the project. Only the caller may advance its world."""
-    with subprocess.Popen([studio, "--mod", project, "--data", data, "--serve"],
+    command = [studio, "--mod", project, "--data", data, "--serve"]
+    if game is not None:
+        command.extend(["--game", game])
+    with subprocess.Popen(command,
                           cwd=project.parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
         sequence = 0
@@ -37,7 +40,7 @@ def connect(studio, data, project):
             proc.stdin.write(json.dumps(request, ensure_ascii=False).encode() + b"\n")
             proc.stdin.flush()
             response = json.loads(proc.stdout.readline())
-            require(response.get("id") == sequence, f"Unexpected response for {method}")
+            require(response.get("id") == sequence, f"Unexpected response for {method}: {response.get('error')}")
             if reject:
                 require("error" in response, f"{method} unexpectedly succeeded")
                 return response["error"]
@@ -53,6 +56,31 @@ def connect(studio, data, project):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
+
+
+def prepare(studio, data, root, sample, game=None):
+    """Copy only the program and the example. Never launch in an installation."""
+    exe = root / "OreoStudio.exe"
+    project = root / "Mods" / sample.name
+    shutil.copyfile(studio, exe)
+    shutil.copymode(studio, exe)
+    shutil.copytree(sample, project)
+    if game is not None:
+        shutil.copy2(game, root / "Oreo.exe")
+        for name in ("dxcompiler.dll", "RenderAssets", "RenderFilters", "languages"):
+            src = game.parent / name
+            if src.is_dir():
+                shutil.copytree(src, root / name)
+            elif src.is_file():
+                shutil.copyfile(src, root / name)
+        config = '[paths]\nra2_dir = ' + json.dumps(data.as_posix(), ensure_ascii=False)
+        (root / "config.toml").write_text(config + '\nsettings_dir = "."\n', encoding="utf8")
+        options = ("[Intro]\nPlay=no\n[Audio]\nSoundVolume=0\nVoiceVolume=0\nScoreVolume=0\n"
+                   "MusicVolume=0\nInGameMusic=no\n[Video]\nScreenWidth=1280\nScreenHeight=720\n"
+                   "Windowed=yes\n[VERA]\nGameResolution=1280x720\nFullScreen=no\n")
+        for name in ("VERA.INI", "RA2MD.ini"):
+            (root / name).write_text(options, encoding="ascii")
+    return exe, project
 
 
 def hashes(root):

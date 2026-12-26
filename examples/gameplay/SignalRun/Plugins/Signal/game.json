@@ -1,0 +1,36 @@
+{
+  "mode": {
+    "id": "signal",
+    "victory": "script",
+    "vision": "revealed",
+    "heroOnly": true,
+    "followCamera": true,
+    "baseBuilding": false,
+    "production": false,
+    "harvest": false,
+    "cooperative": true
+  },
+  "resources": {
+    "power": {"initial": 60, "max": 60, "income": 2, "period": 15}
+  },
+  "attributes": {
+    "link": {"scope": "unit", "min": 0, "max": 500, "initial": 100},
+    "packets": {"scope": "unit", "min": 0, "max": 500, "initial": 0}
+  },
+  "standalone": {
+    "sector": 1, "capacity": 100, "strain": 2, "rate": 10, "goal": 100
+  },
+  "behaviors": {
+    "raider": {
+      "root": "task",
+      "interval": 15,
+      "nodes": [
+        {"id": "task", "kind": "selector", "children": ["engage", "approach"]},
+        {"id": "engage", "kind": "sequence", "children": ["scan", "shoot"]},
+        {"id": "scan", "kind": "findEnemy", "radius": 7},
+        {"id": "shoot", "kind": "attack"},
+        {"id": "approach", "kind": "move", "point": "goal"}
+      ]
+    }
+  }
+}

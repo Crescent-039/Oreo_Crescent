@@ -119,6 +119,41 @@ pub(super) struct Gameplay {
     stamp: Option<(u32, u64, Rect, i64, i64, [i32; 2])>,
 }
 impl Gameplay {
+    /// Record only a command admitted by the normal client outbox. Resolve the
+    /// slot through the same live table the widget used, never the requested ID.
+    pub(super) fn command_origin(&self, bytes: &[u8]) -> Option<(String, String, i32)> {
+        if bytes.get(..3) != Some(b"OG\x01".as_slice())
+            || bytes.len() != 26 + usize::from(*bytes.get(5)?)
+        {
+            return None;
+        }
+        let name = std::str::from_utf8(bytes.get(26..)?).ok()?;
+        let arg = i32::from_le_bytes(bytes.get(22..26)?.try_into().ok()?);
+        let ((index, _), _) = self
+            .routes
+            .iter()
+            .find(|((_, key), route)| route.slot == bytes[3] && key == name)?;
+        Some((self.huds.get(*index)?.id.clone(), name.to_owned(), arg))
+    }
+    /// Only for a scheduled local input edge. Don't expose live captions to
+    /// ordinary visual dumps or allocate on gameplay frames without a probe.
+    pub(super) fn trial_widgets(&self) -> serde_json::Value {
+        use serde_json::json;
+        let mut hits = Vec::new();
+        for h in self.hits.iter().take(2048) {
+            let hud = &self.huds[h.hud];
+            let w = &hud.widgets[h.node];
+            let label = self.shapes.iter().rev().find_map(|s| match s {
+                Shape::Text(rect, text, ..) if *rect == inset(h.rect, 3) || *rect == h.rect => {
+                    Some(text.as_str())
+                }
+                _ => None,
+            });
+            hits.push(json!({"plugin":hud.id,"id":w.id,"rect":h.rect,"enabled":!h.disabled,
+                "command":w.command,"key":w.hotkey,"item":h.item,"text":label.map(|t|t.chars().take(512).collect::<String>())}));
+        }
+        json!({"hits":hits,"truncated":self.hits.len()>2048})
+    }
     pub fn read(root: &std::path::Path) -> Result<Self, String> {
         use crate::sim::gameplay_sdk::compiled;
         let mut state = Self {
@@ -286,6 +321,27 @@ impl Gameplay {
         } else {
             self.armed = Some(pending)
         }
+    }
+    pub(super) fn claimed_shortcut(&mut self, key: &str, repeat: bool) -> bool {
+        // While visible a disabled control still owns its key. Otherwise
+        // pressing a skill on cooldown could unexpectedly issue a game order.
+        let Some(hit) = self
+            .hits
+            .iter()
+            .find(|h| {
+                self.huds[h.hud]
+                    .widgets
+                    .get(h.node)
+                    .is_some_and(|w| w.capture_hotkey && w.hotkey.eq_ignore_ascii_case(key))
+            })
+            .cloned()
+        else {
+            return false;
+        };
+        if !repeat && !hit.disabled {
+            self.activate(hit, None);
+        }
+        true
     }
     pub fn shortcut(&mut self, key: &str) -> bool {
         if let Some(hit) =
@@ -572,7 +628,11 @@ impl Gameplay {
                     if w.kind == Kind::Cooldown {
                         v = remaining;
                         let key = format!("{id}:duration.{}", w.command);
-                        max = values.get(scope, &key).or_else(|| values.get(-1, &key)).unwrap_or(1).max(1);
+                        max = values
+                            .get(scope, &key)
+                            .or_else(|| values.get(-1, &key))
+                            .unwrap_or(1)
+                            .max(1);
                     }
                 }
                 let accent = color(&w.color, if w.kind == Kind::Label { INK } else { MINT });

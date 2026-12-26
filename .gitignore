@@ -37,6 +37,8 @@ Thumbs.db
 !/src/map/bundled/*.map
 !/examples/gameplay/Breakwater/Maps/breakwater.map
 !/examples/gameplay/AegisLab/Maps/range.map
+!/examples/gameplay/SignalRun/Maps/ridge.map
+!/examples/gameplay/SignalRun/Maps/polar.map
 !/tools/lua_sync/SyncCheck.map
 !/maps/Arctic_Circle_16_Ice_Passages.map
 *_todo.md

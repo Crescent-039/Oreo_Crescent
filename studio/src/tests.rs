@@ -50,8 +50,14 @@ fn desktop_editor() -> Result<()> {
     assert_eq!(list[0]["title"], "连锁电弧与资源扣费");
     assert_eq!(list[1]["title"], "case.json");
     assert!(list[0]["detail"].as_str().unwrap().contains("30 帧"));
-    let (w, _poll) =
-        create(move |op, v| ws.dispatch(&format!("/api/{op}"), &serde_json::to_vec(&v)?))?;
+    let desk = project::forge::desktop::Desktop::open(&ws, None)?;
+    let (w, _poll) = create(move |op, v| {
+        if op == "workbench" {
+            desk.dispatch(v)
+        } else {
+            ws.dispatch(&format!("/api/{op}"), &serde_json::to_vec(&v)?)
+        }
+    })?;
     adapter.set_size(PhysicalSize::new(1410, 874));
     w.show()?;
     let snap = |name: &str| -> Result<()> {
@@ -83,6 +89,41 @@ fn desktop_editor() -> Result<()> {
         }
     };
     let act = |op: &str, arg: &str| w.invoke_action(op.into(), arg.into());
+    assert!(w.get_desk());
+    let wait_desk = |expect: fn(&WorkView) -> bool| {
+        for _ in 0..100 {
+            slint::platform::update_timers_and_animations();
+            if expect(&w.get_work()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!(
+            "workbench timed out at {} ({})",
+            w.get_work().section,
+            w.get_feedback()
+        );
+    };
+    wait_desk(|v| !v.revision.is_empty());
+    assert_eq!(w.get_work().nav.row_count(), 8);
+    snap("workbench")?;
+    mouse(93., 289., true);
+    wait_desk(|v| v.section == "tests" && v.rows.row_count() == 5);
+    snap("workbench-tests")?;
+    // Changing section while a request is active must invalidate its details.
+    w.invoke_desk_click("page".into(), "catalog".into());
+    w.invoke_desk_click("page".into(), "handoff".into());
+    wait_desk(|v| v.section == "handoff" && !v.searching);
+    w.invoke_desk_click("page".into(), "catalog".into());
+    wait_desk(|v| v.section == "catalog" && v.rows.row_count() > 0);
+    adapter.set_size(PhysicalSize::new(1080, 680));
+    snap("workbench-small")?;
+    mouse(85., 136., true);
+    wait_desk(|v| v.section == "home");
+    adapter.set_size(PhysicalSize::new(1410, 874));
+    snap("workbench-restored")?;
+    mouse(480., 34., true);
+    assert!(!w.get_desk());
     snap("tree")?;
     assert_eq!(w.get_tiles().row_count(), 5);
     mouse(130., 303., false);

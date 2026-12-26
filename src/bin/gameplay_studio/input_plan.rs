@@ -1,0 +1,129 @@
+//! Bounded input for the hidden, verified offline Studio driver. There are
+//! deliberately no window handles, OS keys, filenames or shell operations.
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize, Serialize, Debug, Clone)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct Script {
+    pub plugin: String,
+    pub size: [u32; 2],
+    pub inputs: Vec<Edge>,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct Edge {
+    pub frame: u32,
+    pub op: String,
+    pub widget: Option<String>,
+    pub item: Option<i32>,
+    pub point: Option<[i32; 2]>,
+    pub to: Option<[i32; 2]>,
+    pub to_item: Option<i32>,
+    pub button: Option<String>,
+    pub key: Option<String>,
+    pub command: Option<String>,
+    pub arg: Option<i32>,
+    pub enabled: Option<bool>,
+    pub visible: Option<bool>,
+    pub text: Option<String>,
+    pub min_selected: Option<u32>,
+}
+
+impl Script {
+    pub(crate) fn validate(&self, frames: u32) -> Result<()> {
+        let name = |s: &str| {
+            (1..=64).contains(&s.len())
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        };
+        let [width, height] = self.size;
+        ensure!(
+            (800..=2560).contains(&width) && (600..=1440).contains(&height),
+            "player resolution must be 800..2560 by 600..1440"
+        );
+        ensure!(
+            name(&self.plugin) && (1..=64).contains(&self.inputs.len()),
+            "expected plugin and 1..64 input steps"
+        );
+        let mut last = 0;
+        for e in &self.inputs {
+            let n = e.frame;
+            ensure!(
+                n > last && n < frames,
+                "input frames must increase from 1 to frames-1"
+            );
+            last = n;
+            let op = e.op.as_str();
+            let mouse = matches!(op, "click" | "drag" | "move");
+            let named = e.widget.is_some();
+            ensure!(
+                matches!(op, "check" | "key") || mouse,
+                "unsupported input at frame {n}"
+            );
+            ensure!(
+                e.widget.as_deref().is_none_or(name)
+                    && e.command.as_deref().is_none_or(name)
+                    && e.text
+                        .as_ref()
+                        .is_none_or(|s| s.len() <= 512 && !s.chars().any(char::is_control)),
+                "input {n}: invalid widget, command or caption"
+            );
+            ensure!(
+                e.key.is_some() == (op == "key")
+                    && e.key
+                        .as_ref()
+                        .is_none_or(|s| s.len() == 1 && s.as_bytes()[0].is_ascii_alphanumeric()),
+                "input {n}: key requires one letter or digit"
+            );
+            ensure!(
+                (!mouse || named || e.point.is_some())
+                    && (mouse || e.point.is_none())
+                    && (op != "check" || named)
+                    && (named
+                        || (e.enabled.is_none()
+                            && e.visible.is_none()
+                            && e.item.is_none()
+                            && e.text.is_none())),
+                "input {n}: invalid widget or point"
+            );
+            ensure!(
+                e.visible != Some(false)
+                    || op == "check"
+                        && e.command.is_none()
+                        && e.enabled.is_none()
+                        && e.text.is_none(),
+                "input {n}: hidden checks cannot assert widget state"
+            );
+            ensure!(
+                e.arg.is_none() || e.command.is_some() && matches!(op, "click" | "drag" | "key"),
+                "input {n}: arg requires a submitted command"
+            );
+            ensure!(
+                (op == "drag" && (e.to.is_some() ^ e.to_item.is_some()))
+                    || (op != "drag" && e.to.is_none() && e.to_item.is_none()),
+                "input {n}: drag requires exactly one destination"
+            );
+            ensure!(
+                e.to_item.is_none() || named,
+                "input {n}: toItem requires a widget"
+            );
+            ensure!(e.button.as_deref().is_none_or(|v|matches!(op,"click"|"drag") && matches!(v,"left"|"right")), "input {n}: invalid mouse button");
+            ensure!(
+                e.item
+                    .into_iter()
+                    .chain(e.to_item)
+                    .all(|v| (0..=65535).contains(&v)),
+                "input {n}: invalid item"
+            );
+            for [x, y] in e.point.into_iter().chain(e.to) {
+                ensure!(
+                    (0..width as i32).contains(&x) && (0..height as i32).contains(&y),
+                    "input {n}: point outside requested resolution"
+                );
+            }
+        }
+        Ok(())
+    }
+}

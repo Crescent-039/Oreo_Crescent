@@ -240,11 +240,22 @@ pub(super) fn inventory(ws: &Workspace, p: &Value) -> Result<Value> {
     let mut view = graph.inspect(p)?;
     view["revision"] = json!(image.revision());
     view["acceptance"] = json!(image.acceptance());
+    if let Some(id) = view["target"]
+        .as_str()
+        .and_then(|s| s.strip_suffix("/@data"))
+        .map(str::to_owned)
+    {
+        let file = image.role(&id, "data")?;
+        view["value"] = image.json(&id, "data")?;
+        view["sha256"] = json!(sha256_hex(&image.files[file]));
+    }
     if let Some(target) = p["target"].as_str()
         && let Some(raw) = image.files.get(target)
     {
         if target.starts_with("Scenarios/") {
             view["scenario"] = serde_json::from_str(&normalized(raw)?)?;
+        } else if target.starts_with("Acceptance/") || target == "flow.json" {
+            view["spec"] = serde_json::from_str(&normalized(raw)?)?;
         } else if INIS.contains(&target) {
             view["text"] = json!(normalized(raw)?);
         }
@@ -267,15 +278,15 @@ pub(super) fn proposal(
     ensure!((1..=160).contains(&edits.len()), "expected 1..160 edits");
     let mut b = a.clone();
     for (i, v) in edits.iter().enumerate() {
-        if v["op"] == "map" {
+        let result = if v["op"] == "map" {
             let resolved = resolve_terrain(ws, data)?;
             b.add_map(v, resolved.as_deref())
-                .with_context(|| format!("map edit {i}"))?;
         } else {
-            b.edit(v).with_context(|| format!("edit {i}"))?;
-        }
+            b.edit(v)
+        };
+        result.with_context(|| catalog::site(Some(i), v))?;
     }
-    let check = b.check(ws)?;
+    let check = b.check(ws).with_context(|| catalog::check_site(edits))?;
     let diff = a.diffs(&b);
     ensure!(!diff.is_empty(), "empty transaction");
     let mut loose = false;
@@ -284,8 +295,12 @@ pub(super) fn proposal(
         let kind=role_kind(&b,k);
         use vera20k_core::util::mod_package::identity;
         let key=k.split('/').map(identity::name_key).collect::<Vec<_>>().join("/");
-        let local=matches!(kind,"presentation"|"editor") || (!key.contains('/')&&identity::uncompared(&key))||identity::only_shown(&key);
-        if !local { loose=true; if kind!="test"{network=true;} }
+        let case=matches!(kind,"test"|"acceptance");
+        let authoring = case && vera20k_core::sim::gameplay_sdk::authoring::is_authoring_case(
+            k, &b.files[k], |plugin| b.roles.contains_key(plugin)
+        );
+        let local=matches!(kind,"presentation"|"editor") || authoring || (!key.contains('/')&&identity::uncompared(&key))||identity::only_shown(&key);
+        if !local { loose=true; if !case{network=true;} }
         json!({"path":k,"kind":kind,"before":a.files.get(k).map(|v|sha256_hex(v)), "after":sha256_hex(&b.files[k])})
     }).collect::<Vec<_>>();
     let report = json!({"base":a.revision(),"candidate":b.revision(),"saved":false,"check":check,"files":files,
@@ -297,7 +312,7 @@ pub(super) fn proposal(
 pub(super) fn describe() -> Value {
     json!({"base":"project.index revision covers all managed content including acceptance scenarios",
         "workflow":["project.index","project.plan {base,edits}","project.verify {base,edits}","project.apply {base,edits,candidate,verify:true}","project.undo {base,undo}"],
-        "targets":"plugin.id/group/name. $layout and $data select full roles. path starts with /, array indexes from zero. expected is optional.",
+        "targets":"Use catalog.query or project.index for stable targets. plugin.id/group/name, plugin.id/@layout/id, plugin.id/behaviors/name/nodes/id, rulesmd.ini/Section. @layout and @data select full roles. path starts with /, array indexes from zero. Use catalog.describe for typed fields and examples.",
         "operations":{"map":"name (stem),spec,expected? (required sha256 for replacement)",
             "create":"target,path?,value (new keys only)",
             "set":"target,path?,value,expected? (existing keys only)",
@@ -308,6 +323,8 @@ pub(super) fn describe() -> Value {
             "plugin":"id,folder,version?,data?,simulation?,presentation?,layout?,budget?,critical?,dependencies?,settings?",
             "source":"plugin,role (simulation or presentation),text",
             "ini":"name,text for mod.ini, rulesmd.ini, artmd.ini, aimd.ini",
+            "acceptance":"name,spec (new immutable player acceptance specification)",
+            "flow":"spec,expected? (sha256 required to replace flow.json)",
             "asset":"plugin,name,base64,expected? (declare new, or replace a declared resource by previous sha256)",
             "scenario":"name,scenario (add only, existing acceptance cannot be edited)"},
         "example":{"op":"set","target":"lab.arc/abilities/Arc","path":"/cost/attributes/charge","expected":30,"value":40}})

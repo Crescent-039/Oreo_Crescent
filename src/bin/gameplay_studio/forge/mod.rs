@@ -2,14 +2,20 @@
 //! Binding, executable selection and project selection are startup-only.
 use super::*;
 use vera20k_core::util::sha256::{Sha256, digest_hex, sha256_hex};
+mod acceptance;
+mod catalog;
 pub(super) mod content;
 mod contract;
+pub(crate) mod desktop;
+pub(crate) mod flow;
 mod index;
+pub(crate) mod jobs;
 mod maps;
 mod pack;
 mod pipeline;
 pub(crate) use pack::unpack;
 mod regression;
+mod sessions;
 mod simulation;
 mod transaction;
 pub(super) use transaction::lock as write_lock;
@@ -22,6 +28,7 @@ struct Service {
     data: Option<PathBuf>,
     world: Option<Box<simulation::Room>>,
     packages: pack::Cache,
+    sessions: BTreeMap<String, sessions::Session>,
     done: bool,
 }
 
@@ -32,6 +39,7 @@ impl Service {
             data,
             world: None,
             packages: pack::Cache::default(),
+            sessions: BTreeMap::new(),
             done: false,
         }
     }
@@ -132,6 +140,8 @@ routes! {s,p;
 
     "project.index","target?","read","Strong revision, managed files, references and impacted scenarios" => transaction::inventory(&s.ws,p);
     "edit.describe","","read","Structured patch grammar, limits and example" => Ok(transaction::describe());
+    "catalog.describe","","read","Stable content identifiers, field types, units and edit examples" => Ok(catalog::describe());
+    "catalog.query","target? kind? plugin? search? after? limit?","read","Find content and inspect typed fields, references and diagnostics" => catalog::query(&s.ws,p);
     "project.plan","base edits","read","Apply changes in memory, compile and analyze all references in isolation" => pipeline::proposal(&s.ws,s.data.as_deref(),p,false,false);
     "project.probe","base edits candidate method params?","test","Run a read or test method on a plan without saving. See probeMethods. sim.open replaces the paused simulation." => pipeline::probe(s,p);
     "project.apply","base edits candidate verify? baseline?","write","Commit a checked plan with before-images. verify=true requires the entire staged suite to pass." => {
@@ -139,6 +149,22 @@ routes! {s,p;
         pipeline::proposal(&s.ws,s.data.as_deref(),p,true,verify)
     };
     "project.undo","base undo","write","Revert one unchanged transaction by its journal ID" => transaction::undo(&s.ws,p);
+    "project.combine","base plans","read","Combine two to six plans from one base only after checking both edit orders" => sessions::combine(s,p);
+    "session.open","base label? edits? candidate? playerOnly?","session","Pin a distinct paused lab on the base or an exact candidate" => sessions::dispatch(s,"open",p);
+    "session.list","","read","Active lab IDs, revisions and sequence numbers" => sessions::dispatch(s,"list",p);
+    "session.call","id method params? serial?","session","Use sim, player or inspection calls on one lab. Optional serial prevents stale use." => sessions::dispatch(s,"call",p);
+    "session.save","id serial?","build","Persist an immutable recovery recipe and verified replay, including private draft inputs" => sessions::dispatch(s,"save",p);
+    "session.resume","checkpoint","session","Reconstruct a saved lab only if base and replay match" => sessions::dispatch(s,"resume",p);
+    "session.close","id serial?","session","Close a single paused lab" => sessions::dispatch(s,"close",p);
+    "job.describe","","read","Worker recipes, queue limits, lanes and cancellation" => jobs::run(s,"describe",p);
+    "job.submit","base steps label? key? edits? candidate? keepGoing?","build","Submit an immutable background recipe on one revision or candidate" => jobs::run(s,"submit",p);
+    "job.list","limit?","read","Recent project jobs from all clients and previous processes" => jobs::run(s,"list",p);
+    "job.status","id","read","Worker state, progress and step summaries" => jobs::run(s,"status",p);
+    "job.result","id step?","read","Read a checked result. Step index is zero-based." => jobs::run(s,"result",p);
+    "job.retry","id key?","build","Retry a terminal job from its original recipe, rejecting a changed base" => jobs::run(s,"retry",p);
+    "job.cancel","id","control","Cooperatively stop an isolated job, preserving completed step receipts" => jobs::run(s,"cancel",p);
+    "handoff.add","base goal next decision? blocked? author? job?","write","Append a development note with a concrete next action and optional job evidence" => jobs::run(s,"note",p);
+    "handoff.list","limit?","read","Read project handoff notes from previous developer sessions" => jobs::run(s,"notes",p);
 
     "sim.describe","","read","Offline simulation lifecycle, actions and limits" => Ok(simulation::describe());
     "sim.open","map? seed? scenario? draft? trace? base?","session","Load a paused, private match from a map or scenario" => s.sim("open",p);
@@ -154,6 +180,18 @@ routes! {s,p;
     "sim.record","","read","Export validated inputs and expected state for offline reproduction. May contain draft source." => s.sim("record",p);
     "sim.replay","record","session","Recreate a match from sim.record. Replace the active room only on a verified match." => s.sim("replay",p);
     "sim.close","","session","Discard the active private simulation" => s.sim("close",p);
+
+    "player.describe","","read","Player observation, visibility restrictions, native orders and rules" => Ok(simulation::player_description());
+    "player.open","map seed? base? draft? trace? battle?","session","Start an isolated player-perspective battle" => s.sim("player.open",p);
+    "player.observe","actor? type? relation? after? limit? area? catalog?","read","Observe the local player's battlefield and economy" => s.sim("player.observe",p);
+    "player.check","orders","read","Validate local player orders and explain rejection without advancing" => s.sim("player.check",p);
+    "player.placeOptions","type near? radius? limit?","read","Inspect build sites from the player's perspective" => s.sim("player.placeOptions",p);
+    "player.step","frames? orders?","session","Issue admitted player orders and advance the battle" => s.sim("player.step",p);
+
+    "flow.describe","","read","Game flow, progress, difficulty, equipment and stage contract" => flow::run(&s.ws,"describe",p);
+    "flow.status","slot?","read","Campaign menu, current objective, rewards and unlocks" => flow::run(&s.ws,"status",p);
+    "flow.change","version action slot? id?","write","Apply a progression decision against the observed version" => flow::run(&s.ws,"change",p);
+    "flow.play","version slot? frames? inputs?","test","Play a private muted stage and settle a verified result" => flow::run(&s.ws,"play",p);
 
     "map.describe","","read","Terrain recipe, validation constraints and examples" => Ok(maps::describe());
     "map.generate","spec","read","Compile an isometric map. To commit, use op map in project.plan" => {
@@ -171,6 +209,10 @@ routes! {s,p;
     };
 
     "test.generate","scenario action?","read","Derive observable boundary cases" => regression::run(s,"generate",p);
+    "acceptance.describe","","read","Player goals, pointing, keys, resolutions and assertions" => Ok(acceptance::describe());
+    "acceptance.list","","read","List protected player journeys and affected content" => acceptance::list(&content::Image::read(&s.ws)?);
+    "acceptance.run","case base?","test","Run one goal by filename or inline spec using the graphical client's own input path" => acceptance::run(&s.ws,p,true);
+    "acceptance.suite","base?","test","Run every protected player journey in isolated muted graphical games" => acceptance::run(&s.ws,p,false);
     "test.suite","draft?","test","Headless acceptance suite, with isolated replay" => regression::run(s,"suite",p);
     "test.accept","base","build","Seal a passing suite under an immutable identity" => regression::run(s,"accept",p);
     "test.compare","baseline draft?","test","Compare traces and assertions with a sealed suite" => regression::run(s,"compare",p);
@@ -182,10 +224,12 @@ routes! {s,p;
     "visual.asset","file seam? palette? frame?","read","Inspect an asset in this project" => visual::asset(&s.ws,p);
 
     "pack.build","base","build","Compile gameplay, UI and assets to a checked .oreopak" => pack::run(s,"build",p);
+    "pack.list","limit?","read","Inventory local packages by modification time without asserting integrity" => pack::run(s,"list",p);
+    "pack.inputs","id base? case?","test","Replay published HUD inputs against independent project goals. Does not check simulation state." => pack::run(s,"inputs",p);
     "pack.verify","id","read","Read every chunk, digest and both runtime records" => pack::run(s,"verify",p);
     "pack.diff","id other","read","Classify changes between two immutable packages" => pack::run(s,"diff",p);
     "pack.extract","id","build","Create an isolated ready-to-use mod in StudioOutput" => pack::run(s,"extract",p);
-    "pack.play","id map frames?","test","Launch a compiled package in an isolated muted match" => pack::run(s,"play",p);
+    "pack.play","id map frames? player?","test","Launch a compiled package in an isolated muted match" => pack::run(s,"play",p);
 
     "project.verify","base edits baseline?","test","Stage the entire proposed project and run its tests without saving" => pipeline::proposal(&s.ws,s.data.as_deref(),p,false,true);
     "project.history","limit?","read","Recent undo IDs and whether their content is still current" => pipeline::history(&s.ws,p);

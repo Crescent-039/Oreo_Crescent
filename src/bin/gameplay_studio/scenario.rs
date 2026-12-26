@@ -19,6 +19,10 @@ pub(super) struct Trial {
     pub(super) captures: Vec<u32>,
     #[serde(default, skip_serializing)]
     pub(super) visual: bool,
+    // Never accepted via the ordinary scenario format. A player test is
+    // observational on the simulation side and is never a headless test.
+    #[serde(skip)]
+    pub(super) player: Option<preview::controls::Script>,
     actors: BTreeMap<String, Actor>,
     #[serde(default)]
     actions: Vec<Action>,
@@ -469,6 +473,14 @@ impl Workspace {
 
     pub fn run_scenario(&mut self, source: &[u8], draft: Option<&[u8]>) -> Result<Value> {
         let plan = Trial::parse(source)?;
+        self.run_plan(source, draft, plan)
+    }
+    pub(super) fn run_plan(
+        &mut self,
+        source: &[u8],
+        draft: Option<&[u8]>,
+        plan: Trial,
+    ) -> Result<Value> {
         let mut doc = Document::read(&self.root)?;
         if let Some(bytes) = draft {
             doc.apply(serde_json::from_slice(
@@ -481,6 +493,17 @@ impl Workspace {
         let (mut report, tmp) = self.play_trial(&doc, &plan)?;
         let (actions, checks, passed) = plan.verdict(&report["probe"]["samples"]);
         let mut ok = report["ok"] == true && passed;
+        if let Some(player) = &plan.player {
+            let receipt = &report["probe"]["player"];
+            ok &= receipt["passed"] == true
+                && receipt["size"] == json!(player.size)
+                && receipt["steps"].as_array().is_some_and(|v| {
+                    v.len() == player.inputs.len()
+                        && v.iter()
+                            .zip(&player.inputs)
+                            .all(|(a, b)| a["passed"] == true && a["frame"] == b.frame)
+                });
+        }
         let artifacts = tempfile::Builder::new()
             .prefix("Trial-")
             .tempdir_in(self.output()?)?;
@@ -495,6 +518,9 @@ impl Workspace {
             }
             let png = read_bounded(&source, 16 << 20)?;
             let mut capture = forge::visual::presented(&png)?;
+            if let Some(player) = &plan.player {
+                ok &= capture["width"] == player.size[0] && capture["height"] == player.size[1];
+            }
             put_file(artifacts.path(), Path::new(&file), &png)?;
             let visual = if plan.visual {
                 forge::visual::collect(tmp.path(), artifacts.path(), frame, &capture)?

@@ -1,0 +1,327 @@
+//! A script runs only inside the private Studio skirmish gate. The recorder
+//! observes input packets and script assertions independently. Never inject
+//! platform events (or talk to another window) and never call a spell directly.
+use super::Recorder;
+#[path = "../../bin/gameplay_studio/input_plan.rs"]
+mod input_plan;
+use anyhow::{Context, Result, ensure};
+use input_plan::{Edge, Script};
+use serde_json::{Value, json};
+use winit::{
+    event::{ElementState, MouseButton},
+    keyboard::KeyCode,
+};
+
+pub(super) struct Driver {
+    plan: Script,
+    pub(super) tick: u32,
+    size: [u32; 2],
+    steps: Vec<Value>,
+}
+
+impl Driver {
+    pub(super) fn parse(probe: &Value, end: u32) -> Result<Option<Self>> {
+        if probe["player"].is_null() {
+            return Ok(None);
+        }
+        let plan: Script = serde_json::from_value(probe["player"].clone())?;
+        plan.validate(end)?;
+        ensure!(
+            probe["plugin"].is_null() || probe["plugin"] == plan.plugin,
+            "player probe plugin mismatch"
+        );
+        Ok(Some(Self {
+            plan,
+            tick: 0,
+            size: [0; 2],
+            steps: vec![],
+        }))
+    }
+
+    pub(super) fn due(&self) -> bool {
+        self.steps
+            .last()
+            .and_then(|s| s["frame"].as_u64())
+            .is_some_and(|at| (1..=3).contains(&u64::from(self.tick).saturating_sub(at)))
+    }
+    pub(super) fn receipt(&self) -> Value {
+        let mut steps = self.steps.clone();
+        let mut all = steps.len() == self.plan.inputs.len() && self.size == self.plan.size;
+        for (entry, e) in steps.iter_mut().zip(&self.plan.inputs) {
+            let sent = entry["sent"].as_array().map_or(&[][..], Vec::as_slice);
+            let check_direct = matches!(e.op.as_str(), "check" | "move");
+            let mut error = None;
+            if entry["error"].is_null() {
+                if e.enabled == Some(false) && !sent.is_empty() {
+                    error = Some("disabled_widget_submitted_command");
+                } else if let Some(name) = &e.command {
+                    if check_direct || e.enabled == Some(false) {
+                        if entry["hit"]["command"] != *name {
+                            error = Some("binding_mismatch")
+                        }
+                    } else if sent.is_empty() {
+                        error = Some("command_not_submitted")
+                    } else if sent.len() != 1 {
+                        error = Some("unexpected_command_count")
+                    } else if sent[0]["plugin"] != self.plan.plugin || sent[0]["command"] != *name {
+                        error = Some("command_mismatch")
+                    } else if e.arg.is_some_and(|arg| sent[0]["arg"] != arg) {
+                        error = Some("argument_mismatch")
+                    }
+                }
+            }
+            if let Some(reason) = error {
+                entry["error"] = json!(reason)
+            }
+            let ok = entry["error"].is_null();
+            entry["passed"] = json!(ok);
+            all &= ok;
+        }
+        json!({"passed":all,"size":self.size,"steps":steps,"expected":self.plan.inputs.len()})
+    }
+}
+
+impl Recorder {
+    pub(in crate::app) fn controls_active(&self) -> bool {
+        self.0.as_ref().is_some_and(|r| r.player.is_some())
+    }
+    pub(in crate::app) fn sent(&mut self, packet: Option<(String, String, i32)>) {
+        if let Some(row) = self
+            .0
+            .as_mut()
+            .and_then(|r| r.player.as_mut())
+            .and_then(|d| d.steps.last_mut())
+        {
+            let Some(sent) = row["sent"].as_array_mut() else {
+                return;
+            };
+            if sent.len() < 9 {
+                sent.push(match packet {
+                    Some((plugin, command, arg)) => {
+                        json!({"plugin":plugin,"command":command,"arg":arg})
+                    }
+                    None => json!({"error":"unknown_packet"}),
+                });
+            }
+        }
+    }
+}
+
+/// Events are consumed immediately by the ordinary frame/input entry point.
+/// No recorder can borrow the whole client or retain a callback into it.
+pub(in crate::app) enum Action {
+    Cursor([i32; 2]),
+    Button(MouseButton, ElementState),
+    Key(KeyCode, String),
+    Selection(u32),
+}
+
+impl Recorder {
+    pub(in crate::app) fn input(
+        &mut self,
+        size: [u32; 2],
+        widgets: impl FnOnce() -> Option<Value>,
+    ) -> Vec<Action> {
+        let Some(d) = self.0.as_mut().and_then(|run| run.player.as_mut()) else {
+            return Vec::new();
+        };
+        let Some(step) = d
+            .plan
+            .inputs
+            .get(d.steps.len())
+            .filter(|e| e.frame <= d.tick)
+        else {
+            return Vec::new();
+        };
+        let mut row = json!({"frame":step.frame,"observed":d.tick,"op":step.op,"widget":step.widget,
+            "expectedCommand":step.command,"sent":[]});
+        let mut events = Vec::new();
+        if size != d.plan.size {
+            row["error"] = json!("resolution_mismatch");
+        } else if d.tick != step.frame {
+            row["error"] = json!("missed_input_frame");
+        } else {
+            match edge(step, &d.plan.plugin, size, &mut row, widgets) {
+                Ok(v) => events = v,
+                Err(e) => row["error"] = json!(e.to_string()),
+            }
+        }
+        d.size = size;
+        d.steps.push(row);
+        events
+    }
+
+    pub(in crate::app) fn selection(&mut self, count: usize, min: u32) {
+        if let Some(row) = self
+            .0
+            .as_mut()
+            .and_then(|r| r.player.as_mut())
+            .and_then(|d| d.steps.last_mut())
+        {
+            row["selected"] = json!(count);
+            if count < min as usize {
+                row["error"] = json!("selection_too_small");
+            }
+        }
+    }
+}
+
+fn rect(hit: &Value) -> Result<[i32; 4]> {
+    Ok(serde_json::from_value(hit["rect"].clone())?)
+}
+fn center(hit: &Value) -> Result<[i32; 2]> {
+    let [x, y, w, h] = rect(hit)?;
+    Ok([x + w / 2, y + h / 2])
+}
+fn inside(hit: &Value, [px, py]: [i32; 2]) -> bool {
+    rect(hit).is_ok_and(|[x, y, w, h]| px >= x && py >= y && px < x + w && py < y + h)
+}
+
+fn resolve(
+    e: &Edge,
+    plugin: &str,
+    hud: &Value,
+    size: [u32; 2],
+    row: &mut Value,
+) -> Result<(Option<[i32; 2]>, Option<[i32; 2]>)> {
+    let Some(widget) = &e.widget else {
+        return Ok((e.point, e.to));
+    };
+    ensure!(hud["truncated"] == false, "unavailable_hit_test");
+    let hits = hud["hits"].as_array().context("missing_hud")?;
+    let lookup = |item: Option<i32>| -> Result<Option<&Value>> {
+        let mut it = hits.iter().filter(|h| {
+            h["plugin"] == plugin && h["id"] == *widget && item.is_none_or(|i| h["item"] == i)
+        });
+        let first = it.next();
+        ensure!(it.next().is_none(), "ambiguous_widget_specify_item");
+        Ok(first)
+    };
+    let hit = lookup(e.item)?;
+    if e.visible == Some(false) {
+        ensure!(hit.is_none(), "unexpected_visible_widget");
+        return Ok((None, None));
+    }
+    let hit = hit.context("widget_not_visible")?;
+    row["hit"] = hit.clone();
+    let [x, y, w, h] = rect(hit)?;
+    ensure!(
+        w > 0 && h > 0 && x >= 0 && y >= 0 && x + w <= size[0] as i32 && y + h <= size[1] as i32,
+        "widget_clipped"
+    );
+    let point = e.point.unwrap_or(center(hit)?);
+    ensure!(inside(hit, point), "point_outside_widget");
+    let top = hits
+        .iter()
+        .rev()
+        .find(|h| inside(h, point))
+        .context("no_target")?;
+    if !std::ptr::eq(hit, top) {
+        row["blocker"] = json!({"plugin":top["plugin"],"id":top["id"],"rect":top["rect"]});
+        anyhow::bail!("widget_occluded")
+    }
+    if let Some(text) = &e.text {
+        ensure!(hit["text"] == *text, "caption_mismatch")
+    }
+    let want_enabled = e
+        .enabled
+        .or_else(|| matches!(e.op.as_str(), "click" | "key" | "drag").then_some(true));
+    if let Some(enabled) = want_enabled {
+        ensure!(hit["enabled"] == enabled, "widget_enabled_mismatch")
+    }
+    if let Some(key) = &e.key {
+        ensure!(
+            hit["key"]
+                .as_str()
+                .is_some_and(|k| k.eq_ignore_ascii_case(key)),
+            "hotkey_binding_mismatch"
+        );
+        let target = hits.iter().find(|h| {
+            h["enabled"] == true
+                && h["key"]
+                    .as_str()
+                    .is_some_and(|k| k.eq_ignore_ascii_case(key))
+        });
+        ensure!(
+            target.is_none_or(|h| std::ptr::eq(h, hit)),
+            "hotkey_shadowed"
+        );
+    }
+    let to = if let Some(item) = e.to_item {
+        let dest = lookup(Some(item))?.context("missing_drop_target")?;
+        let p = center(dest)?;
+        ensure!(
+            hits.iter()
+                .rev()
+                .find(|h| inside(h, p))
+                .is_some_and(|h| std::ptr::eq(h, dest)),
+            "drop_target_occluded"
+        );
+        Some(p)
+    } else {
+        e.to
+    };
+    Ok((Some(point), to))
+}
+
+fn edge(
+    e: &Edge,
+    plugin: &str,
+    size: [u32; 2],
+    row: &mut Value,
+    widgets: impl FnOnce() -> Option<Value>,
+) -> Result<Vec<Action>> {
+    let hud = if e.widget.is_some() {
+        widgets().context("missing_hud")?
+    } else {
+        Value::Null
+    };
+    let (point, to) = resolve(e, plugin, &hud, size, row)?;
+    row["point"] = json!(point);
+    let mut events = Vec::new();
+    if let Some(key) = &e.key {
+        events.push(Action::Key(key_code(key.as_bytes()[0])?, key.clone()));
+        row["key"] = json!(key);
+    } else if e.op != "check" {
+        let start = point.context("no_input_point")?;
+        let button = if e.button.as_deref() == Some("right") {
+            MouseButton::Right
+        } else {
+            MouseButton::Left
+        };
+        events.push(Action::Cursor(start));
+        if e.op != "move" {
+            events.push(Action::Button(button, ElementState::Pressed));
+            if let Some(end) = to {
+                for i in 1..=8 {
+                    events.push(Action::Cursor([
+                        start[0] + (end[0] - start[0]) * i / 8,
+                        start[1] + (end[1] - start[1]) * i / 8,
+                    ]));
+                }
+                row["to"] = json!(end);
+            }
+            events.push(Action::Button(button, ElementState::Released));
+        }
+    }
+    if let Some(min) = e.min_selected {
+        events.push(Action::Selection(min));
+    }
+    Ok(events)
+}
+
+fn key_code(byte: u8) -> Result<KeyCode> {
+    use KeyCode::*;
+    const LETTERS: [KeyCode; 26] = [
+        KeyA, KeyB, KeyC, KeyD, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM, KeyN, KeyO,
+        KeyP, KeyQ, KeyR, KeyS, KeyT, KeyU, KeyV, KeyW, KeyX, KeyY, KeyZ,
+    ];
+    const DIGITS: [KeyCode; 10] = [
+        Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9,
+    ];
+    Ok(match byte.to_ascii_uppercase() {
+        b @ b'A'..=b'Z' => LETTERS[usize::from(b - b'A')],
+        b @ b'0'..=b'9' => DIGITS[usize::from(b - b'0')],
+        _ => anyhow::bail!("invalid_key"),
+    })
+}

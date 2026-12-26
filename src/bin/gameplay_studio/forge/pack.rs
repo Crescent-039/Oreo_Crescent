@@ -66,7 +66,7 @@ fn valid_id(id: &str) -> Result<()> {
 }
 fn allowed(path: &str) -> Result<()> {
     safe(path)?;
-    if path == GAME || path == HUD {
+    if path == GAME || path == HUD || path == "flow.json" {
         return Ok(());
     }
     let ext = path
@@ -336,6 +336,7 @@ fn build(s: &mut Service, p: &Value) -> Result<Value> {
     let ws = &s.ws;
     let _lock = lock(ws)?;
     let source = Image::read(ws)?;
+    flow::validate(&source)?;
     let base = source.revision();
     ensure!(field(p, "base")? == base, "conflict: project changed");
     let hit_key = digest([
@@ -500,13 +501,59 @@ pub(crate) fn unpack(file: &Path, dest: &Path) -> Result<Value> {
     )
 }
 
+// Listing inventories the local files only. Do not attribute integrity or a
+// playable build to an ID until verify, inputs, or play has opened the file.
+fn list(ws: &Workspace, p: &Value) -> Result<Value> {
+    let limit = number(p, "limit", 1, 256, 40)? as usize;
+    let mut items = Vec::new();
+    let root = packages(ws)?;
+    for entry in fs::read_dir(&root)?.take(8193) {
+        let entry = entry?;
+        let Some(file) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Some(id) = file.strip_suffix(".oreopak") else {
+            continue;
+        };
+        if valid_id(id).is_err() {
+            continue;
+        }
+        let meta = plain(&entry.path())?;
+        if !meta.is_file() {
+            continue;
+        }
+        let time = meta
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        items.push((time, file, meta.len()));
+    }
+    ensure!(items.len() <= 8192, "too many packages");
+    items.sort_by(|a, b| b.cmp(a));
+    let total = items.len();
+    let rows = items
+        .into_iter()
+        .take(limit)
+        .map(|(time, name, bytes)| {
+            json!({
+        "id":&name[..64],"bytes":bytes,"time":time,"path":pretty(&root.join(name.clone()))})
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({"packages":rows,"total":total,"verified":false,"directory":pretty(&root)}))
+}
+
 pub(super) fn run(s: &mut Service, mode: &str, p: &Value) -> Result<Value> {
+    if mode == "list" {
+        return list(&s.ws, p);
+    }
     if mode == "build" {
         return build(s, p);
     }
     let id = field(p, "id")?;
     let archive = decode(&path(&s.ws, id)?, Some(id))?;
     match mode {
+        "inputs" => acceptance::published_inputs(&mut s.ws, &archive.image, &archive.names, p),
         "play" => {
             let map = field(p, "map")?;
             let frames = number(p, "frames", 1, 3600, 180)? as u32;
@@ -523,8 +570,18 @@ pub(super) fn run(s: &mut Service, mode: &str, p: &Value) -> Result<Value> {
                     .context("map is not in the package")?
                     .as_ref()
             };
-            let mut result =
-                s.ws.play_compiled(map, frames, bytes, &archive.image, archive.names)?;
+            let player = p
+                .get("player")
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()?;
+            let mut result = s.ws.play_compiled(
+                map,
+                frames,
+                bytes,
+                &archive.image,
+                player.as_ref(),
+                archive.names,
+            )?;
             result["id"] = json!(id);
             Ok(result)
         }

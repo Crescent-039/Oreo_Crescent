@@ -1,0 +1,99 @@
+{
+  "version": 1,
+  "goal": "快捷键 Z 只释放一次反射，扣除 25 能量并进入冷却",
+  "targets": [
+    "lab.aegis/@layout/mirror",
+    "lab.aegis/commands/mirror",
+    "lab.aegis/abilities/Mirror"
+  ],
+  "plugin": "lab.aegis",
+  "map": "project/range.map",
+  "seed": 20261226,
+  "frames": 18,
+  "resolutions": [
+    [
+      1280,
+      720
+    ]
+  ],
+  "actors": {
+    "pilot": {
+      "owner": "human",
+      "type": "APOC"
+    }
+  },
+  "inputs": [
+    {
+      "frame": 3,
+      "op": "key",
+      "widget": "mirror",
+      "text": "Z   反射  25",
+      "command": "mirror",
+      "arg": 0,
+      "key": "Z"
+    },
+    {
+      "frame": 10,
+      "op": "check",
+      "widget": "mirror",
+      "enabled": false,
+      "command": "mirror"
+    }
+  ],
+  "assertions": [
+    {
+      "frame": 2,
+      "actor": "pilot",
+      "metric": "attribute",
+      "name": "charge",
+      "value": 100
+    },
+    {
+      "frame": 2,
+      "actor": "pilot",
+      "metric": "event",
+      "name": "OnAbilityCast.Mirror",
+      "value": 0
+    },
+    {
+      "frame": 10,
+      "actor": "pilot",
+      "metric": "attribute",
+      "name": "charge",
+      "value": 75
+    },
+    {
+      "frame": 11,
+      "actor": "pilot",
+      "metric": "tag",
+      "name": "Reflecting",
+      "value": 1
+    },
+    {
+      "frame": 14,
+      "actor": "pilot",
+      "metric": "cooldown",
+      "name": "Mirror",
+      "op": "gt",
+      "value": 0
+    },
+    {
+      "frame": 16,
+      "actor": "pilot",
+      "metric": "event",
+      "name": "OnAbilityCast.Mirror",
+      "value": 1
+    },
+    {
+      "frame": 16,
+      "actor": "pilot",
+      "metric": "event",
+      "name": "OnAbilityCast.Overload",
+      "value": 0
+    }
+  ],
+  "captures": [
+    2,
+    10
+  ]
+}

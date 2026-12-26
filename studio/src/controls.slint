@@ -20,7 +20,9 @@ export component Rule inherits Rectangle {height: 1px; background: #303030;}
 export component Hot inherits TouchArea {
     in property<string> title;
     in property<string> tip;
-    changed has-hover => { Guide.set(title,tip,self.has-hover,self.absolute-position.y > 430px); }
+    changed has-hover => { Guide.set(title,tip,self.has-hover && !self.pressed,self.absolute-position.y > 430px); }
+    changed pressed => { if self.pressed { Guide.body=""; } }
+    changed tip => { if self.has-hover && tip!=Guide.body { Guide.body=""; } }
     mouse-cursor: pointer;
 }
 export component Btn inherits Rectangle {

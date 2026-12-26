@@ -1,0 +1,27 @@
+{
+  "version":1,
+  "goal":"按 Z 和 X 触发中继车加速和修复，各扣电一次，验证快捷键优先级。",
+  "targets":["signal.run/@layout/surge","signal.run/@layout/repair","signal.run/commands/surge","signal.run/commands/repair","signal.run/attributes/packets","signal.run/attributes/link"],
+  "plugin":"signal.run",
+  "map":"project/ridge.map",
+  "frames":32,
+  "resolutions":[[1280,720],[1600,900]],
+  "actors":{"pilot":{"owner":"human","type":"APOC"}},
+  "inputs":[
+    {"frame":3,"op":"check","widget":"repair","enabled":false,"command":"repair"},
+    {"frame":5,"op":"key","key":"Z","widget":"surge","text":"Z   加速   25","command":"surge","arg":0},
+    {"frame":18,"op":"check","widget":"repair","enabled":true,"command":"repair"},
+    {"frame":20,"op":"key","key":"X","widget":"repair","text":"X   修复   20","command":"repair","arg":0}
+  ],
+  "assertions":[
+    {"frame":2,"actor":"pilot","metric":"attribute","name":"packets","value":0},
+    {"frame":2,"actor":"pilot","metric":"resource","name":"power","value":60},
+    {"frame":11,"actor":"pilot","metric":"attribute","name":"packets","value":20},
+    {"frame":11,"actor":"pilot","metric":"resource","name":"power","value":35},
+    {"frame":18,"actor":"pilot","metric":"attribute","name":"packets","value":30},
+    {"frame":18,"actor":"pilot","metric":"attribute","name":"link","value":98},
+    {"frame":27,"actor":"pilot","metric":"attribute","name":"link","value":100},
+    {"frame":27,"actor":"pilot","metric":"resource","name":"power","value":17}
+  ],
+  "captures":[11,27]
+}

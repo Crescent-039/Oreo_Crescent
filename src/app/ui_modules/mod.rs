@@ -294,6 +294,13 @@ struct CallOutput {
 }
 
 impl UiModules {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn trial_widgets(&self) -> serde_json::Value {
+        self.gameplay
+            .as_ref()
+            .map(gameplay::Gameplay::trial_widgets)
+            .unwrap_or_default()
+    }
     /// Never serialized by a player session. Called by an explicit offline
     /// capture after the HUD has evaluated its live visibility and hit tests.
     pub(crate) fn visual_hud(&self) -> serde_json::Value {
@@ -963,6 +970,9 @@ pub(crate) fn render_frame(state: &mut AppState) {
                     .send_message(&mut out.effects, &view, Source::Mod, &bytes)
                 {
                     Ok(vera20k_wasm_ext::Status::Ok) => {
+                        if state.external_launch.trial.controls_active() {
+                            state.external_launch.trial.sent(hud.command_origin(&bytes));
+                        }
                         log::debug!(target:"gameplay","HUD command submitted")
                     }
                     _ => out.lines.push(("Gameplay input refused".to_owned(), false)),
@@ -1249,6 +1259,25 @@ pub(crate) fn key_escape(state: &mut AppState) -> bool {
         .ui_modules
         .as_mut()
         .is_some_and(|ui| ui.tree.key_escape(gui))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn claimed_shortcut(
+    ms: &mut MatchState,
+    key: &winit::keyboard::Key,
+    repeat: bool,
+) -> bool {
+    let winit::keyboard::Key::Character(c) = key else {
+        return false;
+    };
+    ms.input.hotkey_modifiers.is_empty()
+        && !ms.match_diagnostics.is_replay_playback()
+        && !ms.match_presentation.in_game_menu.is_open()
+        && ms
+            .ui_modules
+            .as_mut()
+            .and_then(|ui| ui.gameplay.as_mut())
+            .is_some_and(|hud| hud.claimed_shortcut(c.as_str(), repeat))
 }
 
 /// A key press the game did not use: the modules' hotkeys (game hotkeys
