@@ -428,18 +428,27 @@ impl Lab {
         self.log
             .push(json!({"frame":frame,"order":command,"receipt":receipt}));
         let rows = result?;
-        ensure!(
-            rows.len() == 1 && rows[0]["applied"] != false,
-            "receiver refused order: {rows:?}"
-        );
+        ensure!(accepted_order(&rows), "receiver refused order: {rows:?}");
         ensure!(!self.room.ended, "match ended during order");
         Ok(())
     }
 }
 
+fn accepted_order(rows: &[Value]) -> bool {
+    rows.len() == 1 && rows[0]["observed"] == true && rows[0]["applied"] == true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_receiver_result_is_never_an_accepted_order() {
+        assert!(!accepted_order(&[]));
+        assert!(!accepted_order(&[json!({"observed":false,"applied":null})]));
+        assert!(!accepted_order(&[json!({"observed":true,"applied":false})]));
+        assert!(!accepted_order(&[json!({"applied":true})]));
+        assert!(accepted_order(&[json!({"observed":true,"applied":true})]));
+    }
     #[test]
     fn field_trials_require_specific_evidence_and_bounded_inputs() -> Result<()> {
         for bad in [

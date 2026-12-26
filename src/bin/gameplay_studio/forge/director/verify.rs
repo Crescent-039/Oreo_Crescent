@@ -25,33 +25,6 @@ pub(super) fn steps(img: &Image, quality: bool) -> Result<Vec<String>> {
     Ok(methods)
 }
 
-fn map_proof(
-    ws: &Workspace,
-    img: &Image,
-    maps: &mut BTreeMap<String, String>,
-    name: &str,
-    entry: &Value,
-) -> Result<()> {
-    if !maps.contains_key(name) {
-        let digest = if let Some(leaf) = name.strip_prefix("project/") {
-            sha256_hex(
-                img.files
-                    .get(&format!("Maps/{leaf}"))
-                    .context("test map no longer exists")?,
-            )
-        } else {
-            sha256_hex(&ws.map_bytes(name)?)
-        };
-        maps.insert(name.to_owned(), digest);
-    }
-    ensure!(
-        maps.get(name)
-            .is_some_and(|digest| entry["mapDigest"] == digest.as_str()),
-        "conflict: map bytes differ from the tested version"
-    );
-    Ok(())
-}
-
 // Rebuild the ordinary trial samples from each step's observed values. Use
 // the engine's verdict rules so an edited pass flag, missing rejection reason
 // or unobserved assertion cannot turn into a successful review.
@@ -153,7 +126,7 @@ pub(super) fn validate_suite(
             let trial = scenario::Trial::parse(img.files.get(&file).context("missing scenario")?)?;
             replay_observations(&trial, entry, reasons)
                 .with_context(|| format!("scenario {name}"))?;
-            map_proof(ws, img, &mut maps, &trial.map, entry)?;
+            img.verify_map_digest(ws, &mut maps, &trial.map, field(entry, "mapDigest")?)?;
             seen.insert(file);
         }
     } else {
@@ -188,7 +161,12 @@ pub(super) fn validate_suite(
                     && runs.len() == resolutions.len(),
                 "incomplete or unrelated player case"
             );
-            map_proof(ws, img, &mut maps, field(expected, "map")?, entry)?;
+            img.verify_map_digest(
+                ws,
+                &mut maps,
+                field(expected, "map")?,
+                field(entry, "mapDigest")?,
+            )?;
             for (run, size) in runs.iter().zip(resolutions) {
                 ensure!(
                     run["ok"] == true
@@ -277,7 +255,11 @@ fn request(dir: &Path, g: &Goal, key: &str) -> Result<Value> {
         .iter()
         .map(|m| {
             if m == "quality.run" {
-                json!({"method":m,"params":{"id":"$build"}})
+                let mut params = json!({"id":"$build"});
+                if let Some(reference) = &g.quality_baseline {
+                    params["baseline"] = json!(reference);
+                }
+                json!({"method":m,"params":params})
             } else {
                 json!({"method":m})
             }
@@ -312,6 +294,13 @@ fn queue(s: &Service, dir: &Path, g: &mut Goal, attempt: u64) -> Result<()> {
         steps(&img, g.quality)? == g.steps,
         "required acceptance steps changed"
     );
+    if g.quality {
+        ensure!(
+            quality::goal_baseline(&s.ws, &img, None, g.quality_baseline.as_deref())?
+                == g.quality_baseline,
+            "conflict: quality baseline changed before testing"
+        );
+    }
     let digest = sha256_hex(&serde_json::to_vec(&recipe)?);
     let status = jobs::run(s, "submit", &recipe)?;
     let id = field(&status, "id")?;
@@ -421,7 +410,7 @@ fn fingerprint(g: &Goal) -> Result<String> {
     let contract = json!({"id":g.id,"project":g.project,"goal":g.goal,"criteria":g.criteria,
         "decisions":g.decisions,"reviewer":g.reviewer,"coordinator":g.coordinator,"tasks":authors,
         "base":g.base,"baseline":g.baseline,"candidate":g.candidate,"combined":g.combined,
-        "steps":g.steps,"quality":g.quality,"run":g.run});
+        "steps":g.steps,"quality":g.quality,"qualityBaseline":g.quality_baseline,"run":g.run});
     Ok(sha256_hex(&serde_json::to_vec(&contract)?))
 }
 
@@ -505,6 +494,7 @@ fn seal(s: &Service, g: &Goal, img: &Image) -> Result<(String, Value)> {
                     result["ok"] == true
                         && result["passed"] == true
                         && field(result, "id")? == package.as_deref().context("missing build")?
+                        && result["baseline"] == json!(g.quality_baseline)
                         && hex(field(result, "receipt")?, 64)
                         && checks.iter().any(|c| c["state"] == "passed")
                         && checks
@@ -515,6 +505,7 @@ fn seal(s: &Service, g: &Goal, img: &Image) -> Result<(String, Value)> {
                 proof["package"] = json!(package);
                 proof["receipt"] = result["receipt"].clone();
                 proof["grade"] = result["grade"].clone();
+                proof["qualityBaseline"] = result["baseline"].clone();
                 proof["complete"] = result["complete"].clone();
                 proof["skipped"] = json!(checks.iter().filter(|c| c["state"] == "skipped").count());
                 proof["passed"] = json!(checks.iter().filter(|c| c["state"] == "passed").count());
@@ -718,6 +709,7 @@ pub(super) fn recheck(s: &Service, dir: &Path, g: &Goal, p: &Value) -> Result<(I
         let report = quality::current(s, field(quality_step, "receipt")?, &img)?;
         ensure!(
             report["id"] == quality_step["package"]
+                && report["baseline"] == json!(g.quality_baseline)
                 && report["revision"] == g.candidate()?
                 && report["grade"] == quality_step["grade"]
                 && report["complete"] == quality_step["complete"],

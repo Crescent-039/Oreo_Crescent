@@ -70,6 +70,32 @@ pub(super) fn digest(parts: impl IntoIterator<Item = impl AsRef<[u8]>>) -> Strin
     digest_hex(hash.finalize())
 }
 impl Image {
+    pub(super) fn verify_map_digest(
+        &self,
+        ws: &Workspace,
+        maps: &mut BTreeMap<String, String>,
+        name: &str,
+        expected: &str,
+    ) -> Result<()> {
+        if !maps.contains_key(name) {
+            let digest = if let Some(leaf) = name.strip_prefix("project/") {
+                sha256_hex(
+                    self.files
+                        .get(&format!("Maps/{leaf}"))
+                        .context("test map no longer exists")?,
+                )
+            } else {
+                sha256_hex(&ws.map_bytes(name)?)
+            };
+            maps.insert(name.to_owned(), digest);
+        }
+        ensure!(
+            maps.get(name).is_some_and(|digest| expected == digest),
+            "conflict: map {name} differs from the tested version"
+        );
+        Ok(())
+    }
+
     pub fn read(ws: &Workspace) -> Result<Self> {
         let doc = Document::read(&ws.root)?;
         Self::with_document(ws, &doc)

@@ -26,6 +26,7 @@ fn relevant(name: &str) -> bool {
                 | "dds"
                 | "glb"
                 | "png"
+                | "webp"
                 | "pcx"
                 | "tem"
                 | "sno"
@@ -100,6 +101,13 @@ fn detects_retail_overrides_of_the_same_size_ignores_spawn_state() -> Result<()>
     let changed = digest(dir)?;
     assert_ne!(changed, initial);
     fs::write(dir.join("RULESMD.ini"), b"override")?;
-    assert_ne!(digest(dir)?, changed);
+    let rules = digest(dir)?;
+    assert_ne!(rules, changed);
+    let webp = dir.join("BOOM.WeBP");
+    fs::write(&webp, b"frame1")?;
+    let first = digest(dir)?;
+    assert_ne!(first, rules);
+    fs::write(webp, b"frame2")?;
+    assert_ne!(digest(dir)?, first);
     Ok(())
 }

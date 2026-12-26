@@ -86,6 +86,8 @@ struct Goal {
     decisions: Vec<String>,
     base: String,
     baseline: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quality_baseline: Option<String>,
     retries: u64,
     quality: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -141,7 +143,7 @@ fn describe() -> Value {
         "workflow":["register","create","context","claim","plan","project.plan","submit","combine","session","test","poll","review","apply","rollback"],
         "concurrency":"Each task has a serial. Other edits to the goal use its version. Refresh director.context after a conflict. Lease and secret are separate private credentials.",
         "handoff":"Use release with next and optional to. To transfer a draft also include base, edits and candidate from project.plan. An optional session.save checkpoint must match that draft.",
-        "acceptance":"Every available full suite is mandatory, at least one suite must exist. Optional baseline uses test.accept on this base. Quality.json or a quality edit mandates pack.build and quality.run. Otherwise use quality=true to request them. See testPlan for triggers. Reviewer checks is one boolean per criterion. Any false rejects.",
+        "acceptance":"Every available full suite is mandatory, at least one suite must exist. Optional baseline uses test.accept on this base. qualityBaseline pins an independent passing quality.run receipt for relative gates and must agree with Quality.json.baseline if set. Quality.json or a quality edit mandates pack.build and quality.run. Otherwise use quality=true to request them. See testPlan for triggers. Reviewer checks is one boolean per criterion. Any false rejects.",
         "pinned":"Use edits or changes for assetBuild from asset.build. The fingerprint and the complete quality, scenario and acceptance specifications are immutable within this goal.",
         "recovery":"Resume jobs with poll and interrupted writes with recover. Reopen a task for repairs. Stale bases require a new goal and a fresh review.",
         "limits":{"seconds":[1,3600],"defaultSeconds":900,"tasks":MAX_TASKS,"edits":160,"criteria":16,"decisions":64,"retries":[0,2],"defaultRetries":0,"editBytes":MAX_EDITS_BYTES}

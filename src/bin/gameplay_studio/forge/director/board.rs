@@ -79,7 +79,7 @@ fn gates(g: &Goal) -> Value {
         {"id":"combine","after":g.tasks.iter().map(|t|&t.id).collect::<Vec<_>>(),
             "method":"director.combine","ready":submitted && !blocked && g.phase==Phase::Work,"done":g.combined.is_some()},
         {"id":"test","after":["combine"],"method":"director.test","ready":g.phase==Phase::Combined,
-            "done":verified,"steps":steps,"baseline":g.baseline},
+            "done":verified,"steps":steps,"baseline":g.baseline,"qualityBaseline":g.quality_baseline},
         {"id":"review","after":["test"],"method":"director.review","ready":g.phase==Phase::Review,
             "done":approved,"reviewer":g.reviewer},
         {"id":"apply","after":["review"],"method":"director.apply","ready":g.phase==Phase::Approved,
@@ -305,6 +305,7 @@ pub(super) fn context(ws: &Workspace, g: &Goal) -> Result<Value> {
     out["impact"] = g.impact.clone();
     out["quality"] = json!(g.quality);
     out["baseline"] = json!(g.baseline);
+    out["qualityBaseline"] = json!(g.quality_baseline);
     out["attempt"] = json!(g.run.as_ref().map(|r| r.attempt));
     out["retries"] = json!(g.retries);
     out["evidence"] = json!(g.evidence);

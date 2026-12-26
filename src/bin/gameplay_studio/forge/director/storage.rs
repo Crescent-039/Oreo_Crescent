@@ -230,7 +230,8 @@ fn decode(bytes: &[u8], project: &str, id: &str) -> Result<Goal> {
                 &goal.candidate,
                 &goal.evidence,
                 &goal.undo,
-                &goal.baseline
+                &goal.baseline,
+                &goal.quality_baseline
             ]
             .into_iter()
             .flatten()

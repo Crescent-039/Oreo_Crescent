@@ -157,7 +157,7 @@ python -m tools.forge_assets sonniss @owner --id click --library $sonniss --inpu
 - `klein` 向本机正在运行的 ComfyUI 提交一次真实推理。需要 `flux-2-klein-4b-fp8.safetensors`、`qwen_3_4b.safetensors`、`flux2-vae.safetensors` 和 Advanced Tiling。修改[方形地块样本](../../examples/forge/assets/ash.json)的 `text`、`seed` 和 `size`（512、768 或 1024）。脚本只使用内置的双轴平铺流程，连接 `127.0.0.1` 的指定端口。提交前检查队列，拒绝已繁忙的服务。它校验本次任务编号、输出路径、文件类型和尺寸，登记 PNG、参数和来源摘要。运行前请确认本地节点和模型可信。超时不会清空队列或中断其他任务。执行后同样需要 `asset.plan` 和工程写入才能得到 DDS。`asset.build` 只处理现有输入，不会启动生成模型。
 - Sonniss 的 `--input` 必须是所选本地库内的相对 WAV 路径。8/16 位普通 PCM 保留原字节。适配器遇到 24/32 位整数 PCM 会提示，只有显式加 `--pcm16` 才生成保留采样率和声道数的 16 位工作副本。检查授权后再分发使用了这些素材的包。
 
-工具在 `Assets/sources` 以内容摘要保存输入，在 `Assets/receipts` 记录来源摘要，最后原子替换配方清单。重复导入相同素材不会重写清单。要更新同一 ID，传入上次导入返回的 `--replace <manifestSha256>`。用 `--meta file.json` 合并制作信息，用若干 `--depends ID` 指定依赖。导入命令成功后继续执行 `asset.plan` 和项目事务，检查实际解码结果。
+工具在 `Assets/sources` 以内容摘要保存输入，在 `Assets/receipts` 记录来源摘要，最后原子替换配方清单。重复导入相同素材不会重写清单。要更新同一 ID，传入上次导入返回的 `--replace <manifestSha256>`。更新时重新检测的帧数、帧率和尺寸优先于旧记录，保留无关的制作信息。本次显式传入的 `--meta` 拥有最高优先级。用 `--meta file.json` 合并制作信息，用若干 `--depends ID` 指定依赖。导入命令成功后继续执行 `asset.plan` 和项目事务，检查实际解码结果。
 
 ## 预算和缓存
 

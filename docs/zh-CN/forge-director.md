@@ -99,6 +99,8 @@ submitted = call("director.submit", {
 
 机器验收会运行候选已有的全部 `test.suite` 和 `acceptance.suite`，两类中至少要有一类。用户写的验收标准留给独立评审者逐项核对。评审者应查看 `director.plan {id}` 的完整编辑、`receipt.steps` 和对应 `job.result {id:job,step}`，必要时打开隔离会话确认实际表现。单个成功用例、静态检查、空套件和其他任务的回执都不能替代本次验收。
 
+`director.create` 的 `qualityBaseline` 用于指定一份先前通过的 `quality.run` 回执编号。传入后，工坊会安排成品验收，把编号固定在任务、重试和复核证据中。若 `Quality.json` 已指定 `baseline`，两处必须一致。需要做相对性能、画面或逻辑对照时必须在其中一处给出基准。在 `director.context` 和 `testPlan` 里可以核对所用编号。它与下文的 `test.accept` 模拟基线可以同时使用。
+
 需要保持完整模拟一致时，在创建目标时传入由当前工程 `test.accept` 封存的 `baseline`。工坊检查逻辑场景、玩家验收集合、地图摘要、状态哈希、事件轨迹和观测值。添加新用例会改变验收集合，必须建立新目标，不能沿用这个基线。若计划有意改变模拟，创建目标时可不指定该可选项，已有套件仍全部执行。
 
 工程已有 `Quality.json` 或目标包含 `quality` 编辑时，工坊强制追加 `pack.build` 和 `quality.run`，拒绝 `quality:false`。其他工程也可传 `quality:true` 主动启用。质量检查使用紧邻的构建结果，评审和写入前会重新核对报告、构建包及其当前数据。请区分报告中的 `grade`、`complete` 和跳过项，基础检查通过不代表完整通关。

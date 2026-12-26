@@ -70,6 +70,43 @@ pub(super) fn asset_inputs(ws: &Workspace, img: &Image, expected: Option<&str>) 
     Ok(())
 }
 
+// Only hash maps actually used by tests. In particular, game/*.map may
+// live outside the project and may have changed since the run.
+pub(super) fn map_inputs(ws: &Workspace, img: &Image, checks: &[Value]) -> Result<()> {
+    let mut maps = BTreeMap::new();
+    for check in checks.iter().filter(|v| v["state"] == "passed") {
+        let r = &check["result"];
+        match check["kind"].as_str() {
+            Some("logic") => {
+                let cases = r["cases"].as_object().context("missing logic cases")?;
+                for (path, source) in &img.files {
+                    let Some(name) = path.strip_prefix("Scenarios/") else {
+                        continue;
+                    };
+                    let trial = scenario::Trial::parse(source)?;
+                    let case = cases.get(name).context("missing scenario result")?;
+                    img.verify_map_digest(ws, &mut maps, &trial.map, field(case, "map")?)?;
+                }
+            }
+            Some("players") => {
+                for case in r["source"]["cases"]
+                    .as_array()
+                    .context("missing input records")?
+                {
+                    img.verify_map_digest(
+                        ws,
+                        &mut maps,
+                        field(case, "map")?,
+                        field(case, "mapDigest")?,
+                    )?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn install(ws: &Workspace, archive: &Package) -> Result<Value> {
     let tmp = ws.validation_dir(&std::env::temp_dir())?;
     let location = tmp.path().join("Runtime");
@@ -123,7 +160,7 @@ fn summary(report: &Value, receipt: &str) -> Value {
         .collect::<Vec<_>>();
     json!({"ok":report["ok"],"passed":report["passed"],"receipt":receipt,
         "id":report["id"],"revision":report["revision"],"recorded":report["recorded"],
-        "grade":report["grade"],"complete":report["complete"],"checks":summaries})
+        "grade":report["grade"],"complete":report["complete"],"baseline":report["baseline"],"checks":summaries})
 }
 
 pub(super) fn save(ws: &Workspace, report: &Value) -> Result<Value> {
@@ -253,9 +290,29 @@ pub(super) fn current(ws: &Workspace, key: &str, img: &Image) -> Result<Value> {
     );
     let spec = Profile::read(ws, img)?;
     verify_coverage(&r, img, &spec)?;
-    if spec.needs_baseline() {
+    map_inputs(ws, img, r["checks"].as_array().context("missing checks")?)?;
+    if let Some(pinned) = &spec.baseline {
+        ensure!(
+            r["baseline"] == pinned.as_str(),
+            "receipt does not use the pinned quality baseline"
+        );
+    }
+    if spec.needs_baseline() || r["baseline"].is_string() {
         let previous = read(ws, field(&r, "baseline")?)?;
         ensure!(previous["passed"] == true, "unverified baseline");
+        if spec.require_same_logic {
+            let cases = |report: &Value| -> Result<serde_json::Map<String, Value>> {
+                match_case(report, "logic", "suite")
+                    .and_then(|v| v["cases"].as_object())
+                    .filter(|m| !m.is_empty())
+                    .cloned()
+                    .context("missing baseline logic evidence")
+            };
+            ensure!(
+                checks::logic_changes(&cases(&previous)?, &cases(&r)?).is_empty(),
+                "changed or incomplete logic evidence"
+            );
+        }
         for shot in &spec.shots {
             if !shot
                 .regions
@@ -366,20 +423,9 @@ pub(super) fn compare(ws: &Workspace, p: &Value) -> Result<Value> {
         if c["kind"] == "logic"
             && let Some(cases) = last["cases"].as_object()
         {
-            item["changedCases"] = json!(
-                cases
-                    .keys()
-                    .chain(
-                        first["cases"]
-                            .as_object()
-                            .into_iter()
-                            .flat_map(|m| m.keys())
-                    )
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .filter(|k| first["cases"][*k] != last["cases"][*k])
-                    .collect::<Vec<_>>()
-            );
+            let empty = serde_json::Map::new();
+            let base = first["cases"].as_object().unwrap_or(&empty);
+            item["changedCases"] = json!(checks::logic_changes(base, cases));
         }
         if c["kind"] == "visual"
             && first["settings"].is_string()

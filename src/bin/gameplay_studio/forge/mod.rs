@@ -128,7 +128,7 @@ macro_rules! routes {
 routes! {s,p;
     "director.describe","","read","Structured work templates, identities, dependencies and acceptance" => director::run(s,"describe",p);
     "director.register","agent secret?","write","Register one local collaborator. Keep the returned secret private." => director::run(s,"register",p);
-    "director.create","agent secret reviewer base goal criteria requirements decisions? baseline? retries? quality?","write","Pin a design, constraints and a generated work plan on the current project" => director::run(s,"create",p);
+    "director.create","agent secret reviewer base goal criteria requirements decisions? baseline? retries? quality? qualityBaseline?","write","Pin a design, constraints and a generated work plan on the current project" => director::run(s,"create",p);
     "director.list","limit?","read","Project goals, progress, stale versions and next steps" => director::run(s,"list",p);
     "director.context","id","read","Resume with decisions, tasks, owners, dependencies, tests and handoff. No credentials or edit payloads." => director::run(s,"context",p);
     "director.plan","id task?","read","Read the saved task template or exact combined edits for inspection" => director::run(s,"plan",p);

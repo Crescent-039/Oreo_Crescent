@@ -5,6 +5,43 @@ pub(super) fn failure(err: &anyhow::Error) -> Value {
     json!({"ok":false,"error":format!("{err:#}").chars().take(2048).collect::<String>()})
 }
 
+// Stable evidence only: timings and capture paths differ between runs. Even a
+// passing assertion (e.g. range) can have a different observed value.
+fn logic_case(source: &Value, test: &Value) -> Result<Value> {
+    let observations = json!([test["actions"], test["assertions"]]);
+    Ok(
+        json!({"ok":test["ok"],"map":test["mapDigest"],"seed":test["seed"],
+       "hash":test["hash"],"trace":test["traceHash"],"frames":test["frames"],
+       "scenarioSha256":sha256_hex(&serde_json::to_vec(source)?),
+       "observationsSha256":sha256_hex(&serde_json::to_vec(&observations)?),
+       "observed":test["observed"],"eventsDropped":test["eventsDropped"],
+       "eventsEvicted":test["eventsEvicted"],
+       "traceComplete":test["traceComplete"]==true && test["actions"].is_array()
+           && test["assertions"].is_array() && test["traceHash"].is_string(),
+       "error":test["error"],"firstFailure":regression::first_failure(test)}),
+    )
+}
+
+pub(super) fn logic_changes<'a>(
+    base: &'a serde_json::Map<String, Value>,
+    cases: &'a serde_json::Map<String, Value>,
+) -> Vec<&'a String> {
+    base.keys()
+        .chain(cases.keys())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter(|k| {
+            let Some((a, b)) = base.get(*k).zip(cases.get(*k)) else {
+                return true;
+            };
+            a != b
+                || a["traceComplete"] != true
+                || !a["scenarioSha256"].is_string()
+                || !a["observationsSha256"].is_string()
+        })
+        .collect()
+}
+
 pub(super) fn logic(
     ws: &Workspace,
     data: Option<&Path>,
@@ -19,21 +56,12 @@ pub(super) fn logic(
         .as_object()
         .context("missing logic trials")?
     {
-        cases.insert(
-            name.to_owned(),
-            json!({"ok":test["ok"],"map":test["mapDigest"],"seed":test["seed"],
-            "hash":test["hash"],"trace":test["traceHash"],"frames":test["frames"],
-            "error":test["error"],"firstFailure":regression::first_failure(test)}),
-        );
+        let path = format!("Scenarios/{name}");
+        let source: Value = serde_json::from_str(&img.text(&path)?)?;
+        cases.insert(name.clone(), logic_case(&source, test)?);
     }
-    let changed = baseline.and_then(|v| v["cases"].as_object()).map(|base| {
-        base.keys()
-            .chain(cases.keys())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .filter(|k| base.get(*k) != cases.get(*k))
-            .collect::<Vec<_>>()
-    });
+    let prior = baseline.and_then(|v| v["cases"].as_object());
+    let changed = prior.map(|base| logic_changes(base, &cases));
     let matches = changed.as_ref().is_some_and(Vec::is_empty);
     let mut verdict = json!({"ok":result["ok"]==true && (!require_same||matches),"passed":result["passed"],"total":result["total"],
         "cases":cases,"changedSinceBaseline":changed,"requireSameLogic":require_same});
@@ -41,7 +69,7 @@ pub(super) fn logic(
         verdict["error"] = json!(if changed.is_none() {
             "no passing baseline logic suite"
         } else {
-            "logic drift against baseline, see changedSinceBaseline"
+            "logic changed or observations incomplete, see changedSinceBaseline"
         });
     }
     Ok(verdict)
@@ -362,4 +390,35 @@ fn a_completed_match_must_have_the_expected_duration_and_result() {
     }
     let data = json!({"ok":true,"ended":true,"report":{"result":"lost","frames":765}});
     assert_eq!(journey_result(&req, &data)["ok"], false);
+}
+
+#[test]
+fn logic_baselines_bind_each_observation_and_reject_partial_traces() -> Result<()> {
+    let mut source = json!({"frames":10,"actors":{"a":"vehicle"}});
+    let trace = json!({"ok":true,"traceComplete":true,"traceHash":"stream",
+        "actions":[{"actual":true}],"assertions":[{"ok":true,"actual":31}],"hash":"same"});
+    let cases = |source: &Value, trace: &Value| -> Result<_> {
+        let mut m = serde_json::Map::new();
+        m.insert("orders".to_string(), logic_case(source, trace)?);
+        Ok(m)
+    };
+    let before = cases(&source, &trace)?;
+    assert!(logic_changes(&before, &before).is_empty());
+    let mut after = trace.clone();
+    after["assertions"][0]["actual"] = json!(36);
+    assert_eq!(logic_changes(&before, &cases(&source, &after)?).len(), 1);
+    after = trace.clone();
+    after["actions"][0]["actual"] = json!(false);
+    assert_eq!(logic_changes(&before, &cases(&source, &after)?).len(), 1);
+    after = trace.clone();
+    for marker in [Value::Bool(false), Value::Null] {
+        after["traceComplete"] = marker;
+        let bad = cases(&source, &after)?;
+        assert_eq!(logic_changes(&bad, &bad).len(), 1);
+        assert_eq!(logic_changes(&bad, &before).len(), 1);
+        assert_eq!(logic_changes(&before, &bad).len(), 1);
+    }
+    source["frames"] = json!(11);
+    assert_eq!(logic_changes(&before, &cases(&source, &trace)?).len(), 1);
+    Ok(())
 }

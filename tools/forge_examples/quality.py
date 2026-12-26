@@ -180,9 +180,55 @@ def regression(call, report, log):
     return failed
 
 
-def produce(studio, game, data, root, log, vram, negative):
+def relative_goal(call, report, lead, critic, log):
+    """A policy-only follow-up, with a quality receipt separate from test.accept."""
+    profile = call("quality.plan")
+    spec = profile["policy"]
+    spec["requireSameLogic"] = True
+    spec["shots"][0]["regions"][0]["maxChangedPermille"] = 10
+    edit = dict(op="quality", expected=profile["policySha256"], spec=spec)
+    worker = register(call, "gates")
+    request = dict(lead, base=report["revision"], reviewer=critic["agent"],
+                   goal="用已验收的成品复核逻辑与画面", criteria=["逻辑一致并保持原来的界面"],
+                   requirements=[dict(title="启用相对验收", changes=[edit])])
+    call("director.create", request, reject=True)
+    call("director.create", dict(request, qualityBaseline="0" * 64), reject=True)
+    baseline = report["receipt"]
+    board = call("director.create", dict(request, qualityBaseline=baseline))
+    require(board["qualityBaseline"] == baseline and len(board["tasks"]) == 1, "Missing reference")
+    task = board["tasks"][0]["id"]
+    claimed = author(call, "claim", board, task, worker)
+    board = submit(call, claimed, task, worker, claimed["lease"])
+    combined = manage(call, "combine", board, lead)
+    started = manage(call, "test", combined, lead, candidate=combined["candidate"])
+    ready, _ = wait(call, started, timeout=900)
+    require(ready["state"] == "review", str(ready.get("diagnostic"))[:1200])
+    evidence = next(s for s in ready["receipt"]["steps"] if s.get("receipt"))
+    tested = call("quality.report", dict(receipt=evidence["receipt"]))
+    require(evidence["qualityBaseline"] == tested["baseline"] == baseline, "Lost quality baseline")
+    logic = inspect_proof(tested)["logic"]
+    require(logic["requireSameLogic"] and logic["changedSinceBaseline"] == [], "Logic not compared")
+    approved = manage(call, "review", ready, critic, **review_inputs(ready))
+    applied = manage(call, "apply", approved, lead, candidate=ready["candidate"], evidence=ready["evidence"])
+    call("quality.check", dict(receipt=evidence["receipt"]))
+    manage(call, "rollback", applied, lead, candidate=applied["candidate"], undo=applied["undo"])
+    require(call("project.index")["revision"] == report["revision"], "Policy rollback failed")
+    save(log / "relative.json", tested)
+    return evidence["receipt"]
+
+
+def produce(studio, game, data, root, log, vram, negative, relative=False):
     exe, project = prepare(studio, data, root, ROOT / "examples/gameplay/SignalRun", game)
     prepare_source(project, vram)
+    external = None
+    if relative:
+        external = root / "Maps" / "ridge-external.map"
+        external.parent.mkdir(exist_ok=True)
+        shutil.copyfile(project / "Maps" / "ridge.map", external)
+        path, = (project / "Scenarios").glob("*.json")
+        case = json.loads(path.read_text(encoding="utf8"))
+        case["map"] = "game/" + external.name
+        save(path, case)
     initial = hashes(project)
     runtime = root / "Oreo.exe"
     with connect(exe, data, project, game=runtime) as a, connect(exe, data, project, game=runtime) as b:
@@ -214,13 +260,27 @@ def produce(studio, game, data, root, log, vram, negative):
         print("Testing substitutions and sealed artifact", receipt, flush=True)
         invalid = evidence_test(call, report, project, root)
         digest = verify_export(call, report, log)
+        relative_receipt = None
+        if external is not None:
+            with changed_file(external):
+                for method in ("quality.check", "quality.seal"):
+                    params = dict(receipt=receipt)
+                    if method == "quality.seal":
+                        params["base"] = report["revision"]
+                    err = call(method, params, reject=True)
+                    require(err["code"] == -32009 and external.name in err["message"],
+                            f"Map substitution was not attributed: {err}")
+            call("quality.check", dict(receipt=receipt))
+            print("Testing a pinned quality baseline and scenario map", flush=True)
+            relative_receipt = relative_goal(call, report, lead, critic, log)
         failed = regression(call, report, log) if negative else []
         manage(call, "rollback", saved, lead, candidate=saved["candidate"], undo=saved["undo"])
         require(initial == hashes(project), "Rollback did not restore original files")
         call("quality.check", dict(receipt=receipt), reject=True)
         return dict(project="SignalRun", job=jobs, goal=saved["id"], package=report["id"], receipt=receipt,
                     checks=[dict(kind=c["kind"], state=c["state"]) for c in report["checks"]],
-                    tamperingRejected=invalid, negative=failed, sealed=digest, restored=True)
+                    tamperingRejected=invalid, negative=failed, sealed=digest, restored=True,
+                    relativeReceipt=relative_receipt, externalMapChecked=external is not None)
 
 
 def main():
@@ -229,6 +289,7 @@ def main():
         parser.add_argument("--" + arg, type=Path, required=True)
     parser.add_argument("--check-vram", action="store_true", help="Also require a Windows DXGI sample")
     parser.add_argument("--negative", action="store_true", help="Also run three failing gates and compare")
+    parser.add_argument("--relative", action="store_true", help="Test a second goal with a locked quality reference and a game map")
     parser.add_argument("--keep-lab", action="store_true", help="Preserve test binaries, output and local state")
     opt = parser.parse_args()
     log = opt.artifacts.resolve()
@@ -240,7 +301,7 @@ def main():
         else:
             root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="oreoqc-")))
         result = produce(opt.studio.resolve(), opt.game.resolve(), opt.data.resolve(), root, log,
-                         opt.check_vram, opt.negative)
+                         opt.check_vram, opt.negative, opt.relative)
         save(log / "summary.json", result)
         print(json.dumps(result, ensure_ascii=False, indent=2), flush=True)
 

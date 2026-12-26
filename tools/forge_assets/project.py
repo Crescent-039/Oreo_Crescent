@@ -171,8 +171,10 @@ def register(args, source_format: str, source: bytes, origin: dict, *, extra=Non
                 require(len(dependencies) == len(set(dependencies)) <= 32 and key not in dependencies,
                         "Dependencies must be unique, at most 32 and cannot include this recipe")
                 row["depends"] = dependencies
-            meta = dict(defaults or {})
-            meta.update(row.get("meta", {}))
+            # Keep authoring hints, but never make an old frame rate, frame
+            # count or size override the facts measured on this new source.
+            meta = dict(row.get("meta", {}))
+            meta.update(defaults or {})
             if args.meta is not None:
                 raw = read(local(args.meta), MAX_MANIFEST)
                 supplied = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)

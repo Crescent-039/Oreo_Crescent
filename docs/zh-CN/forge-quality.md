@@ -11,13 +11,15 @@
 ```powershell
 $argsLocal = @('--studio', 'D:\Oreo\OreoStudio.exe', '--game', 'D:\Oreo\Oreo.exe', '--data', 'D:\RA2')
 python -B -m tools.forge_examples.nightwatch @argsLocal --artifacts D:\Results\Guard01
-python -B -m tools.forge_examples.quality @argsLocal --artifacts D:\Results\Proof01 --negative --keep-lab
+python -B -m tools.forge_examples.quality @argsLocal --artifacts D:\Results\Proof01 --negative --relative --keep-lab
 python -B -m tools.forge_examples.load @argsLocal --artifacts D:\Results\Fleet01 --repeats 3 --against-self
 ```
 
 - [守夜电站](../../tools/forge_examples/nightwatch.py) 从配方重建原图、对照树木和通路、按键与点击、亮度和对局结果。接着把封装过的战役装到另一份干净环境，依次测试失败、重启、胜利和再次启动。
 - [协作验收](../../tools/forge_examples/quality.py) 让脚本扮演不同参与者，导入素材、局部修改地图和 HUD，跨进程交接，验证实际成品、故障归因和撤销。`--negative` 额外制造三个确定性错误。`--keep-lab` 保留可供复核的隔离环境。
 - [调度压力](../../tools/forge_examples/load.py) 对 512 和 2048 辆车重复采样，覆盖 AI 调度和渲染，不能替代战斗压力测试。`--against-self` 对同一个包再测一轮，要求两轮各至少三次。Windows 上可加 `--check-vram` 把显存采样纳入必过条件。
+
+使用 `--relative` 时还会在独立目录把逻辑场景指向一张 `game/` 地图，验证同名地图被覆盖时旧回执不能放行。第二个协作目标通过 `qualityBaseline` 固定第一次的回执，按相同场景和画面重新验收，复核、落盘后再撤销。
 
 ## AI 如何使用
 
@@ -63,7 +65,7 @@ job = call("job.submit", {"base": base, "steps": [
 | `navigation` | 最多 8 组 [map.playability](forge-cartography.md) 请求，地图 ID 不重复。建议启用 `verifyReplay`。 |
 | `requireNetwork` | 需要双端同步时设为 `true`。`network` 可选填 `map`、`seed`、`frames`，帧数限 30–7200。 |
 | `baseline` | 可选的通过记录 ID。也可在 `quality.run` 显式传入。若两处都填，必须相同。 |
-| `requireSameLogic` | 设为 `true` 要求有逻辑场景和通过记录，核对场景集合、输入和结果轨迹。 |
+| `requireSameLogic` | 设为 `true` 时要求有逻辑场景和通过记录。逐场核对场景内容、地图摘要、操作与断言观测、种子、帧数、状态和事件轨迹。两边都必须完整，事件流发生遗漏时即使最终状态相同也会失败。仅从展示缓冲淘汰、已经计入事件摘要的记录不算遗漏。 |
 
 地图使用 `project/文件名.map`、`.mpr`、`.yrm` 或 `sample/breakwater.map`。`player` 是 `plugin`、`size` 和按帧递增的 `inputs`，操作格式同[玩家验收](forge-acceptance.md)。输入工序对源工程跑状态断言，在解包的成品上重放实际按键与点击并核对命令。成品对局不注入 Lua 观察脚本。行为断言、输入核验和最终胜负分别列出，互相不能替代。
 
@@ -101,11 +103,11 @@ job = call("job.submit", {"base": base, "steps": [
 
 仅在专用的空闲测试环境中，启动工坊前把进程环境变量 `OREO_STUDIO_PAIR_ROOT` 指向固定的绝对路径。两个角色复用其下的 `Host/Oreo.exe` 和 `Guest/Oreo.exe`。这会更新两个专用目录里的测试引擎与配置，不能指向日常客户端。工坊检查目录标记、独占锁和遗留文件。不要在客户端仍在运行时清理或伪造标记。
 
-双端使用 `127.0.0.1`，同一成品与种子，分别以不同工作线程数运行。逐帧比对规则状态、随机调用、事件与校验值。发现脚本挂起时即使两端一致也会失败。日志保存在工坊输出目录中。本机回环检查不证明公网隧道、跨机延迟或不同硬件表现。
+双端使用 `127.0.0.1`，同一成品与种子，分别以不同工作线程数运行。逐帧比对规则状态、随机调用、事件与校验值。发现脚本挂起时即使两端一致也会失败。日志保存在工坊输出目录中。客户端先把本轮记录移出两个角色目录。目标在不同磁盘时逐项复制和比对，确认一致后清除暂存副本。归档失败时查看错误中给出的专用目录下的 `.oreo-evidence-*` 位置和本轮输出，原始文件会保留。本机回环检查不证明公网隧道、跨机延迟或不同硬件表现。
 
 ## 交付边界
 
 - `failed` 表示至少一个工序失败。先读失败项，修改后重测。`skipped` 指没有声明、未要求或不适用，不计入已通过数量。
 - `smoke` 是通过的基础检查，不能生成已验收交付包。`playthrough` 还需要明确的 `Quality.json`、逻辑场景或玩家用例，以及至少一场真实胜局。应在策略里明确项目真正要求的每种检查。
-- 复核绑定工程版本、配方源、成品哈希、引擎和工坊二进制、渲染资源、语言、相关配置与游戏数据顶层文件摘要。画面和双端记录仍需可读。移动工程或替换依赖后应复测。
+- 复核绑定工程版本、配方源、成品哈希、引擎和工坊二进制、渲染资源、语言、相关配置、实际使用的场景地图和游戏数据顶层文件摘要（含 WebP 覆盖文件）。画面和双端记录仍需可读。移动工程或替换依赖后应复测。
 - `quality.seal` 在本地生成 ZIP，只有 `.oreopak` 和删去私有日志等信息的 `Verification.json`。成品内可能包含作者提供的音频、贴图及元数据，请在分享前检查使用权限。收件人仍需安装相应版本的工坊、引擎和自己的游戏数据。回执用于本机追溯，不提供第三方身份担保。

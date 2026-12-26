@@ -105,6 +105,44 @@ fn verified_build(s: &mut Service, img: &Image, id: &str) -> Result<Package> {
     pack::decode(&path, Some(id))
 }
 
+fn select_baseline(profile: &Profile, requested: Option<&str>) -> Result<Option<String>> {
+    if let (Some(pinned), Some(key)) = (&profile.baseline, requested) {
+        ensure!(pinned == key, "cannot replace the pinned quality baseline");
+    }
+    Ok(profile
+        .baseline
+        .clone()
+        .or_else(|| requested.map(str::to_owned)))
+}
+
+// Pin the effective baseline before handing work to any contributors. This
+// also handles a quality policy added by a task in the same request.
+pub(super) fn goal_baseline(
+    ws: &Workspace,
+    img: &Image,
+    edit: Option<&Value>,
+    requested: Option<&str>,
+) -> Result<Option<String>> {
+    let profile = if let Some(spec) = edit {
+        Profile::parse(spec.clone())?
+    } else {
+        Profile::read(ws, img)?
+    };
+    let key = select_baseline(&profile, requested)?;
+    ensure!(
+        !profile.needs_baseline() || key.is_some(),
+        "relative quality checks require qualityBaseline or Quality.json.baseline"
+    );
+    if let Some(id) = &key {
+        let report = records::read(ws, id)?;
+        ensure!(
+            report["passed"] == true,
+            "qualityBaseline must be a passing quality receipt"
+        );
+    }
+    Ok(key)
+}
+
 fn run(s: &mut Service, p: &Value) -> Result<Value> {
     let id = field(p, "id")?;
     let img = Image::read(&s.ws)?;
@@ -116,19 +154,12 @@ fn run(s: &mut Service, p: &Value) -> Result<Value> {
         );
     }
     let profile = Profile::read(&s.ws, &img)?;
-    if let (Some(a), Some(b)) = (&profile.baseline, p.get("baseline")) {
-        ensure!(
-            a == b.as_str().context("expected baseline id")?,
-            "cannot replace the pinned quality baseline"
-        );
-    }
-    let baseline = profile
-        .baseline
-        .as_deref()
-        .or_else(|| p["baseline"].as_str());
-    if p.get("baseline").is_some() {
-        field(p, "baseline")?;
-    }
+    let requested = p
+        .get("baseline")
+        .map(|_| field(p, "baseline"))
+        .transpose()?;
+    let selected = select_baseline(&profile, requested)?;
+    let baseline = selected.as_deref();
     let prior = baseline.map(|k| records::read(&s.ws, k)).transpose()?;
     ensure!(
         prior.as_ref().is_none_or(|r| r["passed"] == true),
@@ -236,6 +267,7 @@ fn run(s: &mut Service, p: &Value) -> Result<Value> {
             "runtime changed during verification"
         );
         records::asset_inputs(ws, &img, fingerprint.as_deref())?;
+        records::map_inputs(ws, &img, &checks)?;
         Ok(json!({"ok":true}))
     })();
     step(ws, &mut checks, total, "integrity", "inputs", Some(fresh))?;

@@ -184,27 +184,161 @@ impl Roles {
     }
 
     pub(super) fn archive(&self, evidence: &Path) -> Result<()> {
-        for d in &self.dirs {
-            let name = d
-                .file_name()
-                .and_then(|v| v.to_str())
-                .context("missing role")?;
-            let out = folder(evidence, name)?;
-            for file in fs::read_dir(d)? {
-                let file = file?;
-                let name = file.file_name();
-                if name.to_str().is_some_and(keep) {
-                    continue;
-                }
-                let path = file.path();
-                plain(&path)?;
-                let dst = out.join(name);
-                ensure!(!dst.try_exists()?, "archive already contains this file");
-                fs::rename(&path, &dst).with_context(|| {
-                    format!("move evidence into {} (same volume required)", pretty(&out))
-                })?;
+        let parent = self.dirs[0].parent().context("pair runtime root")?;
+        // Move *both* roles out of the reusable directories before exporting.
+        // Keep the holding directory on any failure so a full or disconnected
+        // evidence volume cannot destroy the original files or block the next run.
+        let held = tempfile::Builder::new()
+            .prefix(".oreo-evidence-")
+            .tempdir_in(parent)?
+            .keep();
+        collect_evidence(&self.dirs, &held, evidence).with_context(|| {
+            format!(
+                "pair evidence retained in {} or {}",
+                pretty(&held),
+                pretty(evidence)
+            )
+        })
+    }
+}
+
+fn collect_evidence(dirs: &[PathBuf; 2], held: &Path, evidence: &Path) -> Result<()> {
+    for (d, role) in dirs.iter().zip(["Host", "Guest"]) {
+        let out = folder(held, role)?;
+        for file in fs::read_dir(d)? {
+            let file = file?;
+            let name = file.file_name();
+            if name.to_str().is_some_and(keep) {
+                continue;
             }
+            let path = file.path();
+            plain(&path)?;
+            let dst = out.join(name);
+            ensure!(!dst.try_exists()?, "archive already contains this file");
+            fs::rename(&path, &dst)?;
         }
+    }
+    for role in ["Host", "Guest"] {
+        let src = held.join(role);
+        let dst = evidence.join(role);
+        ensure!(
+            fs::symlink_metadata(&dst).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+            "pair evidence destination already occupied"
+        );
+        match fs::rename(&src, &dst) {
+            Ok(()) => (),
+            Err(err) if err.kind() == std::io::ErrorKind::CrossesDevices => {
+                copy_evidence(&src, &dst)?;
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    fs::remove_dir(held)?;
+    Ok(())
+}
+
+// This path is only for the private holding directory created above. Copy
+// first, then verify the entire inventory before retiring any original file.
+fn copy_evidence(src: &Path, dst: &Path) -> Result<()> {
+    let files = tree(src, 0)?;
+    let mut budget = 2_u64 << 30;
+    fs::create_dir(dst)?;
+    copy(src, dst, 0, &mut budget)?;
+    ensure!(
+        tree(dst, 0)? == files && tree(src, 0)? == files,
+        "pair evidence inventory changed"
+    );
+    for rel in &files {
+        ensure!(
+            records::file_hash(&src.join(rel))? == records::file_hash(&dst.join(rel))?,
+            "archived pair evidence does not match"
+        );
+    }
+    for rel in files {
+        fs::remove_file(src.join(rel))?;
+    }
+    remove_empty_folders(src, 0)
+}
+
+fn remove_empty_folders(dir: &Path, depth: usize) -> Result<()> {
+    ensure!(
+        depth <= 8 && plain(dir)?.is_dir(),
+        "unexpected entry in archived evidence"
+    );
+    for item in fs::read_dir(dir)? {
+        remove_empty_folders(&item?.path(), depth + 1)?;
+    }
+    fs::remove_dir(dir)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cross_volume_copy_retires_only_verified_evidence() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let source = folder(tmp.path(), "held")?;
+        let destination = tmp.path().join("out");
+        let logs = folder(&source, "logs")?;
+        folder(&source, "empty")?;
+        fs::write(logs.join("ra2.log"), b"observations")?;
+        fs::write(source.join("spawn.ini"), b"settings")?;
+        fs::write(&destination, b"occupied")?;
+        assert!(copy_evidence(&source, &destination).is_err());
+        assert_eq!(fs::read(logs.join("ra2.log"))?, b"observations");
+        assert_eq!(fs::read(&destination)?, b"occupied");
+        fs::remove_file(&destination)?;
+        copy_evidence(&source, &destination)?;
+        assert!(!source.try_exists()? && destination.join("empty").is_dir());
+        assert_eq!(fs::read(destination.join("logs/ra2.log"))?, b"observations");
+        assert_eq!(fs::read(destination.join("spawn.ini"))?, b"settings");
+        Ok(())
+    }
+    #[test]
+    fn role_archive_can_live_on_another_volume() -> Result<()> {
+        // CI may point this at an empty scratch parent on a second filesystem.
+        let src = if let Some(parent) = std::env::var_os("OREO_FORGE_TEST_PAIR_SCRATCH") {
+            tempfile::tempdir_in(parent)?
+        } else {
+            tempfile::tempdir()?
+        };
+        let dest = tempfile::tempdir()?;
+        let roles = Roles {
+            _lock: exclusive(&src.path().join(".oreo-sync-run"))?,
+            dirs: [folder(src.path(), "Host")?, folder(src.path(), "Guest")?],
+        };
+        for d in &roles.dirs {
+            fs::write(d.join(MARKER), OWNER)?;
+            fs::write(d.join("spawn.ini"), b"temporary")?;
+            fs::write(folder(d, "logs")?.join("ra2.log"), b"observations")?;
+        }
+        roles.archive(dest.path())?;
+        for (d, role) in roles.dirs.iter().zip(["Host", "Guest"]) {
+            idle(d)?;
+            let out = dest.path().join(role);
+            assert_eq!(fs::read(out.join("spawn.ini"))?, b"temporary");
+            assert_eq!(fs::read(out.join("logs/ra2.log"))?, b"observations");
+        }
+        Ok(())
+    }
+    #[test]
+    fn failed_archive_does_not_leave_a_busy_role() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dirs = [folder(tmp.path(), "Host")?, folder(tmp.path(), "Guest")?];
+        let held = folder(tmp.path(), "held")?;
+        let dest = folder(tmp.path(), "out")?;
+        for d in &dirs {
+            fs::write(d.join(MARKER), OWNER)?;
+            fs::write(d.join("spawn.ini"), b"temporary")?;
+        }
+        fs::write(dest.join("Host"), b"existing")?;
+        assert!(collect_evidence(&dirs, &held, &dest).is_err());
+        for (d, role) in dirs.iter().zip(["Host", "Guest"]) {
+            idle(d)?;
+            assert_eq!(fs::read(held.join(role).join("spawn.ini"))?, b"temporary");
+        }
+        assert_eq!(fs::read(dest.join("Host"))?, b"existing");
         Ok(())
     }
 }

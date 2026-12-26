@@ -339,10 +339,12 @@ fn coverage(img: &Image, p: &Value) -> Result<(bool, Vec<Value>)> {
         .map(|v| v.as_bool().context("quality must be boolean"))
         .transpose()?;
     ensure!(
-        !(policy || changing_policy) || explicit != Some(false),
+        !(policy || changing_policy || p.get("qualityBaseline").is_some())
+            || explicit != Some(false),
         "cannot disable Quality.json verification"
     );
-    let quality = policy || changing_policy || explicit == Some(true);
+    let quality =
+        policy || changing_policy || explicit == Some(true) || p.get("qualityBaseline").is_some();
     let mut plan = vec![];
     if logic != 0 {
         plan.push(json!({"method":"test.suite","count":logic,"reason":"工程和需求中包含逻辑场景"}));
@@ -412,7 +414,37 @@ pub(super) fn create(s: &Service, dir: &Path, p: &Value) -> Result<Value> {
         criteria.iter().collect::<BTreeSet<_>>().len() == criteria.len(),
         "duplicate acceptance criterion"
     );
-    let (quality, test_plan) = coverage(&image, p)?;
+    let (quality, mut test_plan) = coverage(&image, p)?;
+    let quality_baseline = if quality {
+        let requested = p
+            .get("qualityBaseline")
+            .map(|_| field(p, "qualityBaseline"))
+            .transpose()?;
+        let spec = p["requirements"]
+            .as_array()
+            .context("expected requirements")?
+            .iter()
+            .flat_map(|req| {
+                ["edits", "changes"]
+                    .into_iter()
+                    .filter_map(move |k| req[k].as_array())
+                    .flatten()
+            })
+            .find(|e| e["op"] == "quality")
+            .map(|edit| &edit["spec"]);
+        let reference = quality::goal_baseline(&s.ws, &image, spec, requested)?;
+        if let Some(id) = &reference {
+            for step in test_plan
+                .iter_mut()
+                .filter(|step| step["method"] == "quality.run")
+            {
+                step["baseline"] = json!(id);
+            }
+        }
+        reference
+    } else {
+        None
+    };
     let mut goal = Goal {
         schema: 1,
         id: sessions::id()?,
@@ -435,6 +467,7 @@ pub(super) fn create(s: &Service, dir: &Path, p: &Value) -> Result<Value> {
             .unwrap_or_default(),
         base: base.to_owned(),
         baseline,
+        quality_baseline,
         retries: number(p, "retries", 0, 2, 0)?,
         quality,
         test_plan,
@@ -739,6 +772,13 @@ pub(super) fn combine(s: &Service, dir: &Path, g: &mut Goal) -> Result<()> {
     };
     let image = sessions::snapshot(&s.ws, s.data.as_deref(), &report)?;
     let steps = verify::steps(&image, g.quality)?;
+    if g.quality {
+        ensure!(
+            quality::goal_baseline(&s.ws, &image, None, g.quality_baseline.as_deref())?
+                == g.quality_baseline,
+            "conflict: the candidate requires a different quality baseline"
+        );
+    }
     assets::recheck(&s.ws, &image, &report["edits"])?;
     if !g.test_plan.is_empty() {
         let expected = g

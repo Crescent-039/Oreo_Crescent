@@ -86,3 +86,55 @@ fn relative_limits_and_navigation_names_are_unambiguous() {
     a["navigation"] = json!([n, n]);
     assert!(Profile::parse(a).is_err());
 }
+
+#[test]
+fn verification_binds_only_the_exercised_external_map() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("Mods/External");
+    create_project(&root)?;
+    let exe = dir.path().join("Oreo.exe");
+    fs::write(&exe, b"offline test stub")?;
+    let ws = Workspace::open(&root, Some(&exe), false)?;
+    let maps = dir.path().join("Maps");
+    fs::create_dir(&maps)?;
+    let path = maps.join("route.map");
+    let map = ws.map_bytes("sample/breakwater.map")?;
+    fs::write(&path, &map)?;
+    let mut img = Image::default();
+    let spec = json!({"version":1,"plugin":"user.main","map":"game/route.map",
+        "actors":{"pilot":{"owner":"human","type":"APOC"}},"frames":2,
+        "assertions":[{"frame":2,"actor":"pilot","metric":"health","op":"gt","value":0}]});
+    img.put(
+        "Scenarios/external.json".into(),
+        serde_json::to_vec(&spec)?.into(),
+    )?;
+    let logic = json!({"kind":"logic","state":"passed","result":{"cases":{"external.json":{"map":sha256_hex(&map)}}}});
+    let controls = json!({"kind":"players","state":"passed","result":{"source":{
+        "cases":[{"map":"game/route.map","mapDigest":sha256_hex(&map)}]}}});
+    fs::write(maps.join("other.map"), b"never used")?;
+    for report in [&logic, &controls] {
+        records::map_inputs(&ws, &img, std::slice::from_ref(report))?;
+    }
+    fs::write(&path, [map.as_slice(), b"\n;changed"].concat())?;
+    for report in [logic, controls] {
+        assert!(records::map_inputs(&ws, &img, &[report]).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn quality_reference_cannot_be_silently_omitted_or_replaced() -> Result<()> {
+    let mut spec = profile::example("project/map.map");
+    let key = "a".repeat(64);
+    let other = "b".repeat(64);
+    assert_eq!(
+        select_baseline(&Profile::parse(spec.clone())?, Some(&key))?,
+        Some(key.clone())
+    );
+    spec["baseline"] = json!(key);
+    let pinned = Profile::parse(spec)?;
+    assert_eq!(select_baseline(&pinned, None)?, Some(key.clone()));
+    assert_eq!(select_baseline(&pinned, Some(&key))?, Some(key.clone()));
+    assert!(select_baseline(&pinned, Some(&other)).is_err());
+    Ok(())
+}

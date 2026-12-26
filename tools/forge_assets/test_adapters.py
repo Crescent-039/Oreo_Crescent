@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from . import adapters
 from .__main__ import parser
-from .project import load_manifest, sha
+from .project import load_manifest, register, sha
 
 
 class ImportTests(unittest.TestCase):
@@ -48,6 +48,22 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(saved.read_bytes(), original)
         with self.assertRaisesRegex(ValueError, "revision changed"):
             self.call("import", self.src, "deck.pal", "--replace", initial["manifestSha256"])
+
+    def test_replace_refreshes_detected_metadata_before_explicit_overrides(self):
+        args = parser().parse_args(["import", "--project", str(self.mod), "--plugin", "local.lab",
+                                    "--id", "fire", "--input", str(self.src), "--output", "fire.png"])
+        args.meta = self.root / "meta.json"
+        args.meta.write_text('{"pictureSize":[32,32]}', "utf8")
+        old = register(args, "png", b"first", {}, defaults=dict(frames=5, fps=24, size=[32, 32]))
+        args.replace, args.meta = old["manifestSha256"], None
+        new = register(args, "png", b"second", {}, defaults=dict(frames=7, fps=30, size=[64, 64]))
+        self.assertEqual(new["recipes"][0]["meta"], dict(frames=7, fps=30, size=[64, 64],
+                                                       pictureSize=[32, 32]))
+        args.replace, args.meta = new["manifestSha256"], self.root / "meta.json"
+        args.meta.write_text('{"fps":18}', "utf8")
+        again = register(args, "png", b"third", {}, defaults=dict(frames=9, fps=25))
+        self.assertEqual(again["recipes"][0]["meta"]["fps"], 18)
+        self.assertEqual(again["recipes"][0]["meta"]["frames"], 9)
 
     def test_failed_commit_releases_lock_and_preserves_manifest(self):
         initial = self.call()
