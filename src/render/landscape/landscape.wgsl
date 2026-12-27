@@ -6,8 +6,6 @@ struct SurfaceParams {
 };
 @group(2) @binding(1) var geo_field: texture_2d_array<f32>;
 @group(2) @binding(2) var geo_material: texture_2d_array<f32>;
-@group(2) @binding(3) var geo_marks: texture_2d<f32>;
-@group(2) @binding(4) var geo_sampler: sampler;
 @group(2) @binding(5) var<uniform> geo: SurfaceParams;
 
 fn geo_grain(grid:vec2f) -> vec3f {
@@ -190,9 +188,7 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     let soft=mix(relief,1.0,bright*select(0.28,0.94,relief>1.0));
     albedo*=mix(soft,1.0,select(relief_art,0.70,kind==4u));
 
-    let mdims=vec2f(textureDimensions(geo_marks));
-    let markp=clamp(p*geo.climate.w,vec2f(0.5),mdims-0.5);
-    let tracks=textureSampleLevel(geo_marks,geo_sampler,markp/mdims,0.0);
+    let tracks=geo_ink(p*geo.climate.w);
     let compressed=mix(albedo*0.41,soil.rgb*0.54,0.30+0.53*snow);
     albedo=mix(albedo,compressed,tracks.r*(0.64+0.25*snow));
     albedo=mix(albedo,stone.rgb*0.30,tracks.g*0.83);

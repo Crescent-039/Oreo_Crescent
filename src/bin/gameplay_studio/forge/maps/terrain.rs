@@ -138,7 +138,8 @@ struct Canvas<'a> {
 fn bounds(rect: [u16; 4]) -> Result<[i32; 4]> {
     let [x, y, w, h] = rect.map(i32::from);
     ensure!(
-        (1..=224).contains(&w) && (1..=224).contains(&h),
+        (1..=i32::from(rmg::MapGeometry::MAX_INTERIOR)).contains(&w)
+            && (1..=i32::from(rmg::MapGeometry::MAX_INTERIOR)).contains(&h),
         "invalid rect {rect:?}"
     );
     Ok([x, y, x + w - 1, y + h - 1])

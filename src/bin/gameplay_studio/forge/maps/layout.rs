@@ -183,8 +183,8 @@ pub(super) fn place_starts(map: &mut MapFile, s: &Recipe) -> Result<()> {
             [(cx + dx) as u16, (cy + dy) as u16]
         };
         ensure!(
-            area.contains_geometry_packed(x.into(), y.into()),
-            "start {slot} is outside the playfield"
+            x < 1000 && area.contains_geometry_packed(x.into(), y.into()),
+            "start {slot} is outside the playfield or cannot be encoded as a waypoint"
         );
         ensure!(
             chosen

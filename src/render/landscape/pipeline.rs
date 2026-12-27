@@ -4,12 +4,7 @@ use crate::render::batch::{
     BatchRenderer, SPRITE_INSTANCE_ATTRIBUTES, SpriteInstance, ZDEPTH_SHADER,
 };
 
-pub(super) fn create(
-    device: &wgpu::Device,
-    batch: &BatchRenderer,
-    views: [&wgpu::TextureView; 4],
-    uniform: &wgpu::Buffer,
-) -> (wgpu::RenderPipeline, wgpu::BindGroup) {
+pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> wgpu::RenderPipeline {
     let tex = |binding, view_dimension| wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::FRAGMENT,
@@ -27,6 +22,7 @@ pub(super) fn create(
             tex(1, wgpu::TextureViewDimension::D2Array),
             tex(2, wgpu::TextureViewDimension::D2Array),
             tex(3, wgpu::TextureViewDimension::D2),
+            tex(6, wgpu::TextureViewDimension::D2),
             wgpu::BindGroupLayoutEntry {
                 binding: 4,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -45,28 +41,6 @@ pub(super) fn create(
             },
         ],
     });
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-        label: Some("Landscape wrapping detail"),
-        address_mode_u: wgpu::AddressMode::Repeat,
-        address_mode_v: wgpu::AddressMode::Repeat,
-        mag_filter: wgpu::FilterMode::Linear,
-        min_filter: wgpu::FilterMode::Linear,
-        mipmap_filter: wgpu::MipmapFilterMode::Linear,
-        ..Default::default()
-    });
-    let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
-    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("Landscape textures"),
-        layout: &layout,
-        entries: &[
-            entry(0, wgpu::BindingResource::TextureView(views[0])),
-            entry(1, wgpu::BindingResource::TextureView(views[1])),
-            entry(2, wgpu::BindingResource::TextureView(views[2])),
-            entry(3, wgpu::BindingResource::TextureView(views[3])),
-            entry(4, wgpu::BindingResource::Sampler(&sampler)),
-            entry(5, uniform.as_entire_binding()),
-        ],
-    });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Landscape terrain layer"),
         bind_group_layouts: &[
@@ -79,7 +53,11 @@ pub(super) fn create(
     let text = format!(
         "{ZDEPTH_SHADER}\n{}\n{}",
         include_str!("ramp.wgsl"),
-        include_str!("landscape.wgsl")
+        concat!(
+            include_str!("marks.wgsl"),
+            "\n",
+            include_str!("landscape.wgsl")
+        )
     );
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Landscape material shader"),
@@ -126,5 +104,36 @@ pub(super) fn create(
         multiview_mask: None,
         cache: None,
     });
-    (pipeline, bind)
+    pipeline
+}
+
+pub(super) fn bind(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    views: [&wgpu::TextureView; 5],
+    uniform: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("Landscape wrapping detail"),
+        address_mode_u: wgpu::AddressMode::Repeat,
+        address_mode_v: wgpu::AddressMode::Repeat,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        ..Default::default()
+    });
+    let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Landscape textures"),
+        layout,
+        entries: &[
+            entry(0, wgpu::BindingResource::TextureView(views[0])),
+            entry(1, wgpu::BindingResource::TextureView(views[1])),
+            entry(2, wgpu::BindingResource::TextureView(views[2])),
+            entry(3, wgpu::BindingResource::TextureView(views[3])),
+            entry(4, wgpu::BindingResource::Sampler(&sampler)),
+            entry(5, uniform.as_entire_binding()),
+            entry(6, wgpu::BindingResource::TextureView(views[4])),
+        ],
+    })
 }

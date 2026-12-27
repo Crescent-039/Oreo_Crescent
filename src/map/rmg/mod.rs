@@ -173,10 +173,13 @@ pub struct MapGeometry {
 }
 
 impl MapGeometry {
+    /// Both axes, including the four and twelve border cells, must fit
+    /// the extended diamond. Keep the two editor limits independent.
+    pub const MAX_INTERIOR: u16 = (crate::map::landscape::MAX_GRID_SIDE - 16) / 2;
+
     /// Reuse the theater shore tiler with an explicit Studio interior.
-    /// The padded stride must remain inside the 512-cell backing grid.
     pub fn for_interior([w, h]: [u16; 2]) -> Option<Self> {
-        if !(32..=224).contains(&w) || !(32..=224).contains(&h) {
+        if !(32..=Self::MAX_INTERIOR).contains(&w) || !(32..=Self::MAX_INTERIOR).contains(&h) {
             return None;
         }
         Some(Self {

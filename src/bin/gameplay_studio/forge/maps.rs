@@ -191,9 +191,9 @@ fn recipe(v: &Value) -> Result<Recipe> {
         );
     } else {
         ensure!(
-            s.size
-                .is_some_and(|[w, h]| (32..=224).contains(&w) && (32..=224).contains(&h)),
-            "size must be two interior dimensions, 32..224"
+            s.size.and_then(rmg::MapGeometry::for_interior).is_some(),
+            "size must be two interior dimensions, 32..{}",
+            rmg::MapGeometry::MAX_INTERIOR
         );
         ensure!(
             s.starts
@@ -443,11 +443,11 @@ pub(super) fn describe() -> Value {
         "theater":["TEMPERATE","SNOW","URBAN","DESERT","NEWURBAN"],
         "seed":"u16, default 0",
         "players":"2..30. Omit starts to generate slots clockwise, or supply exactly this many points.",
-        "size":"[32..224,32..224] interior dimensions",
+        "size":"[32..504,32..504] interior dimensions",
         "random":{"mapType":"0..4","size":"0..3","hills":"0..100","water":"0..100","vegetation":"0..100","resources":"0..3","fair":"bool, optional","limits":"2..8 players. Requires --data. Excludes size, terrain, roads, starts and homeOre."},
-        "landform":{"requires":"--data, 2..8 players, size 64..224, excludes random",
+        "landform":{"requires":"--data, 2..8 players, size 64..504, excludes random",
             "height":"0..8","erosion":"0..24 passes","wavelength":"12..80 cells","baseRadius":"8..16",
-            "river":{"size":"96..224 on both axes","width":"5..16","bend":"0..12","bridges":"1..3"},
+            "river":{"size":"96..504 on both axes","width":"5..16","bend":"0..12","bridges":"1..3"},
             "cliffs":"0..8 plateaus with opposite ramps","trees":"0..512","rocks":"0..256 TEMPERATE","spacing":"1..8"},
         "surface":{"biome":["meadow","tundra","badlands","volcanic","coast"],"weather":["clear","rain","snow","seasons"],
             "percent":["strength","variation","gravel","snow","moisture"],"seed":"u16, inherits map seed","scale":"20..400 percent",

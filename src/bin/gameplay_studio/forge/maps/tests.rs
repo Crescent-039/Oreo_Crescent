@@ -430,3 +430,16 @@ fn physical_landscape_roundtrips_and_connects() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn studio_accepts_interior_up_to_the_extended_diamond() {
+    let mut spec = describe()["examples"]["watershed"].clone();
+    for n in [224, 300, 504, 505, 1024] {
+        spec["size"] = json!([n, n]);
+        assert_eq!(recipe(&spec).is_ok(), n <= 504);
+    }
+    let (w, h) = rmg::MapGeometry::for_interior([504, 504])
+        .unwrap()
+        .map_size();
+    assert_eq!(w + h, 1024);
+}

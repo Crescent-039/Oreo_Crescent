@@ -232,10 +232,10 @@ fn paused_layers_are_retained_and_can_be_applied_again() -> Result<()> {
 fn surface_grid_limit_uses_resolved_coordinates() -> Result<()> {
     let (bytes, _) = generate(&example())?;
     let mut map = MapFile::from_bytes(&bytes)?;
-    map.cells[0].rx = 511;
-    map.cells[0].ry = 511;
+    map.cells[0].rx = 1023;
+    map.cells[0].ry = 1023;
     assert!(surface_fits(&map));
-    map.cells[0].ry = 512;
+    map.cells[0].ry = 1024;
     assert!(!surface_fits(&map));
     Ok(())
 }

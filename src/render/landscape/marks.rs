@@ -5,7 +5,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::map::landscape::Surface;
 
 pub(super) const RES: u32 = 8;
-const PAGE: u32 = 32;
+// Four map cells per page. The shader uses the same 32-pixel address split.
+pub(super) const PAGE: u32 = 32;
+mod atlas;
+pub(super) use atlas::Atlas;
 const BYTES: usize = (PAGE * PAGE * 4) as usize;
 const MAX_DRAWN: usize = 8192;
 const MAX_STAMPS: usize = 8192;
@@ -27,6 +30,8 @@ pub(super) struct History {
     size: [u32; 2],
     last_decay: Option<u32>,
     pages: BTreeMap<[u32; 2], Page>,
+    dirty: Vec<[u32; 2]>,
+    limit: usize,
     // Shadow caches contain only the last *visible* sweep. A teleport,
     // emergence from the fog or re-entry into the view cannot draw a line.
     vehicles: HashMap<u64, [f32; 2]>,
@@ -40,16 +45,9 @@ pub(super) struct History {
 impl History {
     pub(super) fn new(cells: [u32; 2]) -> Self {
         Self {
+            limit: usize::MAX,
             size: cells.map(|n| (n * RES).div_ceil(PAGE) * PAGE),
             ..Default::default()
-        }
-    }
-
-    pub(super) fn extent(&self) -> wgpu::Extent3d {
-        wgpu::Extent3d {
-            width: self.size[0],
-            height: self.size[1],
-            depth_or_array_layers: 1,
         }
     }
 
@@ -58,18 +56,22 @@ impl History {
             return;
         }
         let (x, y) = (x as u32, y as u32);
-        let page = self
-            .pages
-            .entry([x / PAGE, y / PAGE])
-            .or_insert_with(|| Page {
-                data: Box::new([0; BYTES]),
-                changed: true,
-            });
+        let key = [x / PAGE, y / PAGE];
+        if self.pages.len() >= self.limit && !self.pages.contains_key(&key) {
+            return;
+        }
+        let page = self.pages.entry(key).or_insert_with(|| Page {
+            data: Box::new([0; BYTES]),
+            changed: false,
+        });
         let offset = (((y % PAGE) * PAGE + x % PAGE) * 4) as usize;
         for (p, v) in page.data[offset..offset + 4].iter_mut().zip(ink) {
             if *p < v {
                 *p = v;
-                page.changed = true;
+                if !page.changed {
+                    page.changed = true;
+                    self.dirty.push(key);
+                }
             }
         }
     }
@@ -138,13 +140,16 @@ impl History {
         }
         self.last_decay = Some(then + steps * 45);
         let fading = [15, 3, 3, 2].map(|v| ((v + wash) * steps.min(256)).min(255) as u8);
-        for page in self.pages.values_mut() {
+        for (&key, page) in &mut self.pages {
             for rgba in page.data.chunks_exact_mut(4) {
                 for (v, f) in rgba.iter_mut().zip(fading) {
                     *v = v.saturating_sub(f);
                 }
             }
-            page.changed = true;
+            if !page.changed {
+                page.changed = true;
+                self.dirty.push(key);
+            }
         }
     }
 
@@ -183,42 +188,6 @@ impl History {
         }
         std::mem::swap(&mut self.vehicles, &mut self.current);
         std::mem::swap(&mut self.effects, &mut self.next);
-    }
-
-    pub(super) fn flush(&mut self, queue: &wgpu::Queue, tex: &wgpu::Texture) -> u32 {
-        let mut count = 0;
-        self.pages.retain(|&[x, y], p| {
-            if !p.changed {
-                return true;
-            }
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: tex,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d {
-                        x: x * PAGE,
-                        y: y * PAGE,
-                        z: 0,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                p.data.as_slice(),
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(PAGE * 4),
-                    rows_per_image: None,
-                },
-                wgpu::Extent3d {
-                    width: PAGE,
-                    height: PAGE,
-                    depth_or_array_layers: 1,
-                },
-            );
-            p.changed = false;
-            count += 1;
-            p.data.iter().any(|v| *v != 0)
-        });
-        count
     }
 }
 

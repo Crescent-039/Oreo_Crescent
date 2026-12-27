@@ -217,7 +217,8 @@ fn preview(ws: &Workspace, data: Option<&Path>, p: &Value, operation: &str) -> R
         generated.report["ok"] = json!(false);
         generated.report["unchanged"] = json!(true);
         generated.report["issues"]
-            .as_array_mut().context("map report")?
+            .as_array_mut()
+            .context("map report")?
             .push(json!("Surface settings are already applied."));
     }
     let ok = generated.report["ok"] == true;
@@ -312,7 +313,12 @@ pub(super) fn populate_scenery(
             let report = decorate::place(
                 map,
                 Some(stock),
-                Region([0, 0, 512, 512]),
+                Region([
+                    0,
+                    0,
+                    vera20k_core::map::landscape::MAX_GRID_SIDE,
+                    vera20k_core::map::landscape::MAX_GRID_SIDE,
+                ]),
                 seed,
                 &opts,
                 protection,
@@ -329,7 +335,9 @@ pub(super) fn populate_scenery(
 
 fn surface_fits(map: &MapFile) -> bool {
     use vera20k_core::map::landscape::MAX_GRID_SIDE;
-    map.cells.iter().all(|c| c.rx < MAX_GRID_SIDE && c.ry < MAX_GRID_SIDE)
+    map.cells
+        .iter()
+        .all(|c| c.rx < MAX_GRID_SIDE && c.ry < MAX_GRID_SIDE)
 }
 
 fn produce(
@@ -374,7 +382,7 @@ fn produce(
         "conflict: source map changed"
     );
     let original = MapFile::from_bytes(&bytes).context("read map")?;
-    physical::admit(&bytes, &original)?;
+    physical::admit(&bytes, &original, mode == "surface")?;
     let cap = skirmish_player_capacity(&original.ini);
     ensure!((2..=30).contains(&cap), "expected 2..30 starts");
     let starts = start_list(&original, cap as u8)?;
@@ -498,7 +506,7 @@ fn produce(
         &changes,
         stock,
     )?;
-    physical::admit(&output, &decoded)?;
+    physical::admit(&output, &decoded, false)?;
     revised.check_tiles(&decoded)?;
     layout::check_placements(&next, &decoded)?;
     ensure!(

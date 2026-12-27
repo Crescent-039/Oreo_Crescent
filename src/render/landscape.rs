@@ -127,7 +127,9 @@ pub(crate) struct Landscape {
     bindings: wgpu::BindGroup,
     constants: wgpu::Buffer,
     weather: WeatherState,
-    scars: wgpu::Texture,
+    device: wgpu::Device,
+    base_views: [wgpu::TextureView; 3],
+    atlas: marks::Atlas,
     marks: marks::History,
     last: Option<u32>,
     epoch: u64,
@@ -153,11 +155,10 @@ impl Landscape {
     ) -> Option<Self> {
         let style = profile.recipe;
         let size = [terrain.width() as u32, terrain.height() as u32];
-        let marks = marks::History::new(size);
-        let extent = marks.extent();
+
         if size.contains(&0)
             || size.into_iter().max().unwrap_or(0) > u32::from(crate::map::landscape::MAX_GRID_SIDE)
-            || extent.width.max(extent.height) > device.limits().max_texture_dimension_2d
+            || size[0].max(size[1]).max(materials::SIZE) > device.limits().max_texture_dimension_2d
             || device.limits().max_texture_array_layers < 4
         {
             log::warn!("OreoTerrain skipped: projected field {size:?} outside device limits");
@@ -192,7 +193,8 @@ impl Landscape {
             },
             field_size,
         );
-        let scars = texture("Landscape footprints", extent);
+        let mut marks = marks::History::new(size);
+        let atlas = marks::Atlas::new(device, &mut marks);
         let material = materials::upload(device, queue, assets, &style);
         let weather = climate(&style, 0);
         let constants = device.create_buffer(&wgpu::BufferDescriptor {
@@ -215,17 +217,13 @@ impl Landscape {
                 &placeholder
             }
         };
-        let (pipeline, bindings) = pipeline::create(
-            device,
-            batch,
-            [
-                water,
-                &map.create_view(&Default::default()),
-                &material,
-                &scars.create_view(&Default::default()),
-            ],
-            &constants,
-        );
+        let pipeline = pipeline::create(device, batch);
+        let base_views = [
+            water.clone(),
+            map.create_view(&Default::default()),
+            material,
+        ];
+        let bindings = Self::bind(device, &pipeline, &base_views, &atlas, &constants);
         log::info!(
             "Landscape active: {:?}, seed {}, {:?}, snow {}%, moisture {}%",
             style.biome,
@@ -240,12 +238,30 @@ impl Landscape {
             bindings,
             constants,
             weather,
-            scars,
+            device: device.clone(),
+            base_views,
+            atlas,
             marks,
             last: None,
             epoch: 1,
             uploads: 0,
         })
+    }
+
+    fn bind(
+        device: &wgpu::Device,
+        pipeline: &wgpu::RenderPipeline,
+        views: &[wgpu::TextureView; 3],
+        atlas: &marks::Atlas,
+        constants: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        let [ink, table] = atlas.views();
+        pipeline::bind(
+            device,
+            &pipeline.get_bind_group_layout(2),
+            [&views[0], &views[1], &views[2], &ink, &table],
+            constants,
+        )
     }
 
     pub(crate) fn revision(&self) -> u64 {
@@ -271,8 +287,17 @@ impl Landscape {
             };
             self.marks.capture(frame, &self.style, wash, contacts);
         }
-        let uploaded = self.marks.flush(queue, &self.scars);
-        if uploaded != 0 || w != self.weather {
+        let (uploaded, resized) = self.atlas.flush(&mut self.marks, queue, frame);
+        if resized {
+            self.bindings = Self::bind(
+                &self.device,
+                &self.pipeline,
+                &self.base_views,
+                &self.atlas,
+                &self.constants,
+            );
+        }
+        if resized || uploaded != 0 || w != self.weather {
             self.uploads += u64::from(uploaded);
             self.epoch = self.epoch.wrapping_add(1);
             if self.weather != w {
@@ -286,11 +311,12 @@ impl Landscape {
         }
         if frame % 30 == 0 && log::log_enabled!(log::Level::Debug) {
             log::debug!(
-                "Landscape frame {frame}: marks {:?}, pages {}, snow {}, wet {}",
+                "Landscape frame {frame}: marks {:?}, pages {}, snow {}, wet {}, mark bytes {}",
                 self.marks.counts,
                 self.uploads,
                 w.snow,
-                w.wet
+                w.wet,
+                self.atlas.bytes()
             );
         }
     }

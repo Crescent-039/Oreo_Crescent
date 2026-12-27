@@ -9,7 +9,7 @@ const OVERLAY: u8 = 8;
 const PATH: u8 = 16;
 const EDGE: u8 = 32;
 const PLANTED: u8 = 64;
-const SIDE: usize = 1_024;
+const SIDE: usize = vera20k_core::map::landscape::MAX_GRID_SIDE as usize;
 
 fn index([x, y]: Point) -> usize {
     usize::from(x) + usize::from(y) * SIDE
@@ -49,8 +49,9 @@ fn score(style: &str, p: Point, seed: u16, road: u16) -> (u16, u64, Point) {
 fn neighborhood([x, y]: Point, radius: u16) -> impl Iterator<Item = (Point, u16)> {
     let left = x.saturating_sub(radius);
     let top = y.saturating_sub(radius);
-    (left..=x + radius).flat_map(move |a| {
-        (top..=y + radius).map(move |b| ([a, b], x.abs_diff(a).max(y.abs_diff(b))))
+    let last = (SIDE - 1) as u16;
+    (left..=(x + radius).min(last)).flat_map(move |a| {
+        (top..=(y + radius).min(last)).map(move |b| ([a, b], x.abs_diff(a).max(y.abs_diff(b))))
     })
 }
 
@@ -134,7 +135,8 @@ pub(super) fn place(
         {
             mark(&mut mask, pos, EDGE);
         }
-        if !region.contains(pos) {
+        // Trees use decimal y * 1000 + x. Rock overlays use a full plane.
+        if !region.contains(pos) || (!rocks && c.rx >= 1000) {
             continue;
         }
         examined += 1;
@@ -149,9 +151,11 @@ pub(super) fn place(
         {
             continue;
         }
-        if rocks && stock.is_some_and(|d| {
-            d.input.ids.is_sand_lat(c.tile_index) || c.tile_index == d.input.ids.sand
-        }) {
+        if rocks
+            && stock.is_some_and(|d| {
+                d.input.ids.is_sand_lat(c.tile_index) || c.tile_index == d.input.ids.sand
+            })
+        {
             sand.insert(pos);
         }
         sites.push(pos);
