@@ -1,5 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
-slint::slint! { #[edition = "1.19"] export { CampaignWindow, Editor, StartupError, Item, Field, Tile, Link, WorkView, WorkRow } from "editor.slint"; }
+slint::slint! { #[edition = "1.19"] export { CampaignWindow, Editor, StartupError, Theme, Item, Field, Tile, Link, WorkView, WorkRow } from "editor.slint"; }
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, ModelRc, VecModel};
@@ -9,6 +9,7 @@ use std::{
     rc::Rc,
     time::Duration,
 };
+mod appearance;
 mod graph;
 mod present;
 mod workbench;
@@ -936,6 +937,7 @@ fn add_row(rows: &mut Vec<Item>, k: &str, t: &str, g: &str) {
 }
 pub fn show_startup_error(message: &str) -> Result<()> {
     let window = StartupError::new()?;
+    appearance::install(window.global::<Theme>());
     window.set_message(message.into());
     let weak = window.as_weak();
     window.on_dismiss(move || {
@@ -949,6 +951,7 @@ pub fn show_startup_error(message: &str) -> Result<()> {
 
 pub fn open(host: impl FnMut(&str, Value) -> Result<Value> + 'static) -> Result<()> {
     let (window, _poll) = create(host)?;
+    appearance::install(window.global::<Theme>());
     window.run()?;
     Ok(())
 }

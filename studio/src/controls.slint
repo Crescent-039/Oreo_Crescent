@@ -1,3 +1,4 @@
+import { Theme } from "themes.slint";
 import { Icon } from "icons.slint";
 
 export global Guide {
@@ -10,13 +11,13 @@ export global Guide {
     }
 }
 export component Label inherits Text {
-    font-size: 14px; color: #eee; vertical-alignment: center;
+    font-size: 14px; color: Theme.paint.heading; vertical-alignment: center;
     wrap: no-wrap; overflow: elide;
 }
 export component Mono inherits Label {
-    font-family: "Consolas"; font-size: 13px; color: #aaa;
+    font-family: "Consolas"; font-size: 13px; color: Theme.paint.muted;
 }
-export component Rule inherits Rectangle {height: 1px; background: #303030;}
+export component Rule inherits Rectangle {height: 1px; background: Theme.paint.line;}
 export component Hot inherits TouchArea {
     in property<string> title;
     in property<string> tip;
@@ -37,11 +38,11 @@ export component Btn inherits Rectangle {
     in property<length> size: 17px;
     callback click;
     height: 34px; width: 34px; border-radius: 5px;
-    background: strong ? (hit.pressed ? #bbb : hit.has-hover ? #dadada : white)
-        : hit.pressed ? #444 : active ? #292929 : hit.has-hover ? #222 : outline ? #111 : transparent;
-    border-color: strong ? transparent : hit.has-hover ? #999 : active ? #666 : #444;
+    background: strong ? (hit.pressed ? Theme.paint.down : hit.has-hover ? Theme.paint.over : Theme.paint.accent)
+        : hit.pressed ? Theme.paint.pressed : active ? Theme.paint.selected : hit.has-hover ? Theme.paint.hover : outline ? Theme.paint.panel : transparent;
+    border-color: strong ? transparent : hit.has-hover ? Theme.paint.outline : active ? Theme.paint.accent : Theme.paint.edge;
     border-width: outline || hit.has-hover || active ? 1px : 0px;
-    private property <color> fg: strong ? black : muted && !hit.has-hover ? #999 : #fafafa;
+    private property <color> fg: strong ? Theme.paint.on-accent : muted && !hit.has-hover ? Theme.paint.dim : active ? Theme.paint.accent : Theme.paint.heading;
     if glyph != "": Icon {
         glyph: root.glyph; width: root.size; ink: root.fg;
         x: root.title == "" ? (parent.width - self.width)/2 : root.left ? 10px : (parent.width - self.width - 7px - txt.preferred-width)/2;
@@ -63,15 +64,15 @@ export component Entry inherits Rectangle {
     callback edited(string);
     callback submit(string);
     public function activate() { input.focus(); input.select-all(); }
-    height: 34px; border-radius: 4px; background:#090909; border-width:1px;
-    border-color: input.has-focus ? white : hover.has-hover ? #999 : #414141;
+    height: 34px; border-radius: 4px; background:Theme.paint.field; border-width:1px;
+    border-color: input.has-focus ? Theme.paint.accent : hover.has-hover ? Theme.paint.outline : Theme.paint.edge;
     hover := Hot { title: root.title; tip: root.tip; mouse-cursor: text; clicked => {input.focus();} }
-    if find: Icon { x:10px; y:(parent.height - self.height)/2; glyph:"search"; width:15px; ink:#aaa; }
-    if value == "": Label { x:input.x; width:input.width; height:parent.height; text:root.placeholder; color:#828282; font-size:13px; }
+    if find: Icon { x:10px; y:(parent.height - self.height)/2; glyph:"search"; width:15px; ink:Theme.paint.muted; }
+    if value == "": Label { x:input.x; width:input.width; height:parent.height; text:root.placeholder; color:Theme.paint.dim; font-size:13px; }
     input := TextInput {
         x:root.find ? 33px : 10px; width:parent.width - self.x - (root.find ? 27px : 8px);
-        height:parent.height; color:white; single-line:true; font-size:14px;
-        vertical-alignment:center; selection-background-color:#ddd; selection-foreground-color:#080808;
+        height:parent.height; color:Theme.paint.heading; single-line:true; font-size:14px;
+        vertical-alignment:center; selection-background-color:Theme.paint.accent; selection-foreground-color:Theme.paint.on-accent;
         edited => { root.edited(self.text); }
         accepted => { root.submit(self.text); }
     }

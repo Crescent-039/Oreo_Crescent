@@ -180,6 +180,7 @@ impl<H: FnMut(Value) -> Result<Value>> Menu<H> {
 
 pub fn play_campaign(host: impl FnMut(Value) -> Result<Value> + 'static) -> Result<()> {
     let w = CampaignWindow::new()?;
+    crate::appearance::install(w.global::<crate::Theme>());
     let mut desk = Desk::new();
     desk.page = "play".into();
     let mut menu = Menu {

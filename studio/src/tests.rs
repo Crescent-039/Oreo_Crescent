@@ -108,6 +108,73 @@ fn desktop_editor() -> Result<()> {
     };
     wait_desk(|v| !v.revision.is_empty());
     assert_eq!(w.get_work().nav.row_count(), 9);
+    // Actual footer, hover, cancel and selection events in a private profile.
+    let pref = base.path().join("settings/appearance.txt");
+    let theme = w.global::<Theme>();
+    appearance::bind(w.global::<Theme>(), Some(pref.clone()));
+    let before = w.get_work().revision;
+    assert_eq!(theme.get_choices().row_count(), 4);
+    assert_eq!(theme.get_saved(), 0);
+    mouse(1320., 856., true);
+    snap("theme-list")?;
+    assert!(theme.get_opened());
+    mouse(1230., 627., false);
+    snap("theme-peek")?;
+    assert_eq!(theme.get_current(), 1);
+    mouse(540., 230., false);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(theme.get_current(), 1);
+    assert!(!pref.exists());
+    mouse(320., 121., true);
+    snap("theme-dismissed")?;
+    assert!(!theme.get_opened());
+    assert_eq!(theme.get_current(), 0);
+    assert!(!pref.exists());
+    for i in [1, 2, 3, 0] {
+        mouse(1320., 856., true);
+        slint::platform::update_timers_and_animations();
+        mouse(1230., 559. + 64. * i as f32, true);
+        snap(&format!("theme-{i}"))?;
+        assert_eq!(theme.get_saved(), i);
+        let p = theme.get_paint();
+        for player in [false, true] {
+            let art = theme.invoke_illustration(player, p.panel, p.accent);
+            assert_eq!(art.size().width, 412);
+        }
+        // Critical label, button and selection combinations must stay
+        // readable when adjusting a palette.
+        fn luminance(c: slint::Color) -> f64 {
+            let linear = |v: u8| {
+                let v = f64::from(v) / 255.;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            linear(c.red()) * 0.2126 + linear(c.green()) * 0.7152 + linear(c.blue()) * 0.0722
+        }
+        for (fg, bg) in [
+            (p.muted, p.selected),
+            (p.accent, p.selected),
+            (p.dim, p.panel),
+            (p.on_accent, p.down),
+            (p.on_secondary, p.accent),
+            (p.text, p.pressed),
+            (p.heading, p.canvas),
+        ] {
+            let (a, b) = (luminance(fg), luminance(bg));
+            assert!(
+                (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5,
+                "theme {i} lost contrast for {fg:?} on {bg:?}"
+            );
+        }
+        assert!(!theme.get_opened());
+        assert!(!theme.get_temporary());
+        assert_eq!(w.get_work().revision, before);
+        assert!(!w.get_dirty());
+    }
+    assert_eq!(std::fs::read_to_string(&pref)?.trim(), "mono");
     w.invoke_desk_click("page".into(), "production".into());
     wait_desk(|v| v.section == "production" && v.tabs.row_count() == 4);
     snap("desk-production")?;
@@ -189,7 +256,14 @@ fn desktop_editor() -> Result<()> {
     assert_eq!(w.get_tab(), 1);
     act("item", "anim");
     assert!(w.get_dirty());
+    let draft = w.get_source();
+    theme.invoke_apply(3);
+    snap("light-draft")?;
+    assert!(w.get_dirty());
+    assert_eq!(w.get_source(), draft);
+    assert_eq!(w.get_tab(), 1);
     act("undo", "");
+    theme.invoke_apply(0);
     assert!(!w.get_dirty());
     for (i, key) in ["tree", "timeline", "hud", "rules", "code", "maps"]
         .iter()
