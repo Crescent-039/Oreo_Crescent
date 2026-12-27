@@ -1,5 +1,8 @@
 //! Window preferences stay outside projects, package hashes and player slots.
-use crate::{LaunchDisplay, Theme, model, resolution::LaunchSize};
+use crate::{
+    LaunchDisplay, Theme, model,
+    resolution::{LaunchMode, LaunchSize},
+};
 use std::{
     fs,
     io::{self, Read, Write},
@@ -83,11 +86,23 @@ pub(super) fn bind_resolution(display: LaunchDisplay<'_>, file: Option<PathBuf>)
         .iter()
         .position(|&choice| choice == LaunchSize::default())
         .expect("default is a launch choice") as i32;
-    let selected = file
+    // Legacy keys contain just the resolution. A complete preference is
+    // replaced atomically so two windows cannot save a mixed pair.
+    let (selected, mode) = file
         .as_deref()
         .and_then(read_key)
-        .and_then(|key| names.iter().position(|name| name == &key))
-        .map_or(default, |i| i as i32);
+        .and_then(|key| {
+            let (name, mode) = key.split_once(' ').unwrap_or((&key, "windowed"));
+            let index = names.iter().position(|x| x == name)?;
+            let mode = match mode {
+                "windowed" => 0,
+                "borderless" => 1,
+                "exclusive" => 2,
+                _ => return None,
+            };
+            Some((index as i32, mode))
+        })
+        .unwrap_or((default, 0));
     display.set_choices(model(
         names
             .iter()
@@ -96,11 +111,34 @@ pub(super) fn bind_resolution(display: LaunchDisplay<'_>, file: Option<PathBuf>)
     ));
     display.set_initial(default);
     display.set_selected(selected);
-    display.on_persist(move |i| {
+    display.set_mode(mode);
+    display.set_temporary(false);
+    display.on_persist(move |i, mode| {
+        let Some(key) = names.get(i as usize) else {
+            return false;
+        };
+        let key = match mode {
+            0 => key.clone(),
+            1 => format!("{key} borderless"),
+            2 => format!("{key} exclusive"),
+            _ => return false,
+        };
         file.as_ref()
-            .zip(names.get(i as usize))
-            .is_some_and(|(path, key)| write_key(path, key).is_ok())
+            .is_some_and(|path| write_key(path, &key).is_ok())
     });
+}
+
+/// The local presentation mode accompanies visible launches only.
+pub(super) fn launch(display: LaunchDisplay<'_>, body: &mut serde_json::Value) {
+    let mode = match display.get_mode() {
+        1 => LaunchMode::Borderless,
+        2 => LaunchMode::Exclusive,
+        _ => LaunchMode::Windowed,
+    };
+    body["size"] = serde_json::json!(size(display));
+    if !mode.windowed() {
+        body["mode"] = serde_json::json!(mode);
+    }
 }
 
 pub(super) fn size(display: LaunchDisplay<'_>) -> LaunchSize {

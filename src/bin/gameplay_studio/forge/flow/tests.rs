@@ -49,6 +49,13 @@ fn gameplay_studio_resolution_crosses_only_the_desktop_worker_boundary() -> Resu
                 .contains("unknown argument size")
         );
     }
+    input["mode"] = json!("exclusive");
+    let request: WorkerInput = serde_json::from_value(input.clone())?;
+    assert_eq!(request.mode, LaunchMode::Exclusive);
+    assert_eq!(serde_json::to_value(&request)?, input);
+    input["mode"] = json!("arbitrary");
+    assert!(serde_json::from_value::<WorkerInput>(input.clone()).is_err());
+    input.as_object_mut().unwrap().remove("mode");
     for bad in [
         json!([0, 0]),
         json!([8000, 9000]),

@@ -184,6 +184,9 @@ pub(crate) struct RetailOptionsProfile {
     /// itself owns this; `App::follow_window_full_screen` copies its state
     /// back every event-loop pass, so each write saves what the player sees.
     full_screen: bool,
+    // Only selects how to enter full screen. Alt+Enter may temporarily
+    // return to a window without losing the preferred presentation mode.
+    exclusive_fullscreen: bool,
     /// Resolution and statistics selected by the client before launch.
     game_resolution: Option<ScreenSize>,
     performance_stats: bool,
@@ -505,6 +508,7 @@ impl Default for RetailOptionsProfile {
             network_destination: String::new(),
             wol_preferences: Default::default(),
             full_screen: false,
+            exclusive_fullscreen: false,
             game_resolution: None,
             performance_stats: false,
             zoom: crate::ui::main_menu_dialogs::options::Zoom::Auto,
@@ -792,6 +796,7 @@ impl RetailOptionsProfile {
 
         if let Some(vera) = ini.section(VERA_SECTION) {
             self.full_screen = vera.read_bool("FullScreen", self.full_screen);
+            self.exclusive_fullscreen = vera.read_bool("ExclusiveFullscreen", false);
             self.game_resolution = vera
                 .read_name("GameResolution", 20)
                 .and_then(|value| {
@@ -1452,6 +1457,10 @@ impl RetailOptionsProfile {
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub(crate) fn set_default_game_resolution(&mut self, resolution: ScreenSize) {
         self.game_resolution.get_or_insert(resolution);
+    }
+
+    pub(crate) fn exclusive_resolution(&self) -> Option<ScreenSize> {
+        self.game_resolution.filter(|_| self.exclusive_fullscreen)
     }
 
     pub(crate) fn game_resolution(&self) -> Option<ScreenSize> {
@@ -2464,6 +2473,12 @@ ScoreVolume=0.3\nIsScoreShuffle=yes\nSoundLatency=4\nInGameMusic=no\n[VERA]\nZoo
         let persisted = defaults.transform_settings(saved);
         let profile = load_snapshot(&startup, &persisted).retained_profile;
         assert_eq!(profile.game_resolution(), Some(ScreenSize { width: 1600, height: 900 }));
+        assert_eq!(profile.exclusive_resolution(), None);
+        let exclusive = load_snapshot(
+            &startup,
+            b"[VERA]\nGameResolution=3840x2160\nFullScreen=yes\nExclusiveFullscreen=yes\n",
+        ).retained_profile;
+        assert_eq!(exclusive.exclusive_resolution(), Some(ScreenSize { width: 3840, height: 2160 }));
         assert!(profile.full_screen());
         assert!(!profile.vsync());
         assert!(profile.performance_stats());

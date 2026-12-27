@@ -18,6 +18,12 @@ pub(super) fn start(ws: &Workspace, p: &Value) -> Result<Value> {
     let input = serde_json::to_vec(&WorkerInput {
         slot: slot_name(p)?.into(),
         version: version.into(),
+        mode: p
+            .get("mode")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or_default(),
         size: p
             .get("size")
             .cloned()

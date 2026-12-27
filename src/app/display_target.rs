@@ -16,6 +16,7 @@
 //! Presentation-only: nothing here is serialized into a replay, hashed, or read
 //! by the deterministic simulation.
 
+use super::frontend::startup_options::ScreenSize;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::monitor::MonitorHandle;
 use winit::window::{Fullscreen, Window};
@@ -114,8 +115,12 @@ pub(crate) fn screen_for(
 pub(crate) fn default_game_resolution(
     monitor: Option<PhysicalSize<u32>>,
 ) -> crate::app::frontend::startup_options::ScreenSize {
-    use crate::app::frontend::startup_options::ScreenSize;
-    if monitor.is_some_and(|size| size.width >= 2560 && size.height >= 1440) {
+    if monitor.is_some_and(|size| size.width >= 3840 && size.height >= 2160) {
+        ScreenSize {
+            width: 3840,
+            height: 2160,
+        }
+    } else if monitor.is_some_and(|size| size.width >= 2560 && size.height >= 1440) {
         ScreenSize {
             width: 2560,
             height: 1440,
@@ -133,7 +138,9 @@ pub(crate) fn default_game_resolution(
 fn default_game_resolution_requires_both_monitor_dimensions() {
     for (monitor, expected) in [
         (Some((2560, 1440)), (2560, 1440)),
-        (Some((3840, 2160)), (2560, 1440)),
+        (Some((3840, 2160)), (3840, 2160)),
+        (Some((7680, 4320)), (3840, 2160)),
+        (Some((3840, 1600)), (2560, 1440)),
         (Some((3440, 1080)), (1920, 1080)),
         (Some((1920, 1440)), (1920, 1080)),
         (None, (1920, 1080)),
@@ -275,6 +282,7 @@ pub(crate) fn apply(
     window: &crate::app::state::PlatformWindow,
     displays: &[MonitorChoice],
     target: &DisplayTarget,
+    exclusive: Option<ScreenSize>,
 ) {
     if window.fullscreen().is_none() {
         center_windowed(window, displays, target);
@@ -284,14 +292,43 @@ pub(crate) fn apply(
         return;
     };
     window.set_fullscreen(None);
-    window.set_fullscreen(Some(Fullscreen::Borderless(Some(monitor))));
+    window.set_fullscreen(Some(presentation(Some(monitor), exclusive)));
 }
 
 /// The full-screen request for `target`: the screen the target means, or the
 /// system's own choice when a saved name is gone.
-pub(crate) fn fullscreen_for(displays: &[MonitorChoice], target: &DisplayTarget) -> Fullscreen {
-    Fullscreen::Borderless(screen_for(displays, target))
+pub(crate) fn fullscreen_for(
+    displays: &[MonitorChoice],
+    target: &DisplayTarget,
+    fallback: Option<MonitorHandle>,
+    exclusive: Option<ScreenSize>,
+) -> Fullscreen {
+    presentation(screen_for(displays, target).or(fallback), exclusive)
 }
+
+fn presentation(monitor: Option<MonitorHandle>, exclusive: Option<ScreenSize>) -> Fullscreen {
+    if let Some(size) = exclusive {
+        #[cfg(windows)]
+        if let Some(mode) = monitor.as_ref().and_then(|m| exclusive::choose(m, size)) {
+            log::info!(
+                "Exclusive fullscreen: {}x{} at {} mHz",
+                size.width,
+                size.height,
+                mode.refresh_rate_millihertz()
+            );
+            return Fullscreen::Exclusive(mode);
+        }
+        log::warn!(
+            "Exclusive {}x{} unavailable, using borderless fullscreen",
+            size.width,
+            size.height
+        );
+    }
+    Fullscreen::Borderless(monitor)
+}
+
+#[cfg(windows)]
+mod exclusive;
 
 #[cfg(all(test, tests_app))]
 mod tests {
