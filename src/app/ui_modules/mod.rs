@@ -303,6 +303,12 @@ struct CallOutput {
 }
 
 impl UiModules {
+    /// Only JumpCamera moves the current picture. CenterCamera requests a
+    /// later scroll, which may also be rejected for an invalid velocity.
+    fn note_camera_request(&mut self, velocity: Option<i32>) {
+        self.camera_moved |= velocity.is_none();
+    }
+
     /// Give explicit moves priority over both the mode and ordinary Follow.
     /// Keep the mode target across a lent tick without a new gameplay view.
     pub(crate) fn picture_follow(&mut self, manual: Option<u64>) -> Option<FollowTarget> {
@@ -1444,12 +1450,17 @@ mod tests {
     fn explicit_camera_move_wins_once_over_player_and_mode_follow() {
         let mut ui = UiModules::new(MapUi::default());
         let player = Some(7);
-        ui.camera_moved = true;
+        ui.note_camera_request(Some(i32::MAX));
+        assert_eq!(ui.picture_follow(player), Some(FollowTarget::Player(7)));
+        ui.note_camera_request(None);
         assert_eq!(ui.picture_follow(player), None);
         assert_eq!(ui.picture_follow(player), Some(FollowTarget::Player(7)));
 
         ui.follow_target = Some(12);
-        ui.camera_moved = true;
+        ui.note_camera_request(Some(2));
+        assert_eq!(ui.picture_follow(player), Some(FollowTarget::Mode(12)));
+        ui.note_camera_request(None);
+        ui.note_camera_request(Some(-1));
         assert_eq!(ui.picture_follow(player), None);
         assert_eq!(ui.picture_follow(player), Some(FollowTarget::Mode(12)));
         ui.follow_target = None;
