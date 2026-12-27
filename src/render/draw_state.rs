@@ -75,6 +75,8 @@ pub(crate) const FX_TERRAIN_WATER: u32 = 1 << 8;
 /// Four adjacent open-water edges in NW, NE, SW, SE order.
 pub(crate) const FX_TERRAIN_WATER_EDGES_SHIFT: u32 = 9;
 pub(crate) const FX_TERRAIN_WATER_EDGES: u32 = 15 << FX_TERRAIN_WATER_EDGES_SHIFT;
+/// TMP has a varying RGB field in its four auxiliary instance lanes.
+pub(crate) const FX_TERRAIN_LIGHT: u32 = 1 << 13;
 /// The TMP cell's signed elevation, biased by 128 for the terrain mask.
 pub(crate) const FX_TERRAIN_ELEVATION_SHIFT: u32 = 16;
 

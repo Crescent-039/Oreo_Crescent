@@ -5,7 +5,7 @@
 //! texture the GPU composes in place (`shroud_compose.wgsl`):
 //!
 //! 1. Clear to the neutral 0x7F, then copy/blend the selected frames' raw
-//!    bytes from R8Uint atlases, in native cell order;
+//!    bytes from R8Uint atlases, capped by the rounded visibility contour;
 //! 2. Rescale it under the AlphaShapeClass glows through a scratch copy;
 //! 3. Every world blitter, surface line and A-gated surface store reads this
 //!    same texture. Play never reads it back to the CPU.
@@ -49,6 +49,9 @@ pub(crate) fn fog_lifted_a(a: u8, strength_milli: u32) -> u8 {
     (i32::from(NEUTRAL) + delta * strength_milli as i32 / 1000).clamp(0, 255) as u8
 }
 
+#[path = "shroud_feather.rs"]
+mod feather;
+
 /// SHP transparent pixel marker — skip (don't overwrite buffer).
 const TRANSPARENT: u8 = 0xFE;
 const SHROUD_CELL_PAD: i32 = 8;
@@ -72,6 +75,7 @@ pub struct FogDrawOptions {
 struct CellBlits {
     origin: [i32; 2],
     frames: [u16; 2],
+    shade: [u32; 2],
 }
 
 /// What a composed A plane showed, for [`ShroudBuffer::shows_kept`].
@@ -99,14 +103,14 @@ fn blits_over(
     canvas: [i32; 2],
     blits: &[CellBlits],
     origin: [i32; 2],
-) -> impl Iterator<Item = ([i32; 2], [u16; 2])> + '_ {
+) -> impl Iterator<Item = ([i32; 2], [u16; 2], [u32; 2])> + '_ {
     blits
         .iter()
         .map(move |blit| {
             let world = [blit.origin[0] + origin[0], blit.origin[1] + origin[1]];
-            (world, blit.frames)
+            (world, blit.frames, blit.shade)
         })
-        .filter(move |([x, y], _)| {
+        .filter(move |([x, y], _, _)| {
             *x < area[2] && x + canvas[0] > area[0] && *y < area[3] && y + canvas[1] > area[1]
         })
 }
@@ -184,6 +188,7 @@ pub use crate::sim::vision::SHROUD_EDGE_LUT;
 struct FrameAtlas {
     canvas: [u32; 2],
     count: usize,
+    dark: Option<u8>,
     per_column: u32,
     view: wgpu::TextureView,
     /// No two cells' stores can meet (see [`cells_disjoint`]), so copies and
@@ -242,6 +247,7 @@ impl FrameAtlas {
         Self {
             canvas,
             count: frames.len(),
+            dark: feather::floor(&frames, canvas),
             per_column,
             view: texture.create_view(&Default::default()),
             cells_disjoint: cells_disjoint(&frames, canvas),
@@ -318,6 +324,7 @@ fn cells_disjoint(frames: &[Vec<u8>], canvas: [u32; 2]) -> bool {
 struct CellInstance {
     origin: [i32; 2],
     atlas: [u32; 2],
+    feather: [u32; 2],
 }
 
 #[repr(C)]
@@ -526,7 +533,7 @@ impl Compositor {
                 cache: None,
             })
         };
-        let cell_attributes = wgpu::vertex_attr_array![0 => Sint32x2, 1 => Uint32x2];
+        let cell_attributes = wgpu::vertex_attr_array![0 => Sint32x2, 1 => Uint32x2, 2 => Uint32x2];
         let glow_attributes =
             wgpu::vertex_attr_array![0 => Sint32x2, 1 => Sint32x2, 2 => Sint32x2, 3 => Sint32x2];
         // A - (127 - byte), clamped at zero by the unorm target.
@@ -628,6 +635,7 @@ impl Compositor {
                     if frames.has(frame) {
                         self.cells.push(CellInstance {
                             origin: blit.origin,
+                            feather: [blit.shade[slot], u32::from(frames.dark.unwrap_or(0))],
                             atlas: atlas_origin(
                                 usize::from(frame),
                                 frames.per_column,
@@ -1062,6 +1070,7 @@ pub struct ShroudBuffer {
     drawn_blits: Vec<CellBlits>,
     /// The next rebuild's blits, allocated once.
     next_blits: Vec<CellBlits>,
+    edge_field: feather::Field,
     /// The glows every composition applies after the cells.
     alpha_shapes: Vec<AlphaShapeDraw>,
     /// The next frame's glows, allocated once.
@@ -1229,6 +1238,7 @@ impl ShroudBuffer {
             fog_strength_milli: FOG_STRENGTH_MILLI,
             drawn_blits: Vec::new(),
             next_blits: Vec::new(),
+            edge_field: feather::Field::default(),
             alpha_shapes: Vec::new(),
             next_alpha_shapes: Vec::new(),
             epoch: 0,
@@ -1397,7 +1407,7 @@ impl ShroudBuffer {
     /// [`Self::compose`] draws the plane from them. Cells that select no
     /// frame leave the neutral fill and are left out.
     fn collect_blits(
-        &self,
+        &mut self,
         fog: &FogState,
         owner: InternedId,
         native_cells: Option<&NativeCellQuery<'_>>,
@@ -1419,11 +1429,17 @@ impl ShroudBuffer {
         };
         // A frame index past the set selects nothing, as a missing frame does.
         let frame = |index: usize| u16::try_from(index).unwrap_or(NO_FRAME);
-        let canvas = [
-            self.frames.canvas[0].max(self.fog_frames.canvas[0]) as i32,
-            self.frames.canvas[1].max(self.fog_frames.canvas[1]) as i32,
-        ];
-
+        let atlas = if fog_options.fog_of_war {
+            &self.fog_frames
+        } else {
+            &self.frames
+        };
+        let canvas = atlas.canvas.map(|n| n as i32);
+        let soften = atlas.cells_disjoint
+            && atlas.dark.is_some()
+            && (fog_options.fog_of_war || self.lut == SHROUD_EDGE_LUT);
+        // Collect a world-space halo so a pan cannot change an existing edge.
+        let [px, py] = if soften { feather::PAD } else { [0, 0] };
         // Native6D7312..6D7532 visits increasing screen diagonals, then
         // increasing X/decreasing Y within each diagonal. Each cell copies
         // its ground source before blending fog (4801F0); preserve that order.
@@ -1453,7 +1469,11 @@ impl ShroudBuffer {
                 let vx = sx - cam_xi;
                 let vy = sy - cam_yi;
 
-                if vx + canvas[0] <= 0 || vx >= vp_w || vy + canvas[1] <= 0 || vy >= vp_h {
+                if vx + canvas[0] <= -px
+                    || vx >= vp_w + px
+                    || vy + canvas[1] <= -py
+                    || vy >= vp_h + py
+                {
                     continue;
                 }
                 if !in_map(x, y) {
@@ -1467,6 +1487,7 @@ impl ShroudBuffer {
                     blits.push(CellBlits {
                         origin: [vx, vy],
                         frames: [FULL_SHROUD_FRAME, edge],
+                        shade: [0; 2],
                     });
                     continue;
                 }
@@ -1491,13 +1512,17 @@ impl ShroudBuffer {
                         CellFill::None => [NO_FRAME; 2],
                     }
                 };
-                if frames != [NO_FRAME; 2] {
+                if soften || frames != [NO_FRAME; 2] {
                     blits.push(CellBlits {
                         origin: [vx, vy],
                         frames,
+                        shade: [0; 2],
                     });
                 }
             }
+        }
+        if soften {
+            self.edge_field.apply(blits, [vp_w, vp_h]);
         }
     }
 
@@ -1765,6 +1790,7 @@ mod tests {
         let blit = |x, y, frame| CellBlits {
             origin: [x, y],
             frames: [frame, NO_FRAME],
+            shade: [0; 2],
         };
         // Cells 60x30; the area ends at world (130, 110).
         let area = [0, 0, 130, 110];
@@ -1777,6 +1803,9 @@ mod tests {
             &[blit(10, 10, 1), blit(30, 10, 9)],
             &[blit(20, 20, 1), blit(40, 80, 2)],
         ));
+        let mut changed = blit(20, 20, 1);
+        changed.shade[0] = 0x0123_4567;
+        assert!(!same(&[blit(10, 10, 1)], &[changed]));
         assert!(!same(&[blit(10, 10, 1)], &[blit(20, 20, 2)]));
         assert!(!same(&[blit(10, 10, 1)], &[blit(21, 20, 1)]));
         // A cell whose last pixel column is the area's first one counts; one

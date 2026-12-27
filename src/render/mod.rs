@@ -163,6 +163,7 @@ pub(crate) mod terrain_draw;
 #[cfg(test)] // shared by test groups
 pub(crate) mod terrain_draw_gpu_tests;
 pub mod terrain_instances;
+mod terrain_light;
 pub(crate) mod text_audit;
 pub mod text_engine;
 pub mod tile_atlas;

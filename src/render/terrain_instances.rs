@@ -170,7 +170,7 @@ pub fn build_visible_instances(
             fx_flags: water_flags | (((level + 128) as u32) << FX_TERRAIN_ELEVATION_SHIFT) | (u32::from(ramp) << 24),
             ..Default::default()
         };
-        let inst = SpriteInstance {
+        let mut inst = SpriteInstance {
             position: [
                 cell.screen_x + p.draw_offset[0],
                 screen_y + p.draw_offset[1],
@@ -196,6 +196,9 @@ pub fn build_visible_instances(
             zshape_origin: p.draw_offset,
             ..Default::default()
         };
+        if let Some(lights) = lighting_grid {
+            super::terrain_light::apply(&mut inst, lights, (cell.rx, cell.ry));
+        }
         instances.normal.push(inst);
         instances.walk.push(walk_key(cell.rx, cell.ry));
     }
