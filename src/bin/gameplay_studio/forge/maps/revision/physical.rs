@@ -71,6 +71,7 @@ impl<'a> Source<'a> {
         let mut ranges = BTreeMap::new();
         let mut current = None;
         let mut keys = BTreeSet::new();
+        let mut surface_keys = BTreeSet::new();
         let mut offset = 0;
         let mut body = 0;
         let mut newline = None;
@@ -128,13 +129,14 @@ impl<'a> Source<'a> {
             {
                 let (key, value) =
                     parts(s).with_context(|| format!("[{name}] at byte {offset}"))?;
-                if name == vera20k_core::map::landscape::SECTION {
-                    ensure!(
-                        !keys.iter().any(|k: &&str| k.eq_ignore_ascii_case(key)),
-                        "duplicate [{name}] key {key}"
-                    );
-                }
-                ensure!(keys.insert(key), "duplicate [{name}] key {key}");
+                // A map can have only one controlled surface section.
+                // Avoid scanning all previous keys on malformed long sections.
+                let unique = if name == vera20k_core::map::landscape::SECTION {
+                    surface_keys.insert(key.to_ascii_lowercase())
+                } else {
+                    keys.insert(key)
+                };
+                ensure!(unique, "duplicate [{name}] key {key}");
                 if name.ends_with("Pack") || name == "IsoMapPack5" {
                     number_key(key)?;
                     ensure!(
