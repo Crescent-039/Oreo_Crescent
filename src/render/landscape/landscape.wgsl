@@ -53,6 +53,10 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     // superset of the pixels that can participate in refraction for any
     // recognition threshold, including at the edge of the explored area.
     let wet_edges=(input.fx_flags>>9u)&15u;
+    // Isolated blue pixels of a shore TMP (small ripples and the tips
+    // of inset coves) may not be edge-connected in the refraction mask.
+    // Keep the authored water colour too, but leave dry sand repaintable.
+    if kind==4u && art.b>art.r+0.012 && art.b>=art.g {return art;}
     if wet_edges!=0u {
         let dims_water=textureDimensions(water_material);
         if dims_water.x<=1u {return art;}
@@ -68,7 +72,9 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     let absolute=input.map_cell + vec2f(offset.y+offset.x,offset.y-offset.x);
     let seed=geo.drift.xy;
     let scale=geo.detail.y;
-    let coord=clamp(p,vec2f(0.5),dims-0.5)/dims;
+    // Only the continuous material weights are preprojected. Physical
+    // cell IDs, contact marks and water still use their original coordinates.
+    let coord=clamp(absolute,vec2f(0.5),dims-0.5)/dims;
     let terrain=textureSampleLevel(geo_field,geo_sampler,coord,0,0.0);
     let edges=textureSampleLevel(geo_field,geo_sampler,coord,1,0.0);
     let shape=textureSampleLevel(geo_field,geo_sampler,coord,2,0.0);
@@ -192,7 +198,8 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     }
 
     let relief=shape.r*255.0/128.0;
-    albedo*=mix(relief,1.0,select(0.0,0.70,kind==2u||kind==4u));
+    let relief_art=select(0.0,0.70*(1.0-background),kind==2u);
+    albedo*=mix(relief,1.0,select(relief_art,0.70,kind==4u));
 
     let mdims=vec2f(textureDimensions(geo_marks));
     let markp=clamp(p*geo.climate.w,vec2f(0.5),mdims-0.5);

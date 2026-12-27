@@ -239,6 +239,51 @@ fn shape_at(cells: &[GroundSample], coast: &[u8], w: usize, i: usize) -> [u8; 4]
     ]
 }
 
+/// Project continuous control values onto the same plane as world-anchored
+/// albedo. Under a four-level cliff, two adjacent screen pixels may belong
+/// to TMPs four half-cells apart. Sampling the unprojected control grid at
+/// either tile therefore leaves a diamond-shaped cut in snow and relief.
+///
+/// Every map diagonal (x - y constant) projects to a vertical line. Walk
+/// from back to front, filling gaps at downslopes and keeping the nearer
+/// segment over a fold. Source and destination centres are in quarter cells.
+/// The category byte is deliberately left at its original physical address.
+fn project(data: &mut [u8], cells: &[GroundSample], w: usize) {
+    if cells.iter().all(|c| c.height == 0 && c.slope == 0) {
+        return;
+    }
+    let h = cells.len() / w;
+    let original = data.to_vec();
+    let plane = cells.len() * 4;
+    let shift = |c: GroundSample| -2 * i32::from(c.height) - i32::from(c.slope != 0);
+    for (i, &cell) in cells.iter().enumerate() {
+        let x = i % w;
+        let y = i / w;
+        if x + 1 == w || y + 1 == h {
+            continue;
+        }
+        let next = i + w + 1;
+        let lo = shift(cell);
+        let hi = 4 + shift(cells[next]);
+        if hi <= lo || (lo == 0 && hi == 4) {
+            continue;
+        }
+        let first = (-(-lo).div_euclid(4)).max(-(x.min(y) as i32));
+        let last = hi.div_euclid(4).min(((w - 1 - x).min(h - 1 - y)) as i32);
+        for offset in first..=last {
+            let dst = (i as i32 + offset * (w + 1) as i32) as usize;
+            let a = hi - offset * 4;
+            let b = offset * 4 - lo;
+            for lane in [0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11] {
+                let base = lane / 4 * plane + lane % 4;
+                let left = i32::from(original[base + i * 4]);
+                let right = i32::from(original[base + next * 4]);
+                data[base + dst * 4] = ((a * left + b * right + (a + b) / 2) / (a + b)) as u8;
+            }
+        }
+    }
+}
+
 pub(super) fn build(terrain: &ResolvedTerrainGrid, theater: &TheaterData) -> Vec<u8> {
     let ids = TileIds::resolve(theater);
     let w = usize::from(terrain.width());
@@ -285,6 +330,7 @@ pub(super) fn build(terrain: &ResolvedTerrainGrid, theater: &TheaterData) -> Vec
         surface[i * 4..i * 4 + 4].copy_from_slice(&[level, slope, c.rough, c.kind]);
         margins[i * 4..i * 4 + 4].copy_from_slice(&[coast[i], roads[i], c.vegetation, natural[i]]);
     }
+    project(&mut data, &cells, w);
     log::info!(
         "Landscape map {w}x{h} [protected,ground,rock,road,shore,water,paved,dirt] {counts:?}"
     );
@@ -331,6 +377,25 @@ mod tests {
             assert_eq!(amount(8), 0);
             assert_eq!(amount(12), 0);
             assert_eq!(amount(13), 0);
+        }
+    }
+
+    #[test]
+    fn projected_ledge_interpolates_control_values_but_keeps_physical_types() {
+        let w = 11;
+        let mut cells = vec![GroundSample::default(); w * 8];
+        let mut data = vec![0; cells.len() * 12];
+        for (i, c) in cells.iter_mut().enumerate() {
+            c.kind = if i / w < 5 { ROCK } else { GROUND };
+            c.height = if i / w < 5 { 4 } else { 0 };
+            data[i * 4] = if c.height == 4 { 220 } else { 10 };
+            data[i * 4 + 3] = c.kind;
+        }
+        project(&mut data, &cells, w);
+        let at = |d: usize| data[d * (w + 1) * 4];
+        assert_eq!([at(2), at(3), at(4), at(5)], [220, 150, 80, 10]);
+        for (i, c) in cells.iter().enumerate() {
+            assert_eq!(data[i * 4 + 3], c.kind);
         }
     }
 }
