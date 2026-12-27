@@ -2,7 +2,8 @@
 //! with textureLoad and interpolates the continuous channels independently.
 use crate::map::resolved_terrain::{ResolvedTerrainCell, ResolvedTerrainGrid};
 use crate::map::rmg::TileIds;
-use crate::map::theater::TheaterData;
+use crate::map::theater::{TheaterData, TilesetBounds};
+use crate::render::tile_atlas::in_tileset;
 use crate::rules::terrain_rules::LandType;
 
 // Values are shared with landscape.wgsl. No "special" terrain is repainted
@@ -26,8 +27,15 @@ struct GroundSample {
     mapped: bool,
 }
 
-fn classify(c: &ResolvedTerrainCell, ids: &TileIds, name: &str) -> GroundSample {
+#[derive(Clone, Copy)]
+struct WaterTiles {
+    open: Option<TilesetBounds>,
+    shore: Option<TilesetBounds>,
+}
+
+fn classify(c: &ResolvedTerrainCell, ids: &TileIds, water: WaterTiles, name: &str) -> GroundSample {
     let tile = c.final_tile_index;
+    let belongs = |set| u16::try_from(tile).is_ok_and(|id| in_tileset(set, id));
     let land = c.land_type;
     let is = |t: LandType| land == t.as_index();
     let named = |key: &str| name.contains(key);
@@ -40,13 +48,9 @@ fn classify(c: &ResolvedTerrainCell, ids: &TileIds, name: &str) -> GroundSample 
         || is(LandType::Ice)
     {
         PRESERVE
-    } else if ids.water_base >= 0 && ids.is_water(tile) {
+    } else if belongs(water.open) {
         SEA
-    } else if is(LandType::Beach)
-        || (ids.shore >= 0 && ids.is_shore_piece(tile))
-        || named("shore")
-        || named("beach")
-    {
+    } else if is(LandType::Beach) || belongs(water.shore) || named("shore") || named("beach") {
         SHORE
     } else if is(LandType::Water) || named("water") {
         // Unrecognised water-bearing structures retain their TMP artwork.
@@ -337,6 +341,10 @@ fn project(data: &mut [u8], cells: &[GroundSample], w: usize) {
 
 pub(super) fn build(terrain: &ResolvedTerrainGrid, theater: &TheaterData) -> Vec<u8> {
     let ids = TileIds::resolve(theater);
+    let water = WaterTiles {
+        open: theater.water_surface_tiles(),
+        shore: theater.water_transition_sets()[0],
+    };
     let w = usize::from(terrain.width());
     let h = usize::from(terrain.height());
     let mut cells = vec![GroundSample::default(); w * h];
@@ -355,7 +363,7 @@ pub(super) fn build(terrain: &ResolvedTerrainGrid, theater: &TheaterData) -> Vec
             .tileset_index
             .and_then(|i| names.get(usize::from(i)))
             .map_or("", String::as_str);
-        let cell = classify(c, &ids, name);
+        let cell = classify(c, &ids, water, name);
         let i = usize::from(c.ry) * w + usize::from(c.rx);
         if let Some(dest) = cells.get_mut(i) {
             *dest = cell;
@@ -391,6 +399,35 @@ pub(super) fn build(terrain: &ResolvedTerrainGrid, theater: &TheaterData) -> Vec
 #[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::*;
+    #[test]
+    fn short_and_extended_art_sets_do_not_bleed_into_the_next_family() {
+        use crate::map::theater::RmgTileKeys;
+        let ids = TileIds::from_keys(&RmgTileKeys {
+            water_set: Some(401),
+            shore_pieces: Some(520),
+            ..Default::default()
+        });
+        let mut c = ResolvedTerrainCell::clear_for_test(1, 1);
+        let mut sample = |tile, count| {
+            c.final_tile_index = tile;
+            let water = WaterTiles {
+                open: Some(TilesetBounds { start: 401, count }),
+                shore: Some(TilesetBounds {
+                    start: 520,
+                    count: 2,
+                }),
+            };
+            classify(&c, &ids, water, "plain").kind
+        };
+        assert_eq!(sample(403, 3), SEA);
+        assert_ne!(sample(404, 3), SEA);
+        assert_ne!(sample(401, 0), SEA);
+        assert_eq!(sample(419, 19), SEA);
+        assert_eq!(sample(521, 3), SHORE);
+        assert_ne!(sample(522, 3), SHORE);
+        assert_ne!(sample(65536 + 401, 1), SEA);
+    }
+
     #[test]
     fn signed_edge_distance_is_continuous_and_does_not_wrap() {
         let mut cells = vec![GroundSample::default(); 7 * 5];

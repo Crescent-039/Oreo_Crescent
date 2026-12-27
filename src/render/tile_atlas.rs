@@ -26,6 +26,15 @@ use crate::util::lookup_hash::LookupMap;
 /// from bilinear filtering at tile boundaries.
 const TILE_PADDING: u32 = 1;
 
+/// Use the art family's actual length for rendering. Generator predicates
+/// intentionally use fixed stock lengths, which can overlap adjacent sets.
+pub(super) fn in_tileset(bounds: Option<TilesetBounds>, tile: u16) -> bool {
+    bounds.is_some_and(|range| {
+        tile.checked_sub(range.start)
+            .is_some_and(|offset| offset < range.count)
+    })
+}
+
 /// UV coordinates and rendering metadata for a tile within the atlas texture.
 #[derive(Debug, Clone, Copy)]
 pub struct TileUV {
@@ -106,11 +115,7 @@ impl TileAtlas {
     }
 
     pub(crate) fn is_water_surface(&self, tile_id: u16) -> bool {
-        self.water_surface_tiles.is_some_and(|bounds| {
-            tile_id
-                .checked_sub(bounds.start)
-                .is_some_and(|offset| offset < bounds.count)
-        })
+        in_tileset(self.water_surface_tiles, tile_id)
     }
 
     pub(crate) fn water_contacts(&self, key: TileKey) -> WaterContacts {
@@ -138,11 +143,7 @@ impl TileAtlas {
     ) -> Option<wgpu::TextureView> {
         let layout = batch.water_material_layout()?;
         let is_bridge = |tile_id: u16| {
-            mixed[2..].iter().flatten().any(|bounds| {
-                tile_id
-                    .checked_sub(bounds.start)
-                    .is_some_and(|offset| offset < bounds.count)
-            })
+            mixed[2..].iter().any(|&set| in_tileset(set, tile_id))
         };
         let masks = super::water_material::build(images, self.water_surface_tiles, mixed, procedural);
         let size = self.depth_texture_view.texture().size();

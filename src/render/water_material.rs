@@ -4,18 +4,12 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::tile_atlas::in_tileset;
 use crate::map::theater::{TileImage, TileKey, TilesetBounds};
 
 pub(super) struct WaterMaterial {
     pub pixels: Vec<[u8; 2]>,
     pub contacts: [[u16; 4]; 4],
-}
-
-fn contains(bounds: Option<TilesetBounds>, tile: u16) -> bool {
-    bounds.is_some_and(|range| {
-        tile.checked_sub(range.start)
-            .is_some_and(|offset| offset < range.count)
-    })
 }
 
 pub(super) fn build(
@@ -24,9 +18,9 @@ pub(super) fn build(
     mixed: [Option<TilesetBounds>; 4],
     procedural: bool,
 ) -> HashMap<TileKey, WaterMaterial> {
-    let is_mixed = |id| mixed.iter().any(|&set| contains(set, id));
+    let is_mixed = |id| mixed.iter().any(|&set| in_tileset(set, id));
     if !tiles.keys().any(|key| is_mixed(key.tile_id))
-        || !tiles.keys().any(|key| contains(water, key.tile_id))
+        || !tiles.keys().any(|key| in_tileset(water, key.tile_id))
     {
         return HashMap::new();
     }
@@ -37,7 +31,7 @@ pub(super) fn build(
     let mut wet_total = 0;
     let mut dry_total = 0;
     for (key, tile) in tiles.iter().filter(|(_, tile)| valid_planes(tile)) {
-        let wet = contains(water, key.tile_id);
+        let wet = in_tileset(water, key.tile_id);
         if !wet && is_mixed(key.tile_id) {
             continue;
         }
@@ -85,11 +79,11 @@ pub(super) fn build(
             // evidence for filling this mixed tile.
             valid_planes(tile)
                 && is_mixed(key.tile_id)
-                && !contains(water, key.tile_id)
+                && !in_tileset(water, key.tile_id)
                 && !dry_images.contains(&(tile.width, tile.height, tile.rgba.as_slice()))
         })
         .filter_map(|(&key, tile)| {
-            let quay = procedural && contains(mixed[1], key.tile_id);
+            let quay = procedural && in_tileset(mixed[1], key.tile_id);
             connected_edges(tile, &wet_colors, &strong, flat, quay).map(|material| (key, material))
         })
         .collect()
