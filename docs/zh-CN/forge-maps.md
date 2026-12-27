@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | [双人靶场](../../examples/forge/maps/range.json) | 固定人机出生点，预置 APOC、兵营和电厂。可改光照做白天与夜间两次对照 | 平地配方可离线构建 |
 | [双桥海峡](../../examples/forge/maps/straits.json) | 八个出生点、两座低桥、两处高台和油井、坡地、道路、树林、宝石矿和定时光照 | 需要 `--data` |
+| [双桥河谷](../../examples/forge/maps/watershed.json) | [程序化地形](forge-landscape.md)，包含侵蚀起伏、悬崖、河桥、布景和四季变化 | 需要 `--data` |
 | [种子地图](../../examples/forge/maps/random.json) | 使用引擎随机地图生成器并检查生成结果 | 需要 `--data` |
 
 ## 查询试玩地图

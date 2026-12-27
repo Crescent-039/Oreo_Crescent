@@ -11,6 +11,7 @@ Oreo Forge 是独立工坊里的一组本地开发接口。一个进程绑定一
 | 多份候选、断线恢复、并行跑长任务 | [隔离会话与任务](forge-jobs.md) |
 | 组织教学、关卡、胜负结算与持久进度 | [游戏流程](forge-flow.md) |
 | 让 Blender、Oreo FX、ComfyUI 和本机声音库输出可复用素材 | [素材配方](forge-assets.md) |
+| 批量生成可通行的地形、换地表、验证断桥与采矿 | [程序化地形](forge-landscape.md) |
 | 保留已有地图，局部绘制、布置树木并派单位试走 | [局部改图与实测](forge-cartography.md) |
 | 查成品画面、遮挡、性能、双端同步和胜负记录 | [成品验收](forge-quality.md) |
 | 拆解任务、隔离改动、重试、独立复核和恢复现场 | [AI 协作](forge-director.md) |
