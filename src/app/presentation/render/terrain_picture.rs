@@ -50,9 +50,9 @@ pub(super) struct TerrainInputs {
     /// through.
     pub(super) fogged_sources: Vec<wgpu::BindGroup>,
     pub(super) atlases: [Option<wgpu::BindGroup>; 4],
-    /// The generation of the tile and overlay atlases' HD art twins, whose
-    /// art lands under the bindings in `atlases` (`RgbaTwin::generation`).
-    pub(super) twin_art: [u64; 2],
+    /// HD terrain, HD overlay and landscape generations. Changes to in-place
+    /// writes invalidate both the full ground cache and the shifted overlap.
+    pub(super) twin_art: [u64; 3],
     /// The colour and depth targets it is drawn into.
     pub(super) targets: [wgpu::Texture; 2],
 }
@@ -292,7 +292,7 @@ struct KeptGround {
     camera_group: wgpu::BindGroup,
     tactical: [u32; 4],
     atlases: [Option<wgpu::BindGroup>; 4],
-    twin_art: [u64; 2],
+    twin_art: [u64; 3],
     terrain: Vec<SpriteInstance>,
     smudge: Vec<SpriteInstance>,
     a_plane: Option<KeptPlane>,
@@ -732,7 +732,7 @@ mod tests {
             tactical: [0, 0, SIDE, SIDE],
             fogged_sources: Vec::new(),
             atlases: [None, None, None, None],
-            twin_art: [0; 2],
+            twin_art: [0; 3],
             targets: [color.clone(), depth.clone()],
         };
         let clear_depth = |encoder: &mut wgpu::CommandEncoder, z: f32| {
@@ -933,7 +933,7 @@ mod tests {
             tactical: [0, 0, 4, 4],
             fogged_sources: Vec::new(),
             atlases: [None, None, None, None],
-            twin_art: [0; 2],
+            twin_art: [0; 3],
             targets: [color.clone(), depth.clone()],
         };
         let color_view = color.create_view(&Default::default());

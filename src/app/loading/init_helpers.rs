@@ -210,6 +210,8 @@ pub(crate) fn build_tile_atlas(
     theater: &theater::TheaterData,
     grid: &TerrainGrid,
     terrain_deformation: bool,
+    terrain: &crate::map::resolved_terrain::ResolvedTerrainGrid,
+    style: Option<crate::map::landscape::Surface>,
     gpu: &GpuContext,
     batch: &BatchRenderer,
 ) -> Option<TileAtlas> {
@@ -291,6 +293,9 @@ pub(crate) fn build_tile_atlas(
 
     let mut atlas = tile_atlas::build_atlas(gpu.device(), gpu.queue(), batch, &images);
     atlas.water_surface_tiles = theater.water_surface_tiles();
+    atlas.landscape = style.and_then(|s| crate::render::landscape::Landscape::new(
+        gpu.device(), gpu.queue(), batch, asset_manager, theater, terrain, s,
+    ));
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     atlas.prepare_water_mask(
         gpu.device(),

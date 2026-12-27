@@ -3223,6 +3223,8 @@ fn load_map_first_step(
                                                         td,
                                                         &grid,
                                                         rules.combat_damage.terrain_deformation,
+                                                        &resolved_terrain,
+                                                        crate::render::landscape::settings(&map_data.ini),
                                                         services.gpu,
                                                         services.batch,
                                                     ),

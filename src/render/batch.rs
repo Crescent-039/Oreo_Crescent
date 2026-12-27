@@ -869,7 +869,7 @@ pub struct BatchRenderer {
     picture_ramps: wgpu::Texture,
     picture_ramps_view: wgpu::TextureView,
     /// Layout for zdepth texture bind groups (group 1): color + sampler + R8 depth.
-    zdepth_texture_bind_group_layout: wgpu::BindGroupLayout,
+    pub(super) zdepth_texture_bind_group_layout: wgpu::BindGroupLayout,
     /// Layout for the unit-atlas R8Uint texture (binding 0). Used by the voxel
     /// sprite pipeline; tiles store palette indices, not RGB.
     unit_atlas_bind_group_layout: wgpu::BindGroupLayout,

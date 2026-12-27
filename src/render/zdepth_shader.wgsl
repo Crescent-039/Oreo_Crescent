@@ -56,6 +56,7 @@ struct VertexOutput {
     @location(5) diamond: vec2f,
     @location(6) @interpolate(flat) shore_corners: vec4f,
     @location(7) @interpolate(flat) corners: vec4u,
+    @location(8) @interpolate(flat) map_cell: vec2f,
     @location(11) @interpolate(flat) palette_light: vec4u,
 };
 
@@ -105,6 +106,13 @@ fn vs_main(
     output.diamond = local * instance.size + instance.diamond_offset;
     output.shore_corners = instance.shore_corners;
     output.corners = vec4u(instance.light_top, u32(instance.light_right), instance.light_left, instance.light_bottom);
+    // Inverse of iso_to_screen at the diamond origin, independent of
+    // extra TMP data, viewport origin, pixel snapping and camera zoom.
+    let origin = instance.position - instance.diamond_offset;
+    let elevation = f32((instance.fx_flags >> 16u) & 255u) - 128.0;
+    let row = (origin.y - 15.0 + elevation * 15.0) / 30.0;
+    let col = (origin.x + 30.0) / 60.0;
+    output.map_cell = round(vec2f(row + col, row - col));
     output.palette_light = instance.palette_light;
     return output;
 }

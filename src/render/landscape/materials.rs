@@ -1,0 +1,223 @@
+//! Repeatable, map-independent detail. Custom albedo can replace any layer
+//! without a second shader or a change in sample density.
+use crate::assets::{asset_manager::AssetManager, picture_file::decode_dds};
+use crate::map::landscape::{Biome, Surface};
+
+pub(super) const SIZE: u32 = 512;
+pub(super) const LEVELS: u32 = 10;
+const DDS_LIMIT: usize = 24 << 20;
+const PIXELS: u64 = 4096 * 4096;
+
+fn hash(mut n: u32) -> u32 {
+    n ^= n >> 16;
+    n = n.wrapping_mul(0x7feb352d);
+    n ^= n >> 15;
+    n = n.wrapping_mul(0x846ca68b);
+    n ^ (n >> 16)
+}
+
+fn rand(x: i32, y: i32, seed: u32) -> f32 {
+    let u = (x as u32).wrapping_mul(0x9e3779b9) ^ (y as u32).wrapping_mul(0x91e10da5) ^ seed;
+    (hash(u) >> 8) as f32 * (2.0 / 16_777_216.0) - 1.0
+}
+
+/// Tileable noise. All sampling cycles divide a texture side exactly.
+fn noise(x: u32, y: u32, step: u32, seed: u32) -> f32 {
+    let period = SIZE / step;
+    let px = (x / step) % period;
+    let py = (y / step) % period;
+    let smooth = |v: u32| {
+        let f = (v % step) as f32 / step as f32;
+        f * f * (3.0 - 2.0 * f)
+    };
+    let tx = smooth(x);
+    let ty = smooth(y);
+    let row = |iy| {
+        let a = rand(px as i32, iy, seed);
+        let b = rand(((px + 1) % period) as i32, iy, seed);
+        a + (b - a) * tx
+    };
+    let a = row(py as i32);
+    let b = row(((py + 1) % period) as i32);
+    a + (b - a) * ty
+}
+
+fn palette(b: Biome) -> [[u8; 3]; 4] {
+    let [turf, soil, rock] = match b {
+        Biome::Meadow => [[111, 130, 58], [144, 118, 78], [122, 118, 101]],
+        Biome::Tundra => [[129, 131, 107], [124, 108, 93], [102, 108, 122]],
+        Biome::Badlands => [[184, 149, 100], [154, 104, 72], [134, 96, 76]],
+        Biome::Volcanic => [[75, 72, 72], [98, 82, 74], [70, 67, 68]],
+        Biome::Coast => [[125, 147, 84], [203, 186, 137], [132, 130, 113]],
+    };
+    [turf, soil, rock, [224, 229, 236]]
+}
+
+fn generated(style: &Surface, layer: usize) -> Vec<u8> {
+    let seed = hash(style.seed as u32 ^ (layer as u32 + 15) * 941);
+    let base = palette(style.biome)[layer];
+    let mut pixels = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let n = noise(x, y, 64, seed);
+            let patch = noise(x, y, 16, seed ^ 182) + n * 0.62;
+            let chip = noise(x, y, 4, seed ^ 179);
+            let fine = rand(x as i32, y as i32, seed ^ 441);
+            let grit = noise(x, y, 2, seed ^ 734);
+            let (l, tint) = match layer {
+                0 => (
+                    patch * 12.0 + chip * 19.0 + grit * 16.0 + fine * 26.0,
+                    patch * 9.0,
+                ),
+                1 => (
+                    patch * 13.0 + chip * 13.0 + grit * 16.0 + fine * 17.0,
+                    n * 7.0,
+                ),
+                2 => {
+                    let ledge = noise(x, y + 1, 4, seed ^ 179) - chip;
+                    let crack = (0.095 - (patch * 0.6 + chip * 0.7 + grit * 0.12).abs()).max(0.0);
+                    (
+                        ledge * 65.0 + fine * 20.0 + chip * 19.0 + grit * 17.0 + patch * 14.0
+                            - crack * 380.0,
+                        n * 5.0,
+                    )
+                }
+                _ => (
+                    patch * 7.0 + chip * 4.0 + grit * 4.0 + fine * 6.0,
+                    patch * 1.8,
+                ),
+            };
+            for (channel, warm) in [1.0, -0.15, -0.8].into_iter().enumerate() {
+                pixels.push(
+                    (base[channel] as f32 + l + warm * tint)
+                        .round()
+                        .clamp(0.0, 255.0) as u8,
+                );
+            }
+            // Independent channels of smooth warp noise in unused alphas.
+            pixels.push(((n * 0.60 + patch * 0.19 + chip * 0.06) * 127.0 + 128.0) as u8);
+        }
+    }
+    pixels
+}
+
+fn load(assets: &AssetManager, name: &str) -> anyhow::Result<Vec<u8>> {
+    use anyhow::Context;
+    let bytes = assets
+        .read_mod_file_bounded(name, DDS_LIMIT)?
+        .context("missing mod DDS")?;
+    let ([w, h], rgba) = decode_dds(&bytes, PIXELS)?;
+    anyhow::ensure!(
+        (16..=4096).contains(&w) && (16..=4096).contains(&h),
+        "DDS dimensions outside 16..4096"
+    );
+    let img = image::RgbaImage::from_vec(w, h, rgba).context("bad DDS pixels")?;
+    Ok(image::imageops::resize(&img, SIZE, SIZE, image::imageops::FilterType::Triangle).into_raw())
+}
+
+pub(super) fn upload(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    assets: &AssetManager,
+    style: &Surface,
+) -> wgpu::TextureView {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Landscape · base, earth, stone, snow"),
+        size: wgpu::Extent3d {
+            width: SIZE,
+            height: SIZE,
+            depth_or_array_layers: 4,
+        },
+        mip_level_count: LEVELS,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for (index, custom) in style.layers.ordered().into_iter().enumerate() {
+        let mut data = generated(style, index);
+        if let Some(name) = custom {
+            match load(assets, name) {
+                Ok(v) => {
+                    for (dst, src) in data.chunks_exact_mut(4).zip(v.chunks_exact(4)) {
+                        dst[..3].copy_from_slice(&src[..3]);
+                    }
+                    log::info!("Landscape DDS layer {index}: {name}");
+                }
+                Err(e) => {
+                    log::warn!("Landscape layer {index} {name}: {e}; using generated texture")
+                }
+            }
+        }
+        for mip in 0..LEVELS {
+            let side = SIZE >> mip;
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: mip,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: index as u32,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(side * 4),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width: side,
+                    height: side,
+                    depth_or_array_layers: 1,
+                },
+            );
+            if side > 1 {
+                minify(&mut data, side as usize);
+            }
+        }
+    }
+    tex.create_view(&Default::default())
+}
+
+fn minify(data: &mut Vec<u8>, side: usize) {
+    let half = side / 2;
+    for y in 0..half {
+        for x in 0..half {
+            for c in 0..4 {
+                let src = 8 * (y * side + x) + c;
+                let sum = [src, src + 4, src + 4 * side, src + 4 * side + 4]
+                    .into_iter()
+                    .map(|i| u16::from(data[i]))
+                    .sum::<u16>();
+                data[4 * (y * half + x) + c] = ((sum + 2) / 4) as u8;
+            }
+        }
+    }
+    data.truncate(half * half * 4);
+}
+
+#[cfg(all(test, tests_render_a_r))]
+mod tests {
+    use super::*;
+    #[test]
+    fn filtering_preserves_tile_period_and_color() {
+        for step in [2, 4, 16, 64] {
+            assert_eq!(
+                noise(44, 113, step, 585),
+                noise(44 + SIZE, 113 + SIZE, step, 585)
+            );
+        }
+        let mut pixels: Vec<u8> = (0..16).flat_map(|i| [i, 120, 150, 190]).collect();
+        minify(&mut pixels, 4);
+        assert_eq!(
+            pixels,
+            [
+                3, 120, 150, 190, 5, 120, 150, 190, 11, 120, 150, 190, 13, 120, 150, 190
+            ]
+        );
+    }
+}

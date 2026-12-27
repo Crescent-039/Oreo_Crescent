@@ -327,6 +327,7 @@ impl PreparedSavedGame {
             theater,
             lighting,
             scheme_normal_rgb,
+            processed_rules,
             ..
         } = &candidate;
         let rules = &resources.rules;
@@ -346,6 +347,8 @@ impl PreparedSavedGame {
             theater,
             &terrain_grid,
             rules.combat_damage.terrain_deformation,
+            terrain,
+            crate::render::landscape::settings(processed_rules.ini()),
             gpu,
             batch,
         );

@@ -46,6 +46,7 @@ pub(crate) mod minimap_transaction;
 mod object_stages;
 #[cfg(all(test, tests_app_presentation_render))]
 mod object_stages_gpu_tests;
+mod surface_contacts;
 pub(crate) mod terrain_picture;
 mod visual_owners;
 

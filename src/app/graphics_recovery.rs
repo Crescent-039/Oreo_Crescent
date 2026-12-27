@@ -477,6 +477,8 @@ impl App {
             &theater,
             terrain_grid,
             rules.combat_damage.terrain_deformation,
+            terrain,
+            presentation.landscape_style.clone(),
             gpu,
             batch,
         );

@@ -166,6 +166,7 @@ pub mod terrain_instances;
 mod terrain_light;
 pub(crate) mod text_audit;
 pub mod text_engine;
+pub(crate) mod landscape;
 pub mod tile_atlas;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod water_material;

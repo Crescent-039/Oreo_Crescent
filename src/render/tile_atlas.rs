@@ -55,6 +55,7 @@ pub struct TileAtlas {
     /// experimental: the HD twin's binding while [`Self::bind_hd_twin`] has
     /// it on.
     pub zdepth_bind_group: wgpu::BindGroup,
+    pub(crate) landscape: Option<super::landscape::Landscape>,
     /// Tile key → UV rectangle + rendering metadata. Lookup-only: the
     /// terrain instance build reads it for every visible cell each draw.
     uv_map: LookupMap<TileKey, TileUV>,
@@ -222,6 +223,7 @@ pub fn build_atlas(
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             shore_depth: None,
             mixed_water: Default::default(),
+            landscape: None,
             hd: None,
         };
     }
@@ -342,6 +344,7 @@ pub fn build_atlas(
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         shore_depth: None,
         mixed_water: Default::default(),
+        landscape: None,
         hd,
     }
 }

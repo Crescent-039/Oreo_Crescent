@@ -285,8 +285,8 @@ pub(super) fn build_world_instances(
                 uv_size: uv.uv_size,
                 pixel_size: uv.pixel_size,
                 draw_offset: uv.draw_offset,
-                water_surface: mark_water && atlas.is_water_surface(tile_id),
-                water_contacts: if mark_mixed_water {
+                water_surface: (mark_water || atlas.landscape.is_some()) && atlas.is_water_surface(tile_id),
+                water_contacts: if mark_mixed_water || atlas.landscape.is_some() {
                     atlas.water_contacts(TileKey {
                         tile_id,
                         sub_tile,
@@ -1006,6 +1006,9 @@ pub(super) fn build_world_instances(
             &match_state.match_presentation.unit_motion,
             &rt.simulation,
         );
+    }
+    if match_state.match_presentation.tile_atlas.as_ref().is_some_and(|a| a.landscape.is_some()) {
+        super::surface_contacts::update(match_state, &planned_objects, renderer.gpu.queue());
     }
     planned_objects.resolve_effect_occlusion(&match_state.sim_runtime, renderer);
     let impacts = planned_objects.iter_mut()

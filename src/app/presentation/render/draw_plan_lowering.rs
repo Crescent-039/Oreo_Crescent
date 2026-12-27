@@ -267,6 +267,7 @@ impl PlannedObjects {
             sprites,
             body_draw: None,
             effect_anchor: None,
+            burns_ground: false,
             impact: None,
             masks_glow: false,
             tail_draws: Vec::new(),
@@ -446,6 +447,7 @@ pub(crate) struct PlannedObjectInstance {
     sprites: ParentSprites,
     pub body_draw: Option<ObjectBodyDraw>,
     pub effect_anchor: Option<[i32; 3]>,
+    pub burns_ground: bool,
     pub impact: Option<Box<crate::render::impact::Impact>>,
     pub masks_glow: bool,
     /// Destination stores the parent's draw call makes after its sprites, such
