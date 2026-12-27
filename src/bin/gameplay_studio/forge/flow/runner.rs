@@ -15,7 +15,16 @@ pub(super) fn start(ws: &Workspace, p: &Value) -> Result<Value> {
         version.len() == 64 && version.bytes().all(|b| b.is_ascii_hexdigit()),
         "invalid flow version"
     );
-    let input = serde_json::to_vec(&json!({"slot":slot_name(p)?,"version":version}))?;
+    let input = serde_json::to_vec(&WorkerInput {
+        slot: slot_name(p)?.into(),
+        version: version.into(),
+        size: p
+            .get("size")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or_default(),
+    })?;
     let mut child = Command::new(std::env::current_exe()?)
         .arg(if ws.package.is_some() {
             "--campaign"
@@ -109,7 +118,7 @@ fn report(input: &Value, map: &str) -> Result<ResultData> {
 fn battle(
     ws: &Workspace,
     s: &mut Session,
-    frames: Option<u32>,
+    launch: Launch,
     inputs: Option<&Value>,
     player: &mut Option<Value>,
 ) -> Result<ResultData> {
@@ -140,7 +149,7 @@ fn battle(
             report_root: Some(ws.output()?),
             asset_source: None,
         };
-        if let Some(n) = frames {
+        if let Some(n) = launch.frames() {
             let script = inputs
                 .map(|input| -> Result<_> {
                     Ok(preview::controls::Script {
@@ -164,7 +173,7 @@ fn battle(
             }
             return report(&result, map);
         }
-        instance.launch_compiled(map, None, bytes, &s.image, None, None, pkg.names.clone())?;
+        instance.launch_compiled(map, launch, bytes, &s.image, None, None, pkg.names.clone())?;
         return wait_for_match(ws, s, &mut instance, map);
     }
     let mut data = s.image.json(plugin, "data")?;
@@ -180,7 +189,7 @@ fn battle(
     s.image.files.insert(file, raw.into());
     s.image.files.remove("flow.json");
     let (_temp, mut instance) = s.image.isolated(ws)?;
-    if let Some(n) = frames {
+    if let Some(n) = launch.frames() {
         let result = if let Some(inputs) = inputs {
             let result = instance.play_inputs(map, n, plugin, inputs)?;
             *player = Some(result["probe"]["player"].clone());
@@ -192,7 +201,7 @@ fn battle(
     }
     let doc = Document::read(&instance.root)?;
     instance.staged_check(&doc)?;
-    instance.launch_campaign(&doc, map)?;
+    instance.launch(&doc, map, launch)?;
     wait_for_match(ws, s, &mut instance, map)
 }
 
@@ -239,7 +248,7 @@ fn settlement_lock(ws: &Workspace) -> Result<File> {
     transaction::lock(ws)
 }
 
-pub(super) fn play(ws: &Workspace, p: &Value, frames: Option<u32>) -> Result<Value> {
+pub(super) fn play(ws: &Workspace, p: &Value, launch: Launch) -> Result<Value> {
     ensure!(
         ws.game.is_some() && ws.report_root.is_none(),
         "flow.play requires an offline project or a mounted campaign"
@@ -249,7 +258,7 @@ pub(super) fn play(ws: &Workspace, p: &Value, frames: Option<u32>) -> Result<Val
         let mut s = Session::open(ws, p)?;
         // Reject malformed input before consuming a version or replacing the
         // previous receipt. Preview validates again at the process boundary.
-        if let (Some(n), Some(inputs)) = (frames, p.get("inputs")) {
+        if let (Some(n), Some(inputs)) = (launch.frames(), p.get("inputs")) {
             preview::controls::Script {
                 plugin: s.campaign.plugin.clone(),
                 size: [1280, 720],
@@ -262,7 +271,7 @@ pub(super) fn play(ws: &Workspace, p: &Value, frames: Option<u32>) -> Result<Val
         (s, ticket)
     };
     let mut player = None;
-    let played = battle(ws, &mut s, frames, p.get("inputs"), &mut player);
+    let played = battle(ws, &mut s, launch, p.get("inputs"), &mut player);
     let guard = settlement_lock(ws);
     let verified = played.and_then(|report| {
         ensure!(guard.is_ok(), "conflict: project busy during settlement");

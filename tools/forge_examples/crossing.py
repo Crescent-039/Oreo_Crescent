@@ -312,7 +312,10 @@ def build(call, evidence):
         if row["kind"] == "players":
             for source in ("source", "compiled"):
                 cases = {case["file"].split("/")[-1]: case["runs"] for case in result[source]["cases"]}
-                required = {"dispatch.json": [[1280, 720], [1600, 900]], "ridge.json": [[1280, 720]]}
+                required = {
+                    "dispatch.json": [[1024, 768], [1280, 720], [1600, 900], [1920, 1080]],
+                    "ridge.json": [[1024, 768], [1280, 720], [1920, 1080]],
+                }
                 for case, sizes in required.items():
                     require(sorted(r["size"] for r in cases[case] if r["ok"]) == sizes,
                             f"{source} inputs: {case}")

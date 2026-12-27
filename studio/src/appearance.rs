@@ -1,5 +1,5 @@
 //! Window preferences stay outside projects, package hashes and player slots.
-use crate::Theme;
+use crate::{LaunchDisplay, Theme, model, resolution::LaunchSize};
 use std::{
     fs,
     io::{self, Read, Write},
@@ -9,7 +9,7 @@ use std::{
 // Never store translated labels or palette colors in the preference file.
 const THEMES: [&str; 4] = ["mono", "arctic", "amber", "mint"];
 
-fn path() -> Option<PathBuf> {
+fn path(name: &str) -> Option<PathBuf> {
     let var = |key: &str| {
         std::env::var_os(key)
             .map(PathBuf::from)
@@ -22,10 +22,10 @@ fn path() -> Option<PathBuf> {
     } else {
         var("XDG_CONFIG_HOME").or_else(|| var("HOME").map(|p| p.join(".config")))
     }?;
-    Some(parent.join("OreoStudio").join("appearance.txt"))
+    Some(parent.join("OreoStudio").join(name))
 }
 
-fn load(path: &Path) -> Option<i32> {
+fn read_key(path: &Path) -> Option<String> {
     if !path.symlink_metadata().ok()?.is_file() {
         return None;
     }
@@ -38,16 +38,10 @@ fn load(path: &Path) -> Option<i32> {
     if key.len() >= 64 {
         return None;
     }
-    THEMES
-        .iter()
-        .position(|&s| s == key.trim())
-        .map(|i| i as i32)
+    Some(key.trim().to_owned())
 }
 
-fn save(path: &Path, index: i32) -> io::Result<()> {
-    let name = THEMES
-        .get(index as usize)
-        .ok_or(io::ErrorKind::InvalidInput)?;
+fn write_key(path: &Path, name: &str) -> io::Result<()> {
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(parent)?;
     match path.symlink_metadata() {
@@ -62,6 +56,58 @@ fn save(path: &Path, index: i32) -> io::Result<()> {
     f.flush()?;
     f.persist(path).map_err(|e| e.error)?;
     Ok(())
+}
+
+fn load(path: &Path) -> Option<i32> {
+    let key = read_key(path)?;
+    THEMES.iter().position(|&s| s == key).map(|i| i as i32)
+}
+
+fn save(path: &Path, index: i32) -> io::Result<()> {
+    let name = THEMES
+        .get(index as usize)
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    write_key(path, name)
+}
+
+pub(super) fn install_resolution(display: LaunchDisplay<'_>) {
+    bind_resolution(display, path("resolution.txt"));
+}
+
+pub(super) fn bind_resolution(display: LaunchDisplay<'_>, file: Option<PathBuf>) {
+    let names = LaunchSize::CHOICES.map(|size| {
+        let [w, h] = size.pixels();
+        format!("{w}x{h}")
+    });
+    let default = LaunchSize::CHOICES
+        .iter()
+        .position(|&choice| choice == LaunchSize::default())
+        .expect("default is a launch choice") as i32;
+    let selected = file
+        .as_deref()
+        .and_then(read_key)
+        .and_then(|key| names.iter().position(|name| name == &key))
+        .map_or(default, |i| i as i32);
+    display.set_choices(model(
+        names
+            .iter()
+            .map(|name| name.replace('x', " × ").into())
+            .collect(),
+    ));
+    display.set_initial(default);
+    display.set_selected(selected);
+    display.on_persist(move |i| {
+        file.as_ref()
+            .zip(names.get(i as usize))
+            .is_some_and(|(path, key)| write_key(path, key).is_ok())
+    });
+}
+
+pub(super) fn size(display: LaunchDisplay<'_>) -> LaunchSize {
+    LaunchSize::CHOICES
+        .get(display.get_selected() as usize)
+        .copied()
+        .unwrap_or_default()
 }
 
 // These two bundled vector illustrations use only grayscale paint attributes.
@@ -107,7 +153,7 @@ fn illustration(player: bool, panel: slint::Color, ink: slint::Color) -> slint::
 }
 
 pub(super) fn install(theme: Theme<'_>) {
-    bind(theme, path())
+    bind(theme, path("appearance.txt"))
 }
 
 pub(super) fn bind(theme: Theme<'_>, file: Option<PathBuf>) {

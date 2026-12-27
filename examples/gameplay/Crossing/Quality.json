@@ -179,7 +179,7 @@
           {"frame":104,"op":"check","widget":"routeHint","visible":false},
           {"frame":109,"op":"check","widget":"detour","command":"detour","enabled":false},
           {"frame":114,"op":"check","widget":"repairing","visible":true},
-          {"frame":275,"op":"check","widget":"alert","visible":true,"text":"首次暴露 12 格   车灯引来拦截"}
+          {"frame":275,"op":"check","widget":"alert","visible":true,"text":"首次暴露 12 格   亮灯引敌"}
         ]
       },
       "regions": [
@@ -246,7 +246,7 @@
           {"frame":104,"op":"check","widget":"routeHint","visible":false},
           {"frame":109,"op":"check","widget":"detour","command":"detour","enabled":false},
           {"frame":114,"op":"check","widget":"repairing","visible":true},
-          {"frame":280,"op":"check","widget":"alert","visible":true,"text":"首次暴露 12 格   车灯引来拦截"},
+          {"frame":280,"op":"check","widget":"alert","visible":true,"text":"首次暴露 12 格   亮灯引敌"},
           {"frame":546,"op":"check","widget":"delivered","text":"抵达   2 辆"},
           {"frame":547,"op":"check","widget":"loss","text":"损失   1 辆"}
         ]
@@ -310,7 +310,7 @@
           {"frame":100,"op":"click","widget":"detour","text":"X   绕山路","command":"detour","arg":0},
           {"frame":108,"op":"check","widget":"mountain","visible":true},
           {"frame":110,"op":"check","widget":"repair","command":"repair","enabled":false},
-          {"frame":391,"op":"check","widget":"alert","visible":true,"text":"首次暴露 12 格   车灯引来拦截"},
+          {"frame":391,"op":"check","widget":"alert","visible":true,"text":"首次暴露 12 格   亮灯引敌"},
           {"frame":520,"op":"key","widget":"lamp","text":"C   探照灯","command":"lamp","arg":0,"key":"C"},
           {"frame":751,"op":"check","widget":"lamp","visible":false},
           {"frame":769,"op":"check","widget":"delivered","text":"抵达   1 辆"},

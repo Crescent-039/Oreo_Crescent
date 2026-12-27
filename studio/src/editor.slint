@@ -1,6 +1,7 @@
 import { Theme } from "themes.slint";
 import { AppearanceButton, AppearanceMenu } from "appearance.slint";
-export { Theme }
+import { LaunchDisplay, ResolutionButton, ResolutionMenu } from "resolution.slint";
+export { Theme, LaunchDisplay }
 import { ScrollView, TextEdit, Palette } from "std-widgets.slint";
 import { Item, Tile, Link, Field, Label, Mono, Rule, Guide, Hot, Btn, Entry } from "controls.slint";
 import {Workbench,WorkView,WorkRow} from "workbench.slint";
@@ -81,6 +82,7 @@ export component Editor inherits Window {
     in property<string> dialog;
     in property<string> dialog-title;
     in property<bool> trial-list;
+    in property<bool> map-list;
     in property<string> prompt;
     in property<string> confirm;
     in property<string> alert;
@@ -161,15 +163,17 @@ export component Editor inherits Window {
                 Btn {x:3px;y:3px;height:32px;width:83px;strong:root.desk;title:"工作台";tip:"浏览当前项目、后台任务、试玩进度、测试截图与构建。Ctrl + 1";click=>{root.desk-click("open","");}}
                 Btn {x:88px;y:3px;height:32px;width:83px;strong:!root.desk;title:"编辑器";tip:"切换到行为树、时间轴、界面、模式参数与源码编辑。Ctrl + 2";click=>{root.desk-click("editor","");}}
             }
-            if root.width>1190px: Label {x:549px;height:parent.height; width:103px;text:root.dirty ? "●   未保存" : "✓   已保存";color:root.dirty ? Theme.paint.accent : Theme.paint.muted;font-size:13px;}
-            row := Rectangle {x:parent.width - 539px; width:519px; height:36px; y:15px;
+            if row.x>652px: Label {x:549px;height:parent.height; width:103px;text:root.dirty ? "●   未保存" : "✓   已保存";color:root.dirty ? Theme.paint.accent : Theme.paint.muted;font-size:13px;}
+            row := Rectangle {x:parent.width - self.width - 20px; width:compact ? 520px : 718px; height:36px; y:15px;
+                private property<bool> compact:root.width<1280px;
                 Btn {x:0px;glyph:"undo";muted:!root.can-undo; tip:"撤销上一次修改。Ctrl + Z";click=>{root.action("undo","");}}
                 Btn {x:37px;glyph:"redo";muted:!root.can-redo;tip:"恢复刚撤销的修改。Ctrl + Y";click=>{root.action("redo","");}}
                 Rectangle {x:79px; y:5px; width:1px;height:24px;background:Theme.paint.line;}
-                Btn {x:93px; width:84px; glyph:"check";title:"校验";tip:"在临时目录检查所有插件、脚本、行为树和界面定义。不会修改项目文件。";click=>{root.action("check","");}}
-                Btn {x:183px; width:93px;glyph:"save";title:"保存";outline:true;tip:"先校验并备份改动的文件，再保存当前项目中的全部插件。Ctrl + S";click=>{root.action("save","");}}
-                Btn {x:285px;width:93px;glyph:"export";title:"导出";outline:true;tip:"打包已保存的玩法、声明的素材和项目地图。排除编辑器排版、日志和备份。";click=>{root.action("export","");}}
-                Btn {x:393px;width:126px;glyph:"play";title:root.running ? "试玩中" : "试玩   F5";strong:true;tip:"选择地图后直接进入单机对局。使用独立的静音配置，不会覆盖联网房间文件。";click=>{root.action("play","");}}
+                Btn {x:93px; width:row.compact ? 34px : 84px; glyph:"check";title:row.compact ? "" : "校验";tip:"在临时目录检查所有插件、脚本、行为树和界面定义。不会修改项目文件。";click=>{root.action("check","");}}
+                Btn {x:row.compact ? 132px : 183px; width:row.compact ? 34px : 93px;glyph:"save";title:row.compact ? "" : "保存";outline:true;tip:"先校验并备份改动的文件，再保存当前项目中的全部插件。Ctrl + S";click=>{root.action("save","");}}
+                Btn {x:row.compact ? 171px : 285px;width:row.compact ? 34px : 93px;glyph:"export";title:row.compact ? "" : "导出";outline:true;tip:"打包已保存的玩法、声明的素材和项目地图。排除编辑器排版、日志和备份。";click=>{root.action("export","");}}
+                ResolutionButton {x:row.compact ? 214px : 391px;y:0px;}
+                Btn {x:parent.width - self.width;width:row.compact ? 109px : 126px;glyph:"play";title:root.running ? "试玩中" : "试玩   F5";strong:true;tip:"选择地图后直接进入单机对局。使用独立的静音配置，不会覆盖联网房间文件。";click=>{root.action("play","");}}
             }
             Rule {y:65px;}
         }
@@ -314,7 +318,8 @@ export component Editor inherits Window {
                 x:(parent.width - self.width)/2; y:(parent.height - self.height)/2; width:min(625px,parent.width - 80px);
                 height:min(parent.height - 96px,root.dialog=="list" ? 570px : root.dialog=="text" ? 285px : 426px);
                 background:Theme.paint.panel; border-radius:10px;border-width:1px;border-color:Theme.paint.outline;
-                Label {x:26px; y:20px; height:34px; width:parent.width - 95px; text:root.dialog-title; font-weight:700;font-size:20px;}
+                Label {x:26px; y:20px; height:34px; width:parent.width - (root.map-list ? 295px : 95px); text:root.dialog-title; font-weight:700;font-size:20px;}
+                if root.map-list: ResolutionButton {x:parent.width - self.width - 68px;y:19px;}
                 Btn {x:parent.width - 53px; y:19px; glyph:"x";tip:"关闭窗口并返回编辑器。Esc";click=>{root.action("cancel","");}}
                 modal-input:= Entry {x:26px;y:root.dialog=="list" ? 73px : 125px;width:parent.width - 52px;height:38px;
                     visible:root.dialog=="list" || root.dialog=="text";value <=> root.answer;find:root.dialog=="list";tip:root.dialog=="list" ? "输入名称或目录的一部分可缩小列表范围。点击匹配的行以选用。" : root.prompt;placeholder:root.dialog=="list" ? "按名称或文件夹筛选" : "输入名称";
@@ -342,13 +347,17 @@ export component Editor inherits Window {
     // A delayed answer may replace a button without a pointer leave event.
     private property<string> tip-context: desk ? work.section + "/" + work.side-title + "/" + work.side-heading + "/" + work.side-sub : project + "/" + doc;
     changed tip-context => { Guide.body=""; }
-    changed dialog => { Guide.body=""; if root.dialog!="" { Theme.cancel(); } }
+    changed dialog => { Guide.body=""; LaunchDisplay.cancel(); if root.dialog!="" { Theme.cancel(); } }
     property<string> hover-body:Guide.body;
     changed hover-body => { root.show-tip=false; if root.hover-body!="" {delay.restart();} }
     delay:=Timer { interval:420ms;running:Guide.body!="" && !root.show-tip;triggered=>{root.show-tip=Guide.body!="";} }
     Timer { interval:6500ms; running:root.show-tip; triggered=>{Guide.body="";} }
     if Theme.opened: AppearanceMenu { width:root.width;height:root.height; dismissed => { keys.focus(); } }
-    if root.show-tip && Guide.body!="" && !root.enlarged && !Theme.opened: Rectangle {
+    if LaunchDisplay.opened: ResolutionMenu {
+        width:root.width;height:root.height;
+        dismissed => { if root.dialog=="list" { modal-input.activate(); } else { keys.focus(); } }
+    }
+    if root.show-tip && Guide.body!="" && !root.enlarged && !Theme.opened && !LaunchDisplay.opened: Rectangle {
         width:min(444px,root.content-w - 24px);height:96px; x:root.content-x + (root.content-w - self.width)/2;
         y:Guide.lower ? 139px : root.height - self.height - 57px;
         background:Theme.paint.accent;border-radius:6px;
@@ -410,9 +419,10 @@ export component CampaignWindow inherits Window {
             Image { x:22px;y:13px;width:32px;height:32px;source:@image-url("oreo.svg");colorize:Theme.paint.accent; }
             Label { x:68px;height:58px;text:"OREO";font-size:19px;font-weight:900;letter-spacing:2px;}
             Mono { x:159px;height:58px;text:"/    C A M P A I G N";font-size:12px;color:Theme.paint.muted;}
-            Rectangle {height:3px;border-radius:2px;background:Theme.paint.line;x:(parent.width - self.width)/2;y:28px;width:parent.width*0.315;
+            Rectangle {height:3px;border-radius:2px;background:Theme.paint.line;x:(304px + resolution.x - self.width)/2;y:28px;width:min(parent.width*0.315, resolution.x - 356px);
                 Rectangle {x:0px;y:0px;height:3px;border-radius:2px;background:Theme.paint.accent;width:parent.width*root.progress;}
             }
+            resolution:=ResolutionButton {x:parent.width - self.width - 230px;y:11px;}
             Btn {x:parent.width - self.width - 16px; y:11px;width:202px;height:36px;glyph:"save";title:root.profile;tip:"切换独立本机档位或查看上局结算。不同成品包的进度相互隔离。";click=>{root.choose("sub","profile");}}
             Rule{y:57px;}
         }
@@ -440,7 +450,8 @@ export component CampaignWindow inherits Window {
     delay:=Timer { interval:420ms;running:Guide.body!="" && !root.show-tip;triggered=>{root.show-tip=Guide.body!="";} }
     Timer { interval:6500ms; running:root.show-tip; triggered=>{Guide.body="";} }
     if Theme.opened: AppearanceMenu { width:root.width;height:root.height; dismissed => { keys.focus(); } }
-    if root.show-tip && Guide.body!="" && !root.enlarged && !Theme.opened: Rectangle {
+    if LaunchDisplay.opened: ResolutionMenu { width:root.width;height:root.height; dismissed => { keys.focus(); } }
+    if root.show-tip && Guide.body!="" && !root.enlarged && !Theme.opened && !LaunchDisplay.opened: Rectangle {
         width:min(444px,root.width - 24px);height:96px; x:(root.width - self.width)/2;
         y:Guide.lower ? 139px : root.height - self.height - 57px;
         background:Theme.paint.accent;border-radius:6px;

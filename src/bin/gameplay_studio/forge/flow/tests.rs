@@ -32,6 +32,37 @@ fn campaign() -> Campaign {
 }
 
 #[test]
+fn gameplay_studio_resolution_crosses_only_the_desktop_worker_boundary() -> Result<()> {
+    let (_d, ws) = setup();
+    let original = run(&ws, "status", &json!({}))?;
+    let mut input = json!({"version":original["version"],"slot":"default"});
+    let fallback: WorkerInput = serde_json::from_value(input.clone())?;
+    assert_eq!(fallback.size.pixels(), [1920, 1080]);
+    for size in LaunchSize::CHOICES {
+        input["size"] = json!(size.pixels());
+        let request: WorkerInput = serde_json::from_value(input.clone())?;
+        assert_eq!(serde_json::to_value(&request)?, input);
+        assert!(
+            run(&ws, "play", &input)
+                .unwrap_err()
+                .to_string()
+                .contains("unknown argument size")
+        );
+    }
+    for bad in [
+        json!([0, 0]),
+        json!([8000, 9000]),
+        json!("1920x1080"),
+        Value::Null,
+    ] {
+        input["size"] = bad;
+        assert!(serde_json::from_value::<WorkerInput>(input.clone()).is_err());
+    }
+    assert_eq!(run(&ws, "status", &json!({}))?, original);
+    Ok(())
+}
+
+#[test]
 fn gameplay_studio_flow_rejects_invalid_dependencies_paths_and_sources() {
     let (_d, ws) = setup();
     let mut image = content::Image::read(&ws).unwrap();

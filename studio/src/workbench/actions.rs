@@ -226,7 +226,7 @@ impl Studio {
             }
             "flow" => {
                 let (action, id) = arg.split_once('/').unwrap_or((arg, ""));
-                self.flow_action(action, id)?;
+                self.flow_action(w, action, id)?;
             }
             "run" => {
                 let (recipe, id) = arg.split_once('/').unwrap_or((arg, ""));

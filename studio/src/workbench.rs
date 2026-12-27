@@ -10,6 +10,8 @@ mod player;
 mod production;
 mod reports;
 mod research;
+#[cfg(test)]
+pub(super) use player::create_campaign;
 pub use player::play_campaign;
 mod view;
 use view::*;
@@ -560,7 +562,7 @@ impl Studio {
             "keepGoing":matches!(op,"affected"|"all")}),
         )
     }
-    fn flow_action(&mut self, op: &str, id: &str) -> Result<()> {
+    fn flow_action(&mut self, w: &Editor, op: &str, id: &str) -> Result<()> {
         ensure!(self.base == self.project, "请先保存草稿。");
         let v = self.desk.flow();
         ensure!(
@@ -573,6 +575,7 @@ impl Studio {
                 v["canPlay"] == true,
                 "当前无法启动，请检查游戏与本关的状态。"
             );
+            args["size"] = json!(appearance::size(w.global::<LaunchDisplay>()));
             return self.desk.call("flow.start", args);
         }
         args["action"] = json!(op);

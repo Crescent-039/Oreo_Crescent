@@ -1,6 +1,6 @@
 use super::*;
 use slint::platform::{
-    Platform, PointerEventButton, WindowAdapter, WindowEvent,
+    Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{LogicalPosition, Model, PhysicalSize};
@@ -8,17 +8,173 @@ use slint::{LogicalPosition, Model, PhysicalSize};
 #[path = "../../src/bin/gameplay_studio/project.rs"]
 mod project;
 
-struct Headless(Rc<MinimalSoftwareWindow>);
+struct Headless;
 impl Platform for Headless {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-        Ok(self.0.clone())
+        Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
     }
+}
+
+fn snapshot(window: &slint::Window, name: &str) -> Result<()> {
+    slint::platform::update_timers_and_animations();
+    let image = window.take_snapshot()?;
+    if let Some(dir) = std::env::var_os("OREO_STUDIO_TEST_OUTPUT") {
+        std::fs::write(
+            std::path::Path::new(&dir).join(format!(
+                "{name}-{}-{}.rgba",
+                image.width(),
+                image.height()
+            )),
+            image.as_bytes(),
+        )
+        .map_err(|err| anyhow::anyhow!("snapshot {name} into {dir:?}: {err}"))?;
+    }
+    Ok(())
+}
+
+fn pointer(window: &slint::Window, x: f32, y: f32, click: bool) {
+    let position = LogicalPosition::new(x, y);
+    let button = PointerEventButton::Left;
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    if click {
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+}
+
+fn key(window: &slint::Window, key: Key) {
+    window.dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+    window.dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+    slint::platform::update_timers_and_animations();
+}
+
+#[test]
+fn desktop_resolution_picker() -> Result<()> {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let base = tempfile::tempdir()?;
+    let pref = base.path().join("settings/resolution.txt");
+    let root = base.path().join("Mods/Preview");
+    project::create_project(&root)?;
+    let mut project = project::Workspace::open(&root, None, false)?.dispatch("/api/open", b"{}")?;
+    project["playable"] = json!(true);
+    let flow = json!({
+        "slot":"second","available":true,"version":"revision","canPlay":true,
+        "title":"断桥撤离","playLabel":"进入关卡","stage":"intro",
+        "stages":[{"id":"intro","title":"任务简报","map":"project/intro.map","unlocked":true}]
+    });
+    // Intercept all launches before the process boundary. No client or real
+    // campaign profile is involved in a software-rendered input test.
+    let sent = Rc::new(RefCell::new(Value::Null));
+    let record = sent.clone();
+    let overview = json!({"value":{"flow":flow}});
+    let (editor, _editor_poll) = create(move |op, value| match op {
+        "open" => Ok(project.clone()),
+        "maps" => Ok(json!({"maps":["project/intro.map"]})),
+        "play" => {
+            *record.borrow_mut() = value;
+            Ok(json!({"started":true}))
+        }
+        "status" => Ok(json!({"running":true})),
+        "workbench" if value.is_null() => Ok(overview.clone()),
+        "workbench" => {
+            if value["method"] == "flow.start" {
+                *record.borrow_mut() = value["params"].clone();
+            }
+            Ok(json!({"queued":true}))
+        }
+        _ => bail!("unexpected editor call {op}"),
+    })?;
+    let window = editor.window();
+    let size = || appearance::size(editor.global::<LaunchDisplay>()).pixels();
+    appearance::bind(editor.global::<Theme>(), None);
+    appearance::bind_resolution(editor.global::<LaunchDisplay>(), Some(pref.clone()));
+    window.set_size(PhysicalSize::new(1080, 680));
+    editor.show()?;
+    editor.invoke_desk_click("do".into(), "refresh".into());
+    snapshot(window, "resolution-narrow")?;
+    assert_eq!(size(), [1920, 1080]);
+    assert!(!pref.exists());
+    pointer(window, 840., 33., true);
+    snapshot(window, "resolution-list")?;
+    assert!(editor.global::<LaunchDisplay>().get_opened());
+    pointer(window, 820., 149., true);
+    assert_eq!(size(), [1280, 720]);
+    editor.invoke_desk_click("do".into(), "flow/start".into());
+    assert_eq!(
+        *sent.borrow(),
+        json!({"version":"revision","slot":"second","size":[1280,720]})
+    );
+    key(window, Key::F5);
+    assert!(editor.get_map_list());
+    pointer(window, 690., 92., true);
+    snapshot(window, "resolution-maps")?;
+    assert!(editor.global::<LaunchDisplay>().get_opened());
+    key(window, Key::DownArrow);
+    key(window, Key::DownArrow);
+    key(window, Key::Return);
+    assert_eq!(size(), [1600, 900]);
+    assert_eq!(editor.get_dialog(), "list");
+    key(window, Key::Return);
+    assert_eq!(sent.borrow()["map"], "project/intro.map");
+    assert_eq!(sent.borrow()["size"], json!([1600, 900]));
+    assert_eq!(std::fs::read_to_string(&pref)?.trim(), "1600x900");
+    assert!(!editor.get_dirty());
+    editor.hide()?;
+
+    let record = sent.clone();
+    let (player, _player_poll) = workbench::create_campaign(move |body| {
+        if body.is_null() {
+            return Ok(json!({"value":flow}));
+        }
+        *record.borrow_mut() = body;
+        Ok(json!({"queued":true}))
+    })?;
+    let window = player.window();
+    appearance::bind(player.global::<Theme>(), None);
+    appearance::bind_resolution(player.global::<LaunchDisplay>(), Some(pref.clone()));
+    let selected = || appearance::size(player.global::<LaunchDisplay>()).pixels();
+    assert_eq!(selected(), [1600, 900]);
+    assert_eq!(sent.borrow()["method"], "flow.status");
+    assert!(sent.borrow()["params"].get("size").is_none());
+    window.set_size(PhysicalSize::new(990, 650));
+    player.show()?;
+    std::thread::sleep(Duration::from_millis(140));
+    snapshot(window, "resolution-campaign")?;
+    assert!(!player.get_busy());
+    pointer(window, 660., 29., true);
+    snapshot(window, "resolution-campaign-list")?;
+    key(window, Key::UpArrow);
+    key(window, Key::Escape);
+    assert_eq!(selected(), [1600, 900]);
+    assert!(!player.global::<LaunchDisplay>().get_opened());
+    player.global::<Theme>().invoke_apply(3);
+    pointer(window, 660., 29., true);
+    snapshot(window, "resolution-campaign-light")?;
+    pointer(window, 650., 320., true);
+    assert_eq!(selected(), [2560, 1440]);
+    pointer(window, 110., 195., true);
+    assert_eq!(sent.borrow()["method"], "flow.start");
+    assert_eq!(sent.borrow()["params"]["size"], json!([2560, 1440]));
+    assert_eq!(
+        size(),
+        [1600, 900],
+        "another window changed our pending size"
+    );
+    assert_eq!(std::fs::read_to_string(&pref)?.trim(), "2560x1440");
+    std::fs::write(&pref, "invalid")?;
+    appearance::bind_resolution(player.global::<LaunchDisplay>(), Some(pref));
+    assert_eq!(selected(), [1920, 1080]);
+    appearance::bind_resolution(player.global::<LaunchDisplay>(), None);
+    player.global::<LaunchDisplay>().invoke_apply(1);
+    assert!(player.global::<LaunchDisplay>().get_temporary());
+    assert_eq!(selected(), [1280, 720]);
+    player.hide()?;
+    Ok(())
 }
 
 #[test]
 fn desktop_editor() -> Result<()> {
-    let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(Headless(adapter.clone()))).unwrap();
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
     let base = tempfile::tempdir()?;
     let root = base.path().join("Mods/MyMode");
     project::create_project(&root)?;
@@ -60,36 +216,12 @@ fn desktop_editor() -> Result<()> {
             ws.dispatch(&format!("/api/{op}"), &serde_json::to_vec(&v)?)
         }
     })?;
+    let adapter = w.window();
+    appearance::bind_resolution(w.global::<LaunchDisplay>(), None);
     adapter.set_size(PhysicalSize::new(1410, 874));
     w.show()?;
-    let snap = |name: &str| -> Result<()> {
-        slint::platform::update_timers_and_animations();
-        let image = w.window().take_snapshot()?;
-        if let Some(dir) = std::env::var_os("OREO_STUDIO_TEST_OUTPUT") {
-            std::fs::write(
-                std::path::Path::new(&dir).join(format!(
-                    "{name}-{}-{}.rgba",
-                    image.width(),
-                    image.height()
-                )),
-                image.as_bytes(),
-            )
-            .map_err(|err| anyhow::anyhow!("snapshot {name} into {dir:?}: {err}"))?;
-        }
-        Ok(())
-    };
-    let mouse = |x: f32, y: f32, click: bool| {
-        let position = LogicalPosition::new(x, y);
-        let button = PointerEventButton::Left;
-        w.window()
-            .dispatch_event(WindowEvent::PointerMoved { position });
-        if click {
-            w.window()
-                .dispatch_event(WindowEvent::PointerPressed { position, button });
-            w.window()
-                .dispatch_event(WindowEvent::PointerReleased { position, button });
-        }
-    };
+    let snap = |name: &str| snapshot(adapter, name);
+    let mouse = |x: f32, y: f32, click: bool| pointer(adapter, x, y, click);
     let act = |op: &str, arg: &str| w.invoke_action(op.into(), arg.into());
     assert!(w.get_desk());
     let wait_desk = |expect: fn(&WorkView) -> bool| {
