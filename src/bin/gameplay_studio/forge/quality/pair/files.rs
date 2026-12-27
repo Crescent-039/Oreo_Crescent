@@ -123,8 +123,15 @@ fn tree(path: &Path, depth: usize) -> Result<BTreeSet<PathBuf>> {
     if plain(path)?.is_dir() {
         for entry in fs::read_dir(path)? {
             let entry = entry?;
+            let name = entry.file_name();
             for child in tree(&entry.path(), depth + 1)? {
-                files.insert(PathBuf::from(entry.file_name()).join(child));
+                // The empty leaf represents the file itself. Joining it
+                // adds a trailing separator, which requires a directory on Unix.
+                let mut relative = PathBuf::from(&name);
+                if !child.as_os_str().is_empty() {
+                    relative.push(child);
+                }
+                files.insert(relative);
             }
             ensure!(files.len() <= 10000, "pair inventory too large");
         }
@@ -284,6 +291,15 @@ mod tests {
         folder(&source, "empty")?;
         fs::write(logs.join("ra2.log"), b"observations")?;
         fs::write(source.join("spawn.ini"), b"settings")?;
+        // Path equality ignores trailing separators. Compare the raw names
+        // so Windows also catches the Unix ENOTDIR regression.
+        let inventory = tree(&source, 0)?;
+        for file in [
+            PathBuf::from("spawn.ini"),
+            Path::new("logs").join("ra2.log"),
+        ] {
+            assert!(inventory.iter().any(|p| p.as_os_str() == file.as_os_str()));
+        }
         fs::write(&destination, b"occupied")?;
         assert!(copy_evidence(&source, &destination).is_err());
         assert_eq!(fs::read(logs.join("ra2.log"))?, b"observations");
