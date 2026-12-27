@@ -549,6 +549,16 @@ pub(super) fn dispatch_draw_passes(
         .is_some_and(|(ripples, _, _)| ripples.is_some());
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let ground_only = false;
+    // Keep the immutable ground, then animate only visible river and
+    // shore quads before optional refraction, decks, units and buildings.
+    let tidal = match_state.match_presentation.tile_atlas.as_ref()
+        .and_then(|atlas| Some((atlas.landscape.as_ref()?, &atlas.zdepth_bind_group, pool.get("terrain")?)))
+        .filter(|_| {
+            use crate::render::draw_state::{FX_TERRAIN_WATER, FX_TERRAIN_WATER_EDGES};
+            renderer.batch_renderer.camera_uniform()._pad <= 0.5
+                && data.terrain.iter().any(|t| t.draw_state.fx_flags & (FX_TERRAIN_WATER | FX_TERRAIN_WATER_EDGES) != 0)
+        });
+    let ground_only = ground_only || tidal.is_some();
     let ground = GroundFrame {
         terrain: data.terrain,
         smudge: data.smudge,
@@ -668,6 +678,15 @@ pub(super) fn dispatch_draw_passes(
             keep_whole: true, ..
         }
     );
+    if keep_layer && ground_only {
+        drop(pass);
+        renderer.terrain_picture.keep(renderer.gpu.device(), encoder);
+        pass = begin_main_load_pass(encoder, view, &world_depth);
+        pass.set_scissor_rect(tac_x, tac_y, tac_w, tac_h);
+    }
+    if let Some((surface, atlas, tiles)) = tidal {
+        surface.draw_water(&mut pass, &renderer.batch_renderer, atlas, tiles);
+    }
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     if let Some((Some(bounds), mask, camera)) = &water
         && let Some(effects) = &mut renderer.reshade
@@ -675,9 +694,6 @@ pub(super) fn dispatch_draw_passes(
             effects.prepare_water(renderer.gpu.device(), view.texture())
     {
         drop(pass);
-        if keep_layer {
-            renderer.terrain_picture.keep(renderer.gpu.device(), encoder);
-        }
         ripples.encode(
             effects,
             renderer.gpu.device(),

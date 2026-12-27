@@ -110,7 +110,7 @@ pub(super) fn describe() -> Value {
         "command on click/key/drag means exactly one outgoing accepted packet from this plugin, optionally with arg. Check consequences with assertions. On check or a disabled widget it checks the binding.",
         "Coordinates are client pixels. To box-select use drag with point, to and minSelected. Specify toItem instead of to for inventory items.",
         "Use acceptance.run with a spec or a stored filename, acceptance.suite for all. project.verify and protected project.apply include all player checks."],
-    "limits":{"steps":64,"cases":64,"resolutions":4,"min":[800,600],"max":[2560,1440],"frames":3598},
+    "limits":{"steps":64,"cases":64,"resolutions":4,"min":[800,600],"max":[3840,2160],"frames":3598},
     "inputFields":["frame","op","widget","point","to","button","key","item","toItem","command","arg","visible","enabled","text","minSelected"],
     "operations":["check","click","key","move","drag"],"key":"ASCII letter or digit","button":["left","right"],
     "example":serde_json::from_str::<Value>(include_str!("../../../../examples/gameplay/AegisLab/Acceptance/mirror.json")).expect("validated example")})

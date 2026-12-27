@@ -576,7 +576,7 @@ impl Studio {
                 v["canPlay"] == true,
                 "当前无法启动，请检查游戏与本关的状态。"
             );
-            args["size"] = json!(appearance::size(w.global::<LaunchDisplay>()));
+            appearance::launch(w.global::<LaunchDisplay>(), &mut args);
             return self.desk.call("flow.start", args);
         }
         args["action"] = json!(op);

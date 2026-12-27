@@ -143,7 +143,12 @@ pub(crate) fn dispatch_launcher_preview_event(
         E::DisplaySelected(display) => {
             settings.choose_display(display.clone());
             let displays = crate::app::display_target::current_displays(&platform.window);
-            crate::app::display_target::apply(&platform.window, &displays, &display);
+            crate::app::display_target::apply(
+                &platform.window,
+                &displays,
+                &display,
+                settings.exclusive_resolution(),
+            );
         }
         // The open Options page reads its captions again once the events
         // have run.

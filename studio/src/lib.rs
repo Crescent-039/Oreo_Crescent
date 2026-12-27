@@ -381,10 +381,9 @@ impl Studio {
     fn start(&mut self, w: &Editor, map: &str) -> Result<()> {
         ensure!(!self.running, "已有正在进行的试玩，请先结束这局。");
         let size = appearance::size(w.global::<LaunchDisplay>());
-        (self.host)(
-            "play",
-            json!({"revision":self.base["revision"],"map":map,"size":size}),
-        )?;
+        let mut request = json!({"revision":self.base["revision"],"map":map});
+        appearance::launch(w.global::<LaunchDisplay>(), &mut request);
+        (self.host)("play", request)?;
         self.running = true;
         self.map = map.to_owned();
         w.set_running(true);
@@ -801,6 +800,7 @@ impl Studio {
                     ("1600 × 900", "1600 900 168 32"),
                     ("1920 × 1080", "1920 1080 168 32"),
                     ("2560 × 1440", "2560 1440 168 32"),
+                    ("3840 × 2160", "3840 2160 168 32"),
                     ("自定义尺寸和侧栏", "custom"),
                 ] {
                     add_row(&mut rows, value, name, "ui");

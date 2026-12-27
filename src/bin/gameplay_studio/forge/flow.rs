@@ -175,7 +175,7 @@ pub(crate) fn run(ws: &Workspace, op: &str, p: &Value) -> Result<Value> {
         }
         // Local Slint entry only. No RPC method maps to this branch.
         "start" => {
-            object(p, "version slot? size?")?;
+            object(p, "version slot? size? mode?")?;
             runner::start(ws, p)
         }
         _ => bail!("unsupported flow operation"),
@@ -189,6 +189,8 @@ struct WorkerInput {
     slot: String,
     #[serde(default)]
     size: LaunchSize,
+    #[serde(default, skip_serializing_if = "LaunchMode::windowed")]
+    mode: LaunchMode,
 }
 
 /// A private Studio process holds the game handle until the real exit,
@@ -201,6 +203,6 @@ pub(crate) fn worker(ws: &Workspace) -> Result<Value> {
     runner::play(
         ws,
         &json!({"version":input.version,"slot":input.slot}),
-        Launch::Campaign(input.size),
+        Launch::Campaign(input.size, input.mode),
     )
 }

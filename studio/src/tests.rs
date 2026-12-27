@@ -161,6 +161,17 @@ fn desktop_resolution_picker() -> Result<()> {
         "another window changed our pending size"
     );
     assert_eq!(std::fs::read_to_string(&pref)?.trim(), "2560x1440");
+    let display = player.global::<LaunchDisplay>();
+    display.invoke_present(2);
+    display.invoke_apply(7);
+    assert_eq!(selected(), [3840, 2160]);
+    assert_eq!(std::fs::read_to_string(&pref)?.trim(), "3840x2160 exclusive");
+    appearance::bind_resolution(player.global::<LaunchDisplay>(), Some(pref.clone()));
+    assert_eq!(player.global::<LaunchDisplay>().get_mode(), 2);
+    let mut request = json!({});
+    appearance::launch(player.global::<LaunchDisplay>(), &mut request);
+    assert_eq!(request, json!({"size":[3840,2160],"mode":"exclusive"}));
+    assert_eq!(editor.global::<LaunchDisplay>().get_mode(), 0);
     std::fs::write(&pref, "invalid")?;
     appearance::bind_resolution(player.global::<LaunchDisplay>(), Some(pref));
     assert_eq!(selected(), [1920, 1080]);

@@ -1025,7 +1025,7 @@ pub(super) fn build_world_instances(
                 &match_state.sim_runtime,
                 local.as_deref(),
                 match_state.sandbox_full_visibility,
-                &planned_objects,
+                &mut planned_objects,
                 renderer.gpu.queue(),
             );
         }
@@ -1336,6 +1336,11 @@ fn build_pixel_fx_sparkle_instances(
     };
 
     let input = SparkleInput {
+        surface_glints: match_state
+            .match_presentation
+            .tile_atlas
+            .as_ref()
+            .is_some_and(|atlas| atlas.landscape.is_some()),
         wall_ms: crate::app::match_runtime::frame_pacer::wall_clock_ms() as u32,
         enable_extra_animations,
         local_owner_id,

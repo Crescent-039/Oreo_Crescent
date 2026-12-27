@@ -94,7 +94,7 @@ impl<H: FnMut(Value) -> Result<Value>> Menu<H> {
                 let mut p = json!({"slot":self.desk.slot,"version":flow["version"]});
                 if action == "start" {
                     ensure!(flow["canPlay"] == true, "无法启动当前关卡");
-                    p["size"] = json!(appearance::size(w.global::<LaunchDisplay>()));
+                    appearance::launch(w.global::<LaunchDisplay>(), &mut p);
                     return self.send(w, "flow.start", p);
                 }
                 p["action"] = json!(action);

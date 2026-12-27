@@ -330,7 +330,10 @@ impl<'a> Source<'a> {
                 // spelling, line endings, comments or any of its parameters.
                 if key.eq_ignore_ascii_case("Enabled") {
                     let (_, value) = parts(line)?;
-                    let eq = line.iter().position(|&b| b == b'=').context("Enabled value")?;
+                    let eq = line
+                        .iter()
+                        .position(|&b| b == b'=')
+                        .context("Enabled value")?;
                     let at = line.len() - line[eq + 1..].trim_ascii_start().len();
                     body.extend_from_slice(&line[..at]);
                     body.extend_from_slice(b"no");
@@ -426,7 +429,7 @@ fn encode_cells(map: &MapFile) -> Vec<u8> {
     buf
 }
 
-pub(super) fn admit(bytes: &[u8], map: &MapFile) -> Result<()> {
+pub(super) fn admit(bytes: &[u8], map: &MapFile, surface_only: bool) -> Result<()> {
     Source::parse(bytes)?;
     ensure!(
         map.basic.new_ini_format == Some(4)
@@ -436,13 +439,19 @@ pub(super) fn admit(bytes: &[u8], map: &MapFile) -> Result<()> {
                 .read_bool("MultiplayerOnly", false),
         "local edits require an unwrapped NewINIFormat=4 multiplayer map"
     );
+    // Surface edits never rewrite any radix-1000 object coordinates.
+    let side = if surface_only {
+        vera20k_core::map::landscape::MAX_GRID_SIDE
+    } else {
+        999
+    };
     ensure!(
-        map.header.width + map.header.height <= 999
+        u64::from(map.header.width) + u64::from(map.header.height) <= u64::from(side)
             && map.cells.len() == map.iso_map_pack_lookups.len(),
         "unsupported grid width or non-canonical tile coordinate"
     );
     ensure!(
-        map.cells.len() <= 262_144
+        map.cells.len() <= if surface_only { 524_288 } else { 262_144 }
             && map.overlays.len() <= 262_144
             && map.terrain_objects.len() <= 65536
             && map.entities.len() <= 32768,

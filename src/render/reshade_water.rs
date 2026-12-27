@@ -142,6 +142,7 @@ impl WaterMask {
                 terrain.0,
                 terrain.1,
                 threshold,
+                atlas.landscape.as_ref(),
             );
             targets.mask_inputs = Some(mask_inputs);
         }

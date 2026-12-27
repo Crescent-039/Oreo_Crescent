@@ -15,8 +15,8 @@ pub(super) mod studio_session;
 /// jobs never consult player preferences, even when launched from the GUI.
 #[derive(Clone, Copy)]
 pub(super) enum Launch {
-    Map(LaunchSize),
-    Campaign(LaunchSize),
+    Map(LaunchSize, LaunchMode),
+    Campaign(LaunchSize, LaunchMode),
     Test(u32),
 }
 
@@ -24,19 +24,31 @@ impl Launch {
     pub(super) fn frames(self) -> Option<u32> {
         match self {
             Self::Test(frames) => Some(frames),
-            Self::Map(_) | Self::Campaign(_) => None,
+            Self::Map(..) | Self::Campaign(..) => None,
+        }
+    }
+
+    fn mode(self) -> LaunchMode {
+        match self {
+            Self::Map(_, mode) | Self::Campaign(_, mode) => mode,
+            Self::Test(_) => LaunchMode::Windowed,
         }
     }
 
     fn write_profile(self, dir: &Path, player: Option<&Script>) -> Result<()> {
         let [w, h] = match self {
-            Self::Map(size) | Self::Campaign(size) => size.pixels(),
+            Self::Map(size, _) | Self::Campaign(size, _) => size.pixels(),
             Self::Test(_) => player.map_or([1280, 720], |script| script.size),
+        };
+        let (windowed, full, exclusive) = match self.mode() {
+            LaunchMode::Windowed => ("yes", "no", "no"),
+            LaunchMode::Borderless => ("no", "yes", "no"),
+            LaunchMode::Exclusive => ("no", "yes", "yes"),
         };
         let profile = format!(
             "[Intro]\nPlay=no\n[Audio]\nSoundVolume=0\nVoiceVolume=0\nScoreVolume=0\nMusicVolume=0\nInGameMusic=no\n\
-             [Video]\nScreenWidth={w}\nScreenHeight={h}\nWindowed=yes\n\
-             [VERA]\nGameResolution={w}x{h}\nFullScreen=no\n"
+             [Video]\nScreenWidth={w}\nScreenHeight={h}\nWindowed={windowed}\nFullScreen={full}\n\
+             [VERA]\nGameResolution={w}x{h}\nFullScreen={full}\nExclusiveFullscreen={exclusive}\n"
         );
         for file in ["VERA.INI", "RA2MD.ini"] {
             put_file(dir, Path::new(file), profile.as_bytes())?;
@@ -533,7 +545,7 @@ impl Workspace {
     ) -> Result<Value> {
         let exe = self.game.as_ref().context("未配置试玩程序")?;
         let frames = launch.frames();
-        let campaign = matches!(launch, Launch::Campaign(_));
+        let campaign = matches!(launch, Launch::Campaign(..));
         if let Some(player) = player {
             player.validate(
                 plan.map(|t| t.frames)
@@ -566,7 +578,8 @@ impl Workspace {
             .env("OREO_STUDIO_PREVIEW", "1")
             .arg("--mod")
             .arg(&self.name)
-            .args(["-WIN", "-SPAWN"])
+            .args(launch.mode().windowed().then_some("-WIN"))
+            .arg("-SPAWN")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -842,10 +855,10 @@ fn gameplay_studio_resolution_is_only_applied_to_interactive_matches() -> Result
     let game = tempfile::tempdir()?;
     fs::write(game.path().join("VERA.INI"), b"existing player settings")?;
     for (launch, input, [w, h]) in [
-        (Launch::Map(full), None, [1920, 1080]),
-        (Launch::Map(small), None, [1280, 720]),
-        (Launch::Campaign(full), None, [1920, 1080]),
-        (Launch::Campaign(large), None, [2560, 1440]),
+        (Launch::Map(full, LaunchMode::Windowed), None, [1920, 1080]),
+        (Launch::Map(small, LaunchMode::Windowed), None, [1280, 720]),
+        (Launch::Campaign(full, LaunchMode::Windowed), None, [1920, 1080]),
+        (Launch::Campaign(large, LaunchMode::Windowed), None, [2560, 1440]),
         (Launch::Test(20), None, [1280, 720]),
         (Launch::Test(20), Some(&script), [1720, 928]),
     ] {
@@ -860,6 +873,26 @@ fn gameplay_studio_resolution_is_only_applied_to_interactive_matches() -> Result
         for channel in ["Sound", "Voice", "Score", "Music"] {
             assert!(ini.contains(&format!("{channel}Volume=0\n")));
         }
+    }
+    let uhd = LaunchSize::try_from([3840, 2160]).unwrap();
+    for (launch, flag) in [
+        (Launch::Map(uhd, LaunchMode::Exclusive), "yes"),
+        (Launch::Campaign(uhd, LaunchMode::Borderless), "no"),
+    ] {
+        let dir = tempfile::tempdir_in(game.path())?;
+        launch.write_profile(dir.path(), None)?;
+        let ini = fs::read_to_string(dir.path().join("VERA.INI"))?;
+        assert!(ini.contains("Windowed=no\nFullScreen=yes"));
+        assert!(ini.contains(&format!(
+            "GameResolution=3840x2160\nFullScreen=yes\nExclusiveFullscreen={flag}\n"
+        )));
+    }
+    let mut player = script;
+    player.size = [3840, 2160];
+    player.validate(20)?;
+    for invalid in [[3841, 2160], [3840, 2161]] {
+        player.size = invalid;
+        assert!(player.validate(20).is_err());
     }
     assert_eq!(
         fs::read(game.path().join("VERA.INI"))?,

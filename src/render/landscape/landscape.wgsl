@@ -6,8 +6,6 @@ struct SurfaceParams {
 };
 @group(2) @binding(1) var geo_field: texture_2d_array<f32>;
 @group(2) @binding(2) var geo_material: texture_2d_array<f32>;
-@group(2) @binding(3) var geo_marks: texture_2d<f32>;
-@group(2) @binding(4) var geo_sampler: sampler;
 @group(2) @binding(5) var<uniform> geo: SurfaceParams;
 
 fn geo_grain(grid:vec2f) -> vec3f {
@@ -32,22 +30,10 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     let cell=vec2i(input.map_cell);
     let dims=vec2f(textureDimensions(geo_field));
     let kind=u32(round(textureLoad(geo_field,cell,0,0).a*255.0));
-    if kind==0u || kind==5u || (input.fx_flags & 256u)!=0u {return art;}
-    // Same water atlas and contact edges as the water pass. Preserve a
-    // superset of the pixels that can participate in refraction for any
-    // recognition threshold, including at the edge of the explored area.
-    let wet_edges=(input.fx_flags>>9u)&15u;
-    // Isolated blue pixels of a shore TMP (small ripples and the tips
-    // of inset coves) may not be edge-connected in the refraction mask.
-    // Keep the authored water colour too, but leave dry sand repaintable.
-    if kind==4u && art.b>art.r+0.012 && art.b>=art.g {return art;}
-    if wet_edges!=0u {
-        let dims_water=textureDimensions(water_material);
-        if dims_water.x<=1u {return art;}
-        let sample_coord=vec2i(input.uv*vec2f(dims_water));
-        let wet_links=u32(round(textureLoad(water_material,sample_coord,0).r*255.0));
-        if (wet_links & wet_edges)!=0u {return art;}
-    }
+    if kind==0u {return art;}
+    // Artificial slopes, docks and mixed water cliffs stay authored.
+    if !tidal_kind(kind) && connected_water(input) {return art;}
+    if kind==5u && textureLoad(geo_field,cell,1,0).r<0.29 {return art;}
     let p=input.map_cell+geo_footprint(input.diamond,(input.fx_flags>>24u)&31u);
     // Anchor detail in the undistorted projected world plane so it
     // continues across virtual tiles, compound slopes and vertical faces.
@@ -82,8 +68,10 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     let cloud=variation*(warp.x*0.78+warp.y*0.70+(grass.a-0.5)*0.64);
     let speck=variation*(soil.a+select(stone.a,frost.a,biome==3u)-1.0);
     let paths=1.0-smoothstep(-0.55,1.25,signed.y+speck*0.7);
-    let coast=mix(signed.x,(shape.g*255.0-128.0)/32.0,0.89)+cloud*1.10+speck*0.65;
-    let beach=1.0-smoothstep(0.2,3.35,coast);
+    var bank=vec4f(5.0,0.5,0.5,0.5);
+    if signed.x < 3.95 {bank=coast_profile(absolute,signed.x,shape.g);}
+    let coast=bank.x;
+    let beach=1.0-smoothstep(0.06,2.54,coast);
     let rain=saturate(climate.y+beach*0.35+0.16*shape.a-max(level-3.0,0.0)*0.021);
     let dry=smoothstep(0.24,0.64,0.38-rain*0.4+cloud+speck*0.28+0.72*(0.5-edges.b));
     let soil_mask=saturate(max(dry,paths*0.95)+beach*0.66);
@@ -102,12 +90,9 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     albedo=mix(albedo,vec3f(0.34,0.43,0.50)+0.18*soil.rgb,puddles*0.76);
     let snow_albedo=frost.rgb*(1.0+0.05*cloud+scattered*0.055);
     albedo=mix(albedo,snow_albedo,snow);
-    // A noisy, continuous dry bank shared by both shore and ground TMPs.
-    // Keep the actual wet sand and foam just short of the water.
-    let grains=soil.rgb*0.65+0.35*stone.rgb;
-    let sand=select(grains*vec3f(1.24,1.12,0.96)+vec3f(0.09,0.07,0.04),grains*0.86,biome==3u);
-    let shelf=saturate(1.0-smoothstep(0.64,2.76,coast+scattered*0.43));
-    albedo=mix(albedo,sand,shelf*(1.0-0.91*snow));
+    if coast < 3.0 && tidal_kind(kind) {
+        albedo=bank_color(albedo,soil.rgb,stone.rgb,absolute,bank,biome,snow);
+    }
     if biome==3u && variation>0.0 {
         // Separate the large, crooked hot veins from fine cooling cracks.
         // Rotated octaves and a world-space warp avoid repeating identical
@@ -126,6 +111,7 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
         let lava=mix(vec3f(0.19,0.025,0.005),vec3f(0.98,0.21,0.015),heat);
         let core=vec3f(0.99,0.79,0.26+scattered*0.14);
         let molten=mix(lava,core,smoothstep(0.60,0.96,heat)*intensity);
+        let shelf=1.0-smoothstep(0.64,2.76,coast+scattered*0.43);
         let lava_weight=(1.0-snow)*(1.0-shelf)*(0.07+0.93*intensity)*saturate(variation*2.0);
         let cooled=(1.0-smoothstep(0.02,0.34,stone.a))*(0.20+0.34*(1.0-intensity));
         let groove=(1.0-smoothstep(0.024,0.47,crack))*(0.27+0.39*intensity);
@@ -163,17 +149,10 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
         let paved=mix(art*(1.0-0.17*rain*rain),snow_albedo,dust);
         let terminal=smoothstep(0.045,0.361,shape.b*(1.0+speck*0.48+0.24*scattered));
         albedo=mix(paved,albedo,max(turf,terminal));
-    } else if kind==4u {
-        // Wet pixels already returned via the water atlas. In the fringe
-        // retain the hand-drawn foam, without a grass-green rim on basalt.
-        let surf=1.0-smoothstep(0.12,1.04,signed.x+0.27*speck);
-        let spray=smoothstep(0.00,0.16,art.b-art.r)*saturate(2.1-2.2*luma);
-        let damp=mix(albedo,albedo*clamp(0.40+luma*0.77,0.48,0.97),surf);
-        albedo=mix(damp,art,spray);
     } else if (input.fx_flags >> 24u)!=0u {
         albedo*=clamp(0.95+0.07*luma,0.93,1.03);
     }
-    if kind!=3u && kind!=6u {
+    if kind!=3u && kind!=6u && kind!=5u {
         // Fade on both sides of a protected strip before a hard class
         // transition. The closest retained native pixels still meet.
         let native_dist=(edges.a*255.0-128.0)/32.0;
@@ -190,9 +169,7 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     let soft=mix(relief,1.0,bright*select(0.28,0.94,relief>1.0));
     albedo*=mix(soft,1.0,select(relief_art,0.70,kind==4u));
 
-    let mdims=vec2f(textureDimensions(geo_marks));
-    let markp=clamp(p*geo.climate.w,vec2f(0.5),mdims-0.5);
-    let tracks=textureSampleLevel(geo_marks,geo_sampler,markp/mdims,0.0);
+    let tracks=geo_ink(p*geo.climate.w);
     let compressed=mix(albedo*0.41,soil.rgb*0.54,0.30+0.53*snow);
     albedo=mix(albedo,compressed,tracks.r*(0.64+0.25*snow));
     albedo=mix(albedo,stone.rgb*0.30,tracks.g*0.83);

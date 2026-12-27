@@ -6,7 +6,7 @@ use std::fmt::Write;
 
 pub const SECTION: &str = "OreoTerrain";
 /// This limit is in resolved cell coordinates, not the dimensions in [Map].
-pub const MAX_GRID_SIDE: u16 = 512;
+pub const MAX_GRID_SIDE: u16 = 1024;
 
 #[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

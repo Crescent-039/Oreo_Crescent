@@ -65,6 +65,10 @@ fn vs_main(
     @builtin(vertex_index) idx: u32,
     instance: Instance,
 ) -> VertexOutput {
+    return tile_vertex(idx, instance);
+}
+
+fn tile_vertex(idx: u32, instance: Instance) -> VertexOutput {
     var quad_pos = array<vec2f, 6>(
         vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(0.0, 1.0),
         vec2f(0.0, 1.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0),
@@ -229,6 +233,12 @@ struct WaterMaskOutput {
 
 @fragment
 fn fs_water_mask(input: VertexOutput) -> WaterMaskOutput {
+    return terrain_mask(input, vec2f(-1.0));
+}
+
+// A negative coverage selects the authored tile mask. A procedural bank
+// supplies its own coverage and bathymetry in the same visibility contract.
+fn terrain_mask(input: VertexOutput, surface: vec2f) -> WaterMaskOutput {
     // Replay TMP coverage and Z in tile walk order. A dry cliff can
     // replace the water below it after passing the same depth test.
     let color = covered_color(input);
@@ -238,7 +248,9 @@ fn fs_water_mask(input: VertexOutput) -> WaterMaskOutput {
     let edges = (input.fx_flags >> 9u) & 15u; // FX_TERRAIN_WATER_EDGES
     let pure_water = (input.fx_flags & 256u) != 0u; // FX_TERRAIN_WATER
     var wet = pure_water;
-    if !pure_water && edges != 0u {
+    if surface.x >= 0.0 {
+        wet = surface.x > 0.5;
+    } else if !pure_water && edges != 0u {
         let texel = vec2i(input.uv * vec2f(textureDimensions(water_material)));
         let material = textureLoad(water_material, texel, 0).rg;
         let material_edges = u32(round(material.r * 255.0));
@@ -272,5 +284,6 @@ fn fs_water_mask(input: VertexOutput) -> WaterMaskOutput {
     let near = mix(input.shore_corners.x, input.shore_corners.y, st.x);
     let far = mix(input.shore_corners.z, input.shore_corners.w, st.x);
     // Visible shore water uses its own class so ripples can keep their opt-in.
-    return WaterMaskOutput(vec4f(select(0.875, 1.0, pure_water), mix(near, far, st.y), elevation, 1.0), tile_depth(input));
+    let depth = select(mix(near, far, st.y), surface.y, surface.x >= 0.0);
+    return WaterMaskOutput(vec4f(select(0.875, 1.0, pure_water), depth, elevation, 1.0), tile_depth(input));
 }

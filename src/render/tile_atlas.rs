@@ -26,6 +26,15 @@ use crate::util::lookup_hash::LookupMap;
 /// from bilinear filtering at tile boundaries.
 const TILE_PADDING: u32 = 1;
 
+/// Use the art family's actual length for rendering. Generator predicates
+/// intentionally use fixed stock lengths, which can overlap adjacent sets.
+pub(super) fn in_tileset(bounds: Option<TilesetBounds>, tile: u16) -> bool {
+    bounds.is_some_and(|range| {
+        tile.checked_sub(range.start)
+            .is_some_and(|offset| offset < range.count)
+    })
+}
+
 /// UV coordinates and rendering metadata for a tile within the atlas texture.
 #[derive(Debug, Clone, Copy)]
 pub struct TileUV {
@@ -106,15 +115,19 @@ impl TileAtlas {
     }
 
     pub(crate) fn is_water_surface(&self, tile_id: u16) -> bool {
-        self.water_surface_tiles.is_some_and(|bounds| {
-            tile_id
-                .checked_sub(bounds.start)
-                .is_some_and(|offset| offset < bounds.count)
-        })
+        in_tileset(self.water_surface_tiles, tile_id)
     }
 
     pub(crate) fn water_contacts(&self, key: TileKey) -> WaterContacts {
-        self.mixed_water.get(&key).copied().unwrap_or_default()
+        let Some(mut contacts) = self.mixed_water.get(&key).copied() else {
+            return WaterContacts::default();
+        };
+        // A recessed quay or a bend in a canal can be several connected
+        // TMPs away from the first full water cell.
+        if self.landscape.is_some() {
+            contacts.mixed_hops = 3;
+        }
+        contacts
     }
 
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -126,16 +139,13 @@ impl TileAtlas {
         images: &HashMap<TileKey, TileImage>,
         mixed: [Option<TilesetBounds>; 4],
         grid: &crate::map::terrain::TerrainGrid,
+        procedural: bool,
     ) -> Option<wgpu::TextureView> {
         let layout = batch.water_material_layout()?;
         let is_bridge = |tile_id: u16| {
-            mixed[2..].iter().flatten().any(|bounds| {
-                tile_id
-                    .checked_sub(bounds.start)
-                    .is_some_and(|offset| offset < bounds.count)
-            })
+            mixed[2..].iter().any(|&set| in_tileset(set, tile_id))
         };
-        let masks = super::water_material::build(images, self.water_surface_tiles, mixed);
+        let masks = super::water_material::build(images, self.water_surface_tiles, mixed, procedural);
         let size = self.depth_texture_view.texture().size();
         let (texels, dimensions) = if masks.is_empty() {
             (vec![[0u8; 2]], [1, 1])
@@ -154,7 +164,7 @@ impl TileAtlas {
                     key,
                     WaterContacts {
                         rows: material.contacts,
-                        bridge_foot: is_bridge(key.tile_id),
+                        mixed_hops: u8::from(is_bridge(key.tile_id)),
                     },
                 );
             }

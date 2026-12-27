@@ -627,7 +627,7 @@ pub(crate) fn spawn_wakes_for_frame(
         let (rx, ry, sub_x, sub_y, level) = world.to_cell_sub_z();
         let descriptor = AnimClassSpawnDescriptor {
             loop_count: 1,
-            draw_flags: WAKE_DRAW_FLAGS,
+            draw_flags: WAKE_DRAW_FLAGS | crate::sim::anim_class::AnimObject::MOVEMENT_WAKE,
             ..AnimClassSpawnDescriptor::new(wake_name, rx, ry, sub_x, sub_y, level)
         };
         if let Err(error) = spawn_anim_at_world(

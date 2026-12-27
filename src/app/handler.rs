@@ -328,7 +328,10 @@ impl App {
         let target = profile.display().clone();
         crate::app::display_target::center_windowed(&window, &displays, &target);
         window.set_fullscreen(Some(crate::app::display_target::fullscreen_for(
-            &displays, &target,
+            &displays,
+            &target,
+            window.current_monitor().or_else(|| window.primary_monitor()),
+            profile.exclusive_resolution(),
         )));
     }
 

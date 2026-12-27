@@ -543,7 +543,14 @@ impl App {
         // covers it and a windowed launch opens on it; a screen that is no
         // longer attached leaves both to the system.
         let fullscreen = (!capture && !hidden_spawn_window && options_profile.full_screen())
-            .then(|| super::display_target::fullscreen_for(&displays, options_profile.display()));
+            .then(|| {
+                super::display_target::fullscreen_for(
+                    &displays,
+                    options_profile.display(),
+                    host.event_loop().and_then(|event_loop| event_loop.primary_monitor()),
+                    options_profile.exclusive_resolution(),
+                )
+            });
         // A hidden run's window has a title of its own, so a second launch's
         // single-instance search (`util::single_instance`) finds the player's.
         let title = if capture {

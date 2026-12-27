@@ -28,7 +28,7 @@ pub(super) fn update(
     host: &SimHost,
     local: Option<&str>,
     unrestricted: bool,
-    objects: &super::draw_plan_lowering::PlannedObjects,
+    objects: &mut super::draw_plan_lowering::PlannedObjects,
     queue: &wgpu::Queue,
 ) {
     let (Some(rt), Some(frame)) = (host.presentation(), host.frame()) else {
@@ -41,6 +41,7 @@ pub(super) fn update(
     let viewer = local.and_then(|v| sim.interner().get(v));
     let contacts = objects.iter().filter_map(|plan| {
         let id = plan.parent.id;
+        let mut mover = None;
         let (x, y, z, contact) = if let Some([x, y, z]) = plan.effect_anchor {
             let effect = if plan.impact.is_some() {
                 Contact::Blast(id, [x, y])
@@ -53,17 +54,22 @@ pub(super) fn update(
         } else {
             let e = frame.object(id)?;
             if e.category() != EntityCategory::Unit
-                || !rolls(e.locomotor.as_ref().map(|m| m.active_kind()))
                 || e.on_bridge()
                 || e.on_carryall
                 || e.seen.translucent_fog_concealed
                 || e.seen.visual_character == 5
                 || !e.is_object_alive()
+                || e.sinking.is_active()
                 || e.is_warped_out()
                 || e.is_falling_down()
             {
                 return None;
             }
+            let kind = e.locomotor.as_ref()?.active_kind();
+            if !rolls(Some(kind)) && !matches!(kind, LocomotorKind::Ship | LocomotorKind::Hover) {
+                return None;
+            }
+            mover = Some((e, kind));
             let [x, y] = position_world_xy(&e.position);
             (x, y, e.place.world_z_leptons, Contact::Wheels(id, [x, y]))
         };
@@ -91,9 +97,48 @@ pub(super) fn update(
         }
         let floor =
             crate::util::lepton::ground_height_leptons(cell.level, cell.slope_type, x, y).ok()?;
+        if let Some((entity, kind)) = mover {
+            let water = cell.land_type == crate::rules::terrain_rules::LandType::Water.as_index();
+            if water {
+                let rules = &rt.resources.rules;
+                let object = sim.interner().object_type(entity.type_ref(), rules)?;
+                if object.underwater || !object.makes_wake(kind, rules) || !touches_ground(z, floor)
+                {
+                    return None;
+                }
+                return Some(Contact::Wake(id, [x, y]));
+            }
+            if !rolls(Some(kind)) {
+                return None;
+            }
+        }
         touches_ground(z, floor).then_some(contact)
     });
     surface.update(queue, sim.session().binary_frame(), contacts);
+    // Leave the animation in the simulation and replace only the stock
+    // moving-ship rings where a visible churn trail is actually present.
+    // Keep custom wakes, underwater effects and separate impact splashes.
+    if surface.has_trails(|id| sim.anim(id).is_some()) {
+        let name = &rt.resources.rules.general.wake.name;
+        if (name.eq_ignore_ascii_case("WAKE1") || name.eq_ignore_ascii_case("WAKE"))
+            && let Some(stock) = sim.interner().get(name)
+        {
+            objects.retain(|plan| {
+                let Some(anim) = sim.anim(plan.parent.id) else {
+                    return true;
+                };
+                if !anim.is_movement_wake()
+                    || anim.type_id() != stock
+                    || anim.draw_flags() != 0x600
+                    || anim.owner_entity().is_some()
+                {
+                    return true;
+                }
+                let p = anim.world_coord();
+                !surface.replaces_ring(plan.parent.id, [p.x, p.y])
+            });
+        }
+    }
 }
 
 #[cfg(all(test, tests_app_presentation_render))]

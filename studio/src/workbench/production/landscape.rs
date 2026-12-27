@@ -199,14 +199,20 @@ impl Composer {
                 "地图宽度",
                 spec["size"][0].to_string(),
                 "地图内部宽度。较大的地图更容易放下多个高台。",
-                Some((side, 224)),
+                Some((
+                    side,
+                    u64::from(vera20k_core::map::rmg::MapGeometry::MAX_INTERIOR),
+                )),
             );
             add(
                 "/size/1",
                 "地图高度",
                 spec["size"][1].to_string(),
                 "地图内部高度，以游戏格为单位。",
-                Some((side, 224)),
+                Some((
+                    side,
+                    u64::from(vera20k_core::map::rmg::MapGeometry::MAX_INTERIOR),
+                )),
             );
         }
         add(

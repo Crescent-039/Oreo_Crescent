@@ -20,7 +20,7 @@ mod preview;
 mod resolution;
 #[path = "scenario.rs"]
 mod scenario;
-use resolution::LaunchSize;
+use resolution::{LaunchMode, LaunchSize};
 
 const LIMIT: usize = 256 * 1024;
 const AUTHORING: &str = "studio.json";
@@ -647,11 +647,13 @@ impl Workspace {
                 map: String,
                 #[serde(default)]
                 size: LaunchSize,
+                #[serde(default)]
+                mode: LaunchMode,
             }
             let req: Play = serde_json::from_slice(body)?;
             ensure!(req.revision == doc.revision, "项目已更新，请重新读取后试玩");
             self.staged_check(&doc)?;
-            return self.launch(&doc, &req.map, preview::Launch::Map(req.size));
+            return self.launch(&doc, &req.map, preview::Launch::Map(req.size, req.mode));
         }
         if path == "/api/open" {
             return Ok(self.response(doc));

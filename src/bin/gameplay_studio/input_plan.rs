@@ -51,8 +51,8 @@ impl Script {
         };
         let [width, height] = self.size;
         ensure!(
-            (800..=2560).contains(&width) && (600..=1440).contains(&height),
-            "player resolution must be 800..2560 by 600..1440"
+            (800..=3840).contains(&width) && (600..=2160).contains(&height),
+            "player resolution must be 800..3840 by 600..2160"
         );
         ensure!(
             name(&self.plugin) && (1..=64).contains(&self.inputs.len()),
