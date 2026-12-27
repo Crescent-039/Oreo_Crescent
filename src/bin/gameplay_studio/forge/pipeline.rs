@@ -56,9 +56,32 @@ pub(super) fn proposal(
             "a baseline requires verify=true"
         );
     }
+    let verify_maps = || {
+        if report["verified"] != true {
+            return Ok(());
+        }
+        // A logical suite may have finished well before the last graphical
+        // trial. Bind both suites to a single view of each referenced map.
+        let logic = report["tests"]["scenarios"]
+            .as_object()
+            .into_iter()
+            .flat_map(|s| s.values());
+        let players = report["playerTests"]["cases"]
+            .as_array()
+            .into_iter()
+            .flatten();
+        next.verify_test_maps(ws, logic.chain(players))
+    };
+    verify_maps()?;
     if save {
-        assets::recheck(ws, &next, &p["edits"])?;
-        report["transaction"] = transaction::commit(ws, &base, &next)?;
+        let transaction = transaction::commit_checked(
+            ws,
+            &base,
+            &next,
+            |_| assets::recheck(ws, &next, &p["edits"]),
+            verify_maps,
+        )?;
+        report["transaction"] = transaction;
         report["saved"] = json!(true);
     }
     Ok(report)

@@ -96,6 +96,26 @@ impl Image {
         Ok(())
     }
 
+    /// Shared by source test suites and the commit guard. External game
+    /// maps are not part of the project revision. Reuse reads only within
+    /// one check, never across a long-running suite or a wait for the lock.
+    pub(super) fn verify_test_maps<'a>(
+        &self,
+        ws: &Workspace,
+        entries: impl IntoIterator<Item = &'a Value>,
+    ) -> Result<()> {
+        let mut maps = BTreeMap::new();
+        for case in entries {
+            self.verify_map_digest(
+                ws,
+                &mut maps,
+                field(case, "map")?,
+                field(case, "mapDigest")?,
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn read(ws: &Workspace) -> Result<Self> {
         let doc = Document::read(&ws.root)?;
         Self::with_document(ws, &doc)

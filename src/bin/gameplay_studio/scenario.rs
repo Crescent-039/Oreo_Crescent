@@ -23,6 +23,10 @@ pub(super) struct Trial {
     // observational on the simulation side and is never a headless test.
     #[serde(skip)]
     pub(super) player: Option<preview::controls::Script>,
+    // The acceptance runner pins one source map for every resolution.
+    // This expectation is internal, never supplied by a scenario author.
+    #[serde(skip)]
+    pub(super) expected_map: Option<String>,
     actors: BTreeMap<String, Actor>,
     #[serde(default)]
     actions: Vec<Action>,

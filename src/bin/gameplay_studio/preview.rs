@@ -190,8 +190,21 @@ impl Workspace {
         read_bounded(&path, 16 << 20)
     }
 
-    pub(super) fn prepare(&self, doc: &Document, id: &str) -> Result<tempfile::TempDir> {
+    pub(super) fn prepare(
+        &self,
+        doc: &Document,
+        id: &str,
+        expected_map: Option<&str>,
+    ) -> Result<tempfile::TempDir> {
         let bytes = self.map_bytes(id)?;
+        // Check exactly the bytes passed to offline_folder. A second lookup
+        // could observe a different game map than the one we actually stage.
+        if let Some(expected) = expected_map {
+            ensure!(
+                vera20k_core::util::sha256::sha256_hex(&bytes) == expected,
+                "conflict: map {id} changed while preparing player input"
+            );
+        }
         let tmp = self.offline_folder(&bytes)?;
         let dir = tmp.path();
         let project = dir.join("Mods").join(&self.name);
@@ -304,7 +317,7 @@ impl Workspace {
         campaign: bool,
     ) -> Result<Value> {
         self.ready_to_launch()?;
-        let tmp = self.prepare(doc, id)?;
+        let tmp = self.prepare(doc, id, plan.and_then(|v| v.expected_map.as_deref()))?;
         let plugins = doc
             .plugins
             .iter()

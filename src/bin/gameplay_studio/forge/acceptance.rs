@@ -155,6 +155,7 @@ fn one(ws: &mut Workspace, raw: &Value, file: &str, brief: bool) -> Result<Value
         ws.task.progress(file, runs.len(), c.resolutions.len())?;
         let mut trial = c.trial()?;
         trial.player = Some(c.script(size));
+        trial.expected_map = Some(map.clone());
         let result = ws.run_plan(&spec, None, trial);
         let row = match result {
             Ok(r) => {
@@ -218,6 +219,9 @@ pub(super) fn suite(ws: &mut Workspace, img: &Image) -> Result<Value> {
     } else {
         "inconclusive"
     };
+    if status == "passed" {
+        img.verify_test_maps(ws, &cases)?;
+    }
     Ok(
         json!({"revision":img.revision(),"acceptance":img.acceptance(),"ok":status=="passed",
        "status":status,"passed":passed,"total":cases.len(),"cases":cases}),
@@ -249,6 +253,9 @@ pub(super) fn run(ws: &Workspace, p: &Value, single: bool) -> Result<Value> {
         suite(&mut staged, &img)?
     };
     transaction::snapshot(ws, &rev)?;
+    if single && out["ok"] == true {
+        img.verify_test_maps(ws, [&out])?;
+    }
     out["revision"] = json!(rev);
     Ok(out)
 }

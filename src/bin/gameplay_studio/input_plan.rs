@@ -97,7 +97,10 @@ impl Script {
                 "input {n}: hidden checks cannot assert widget state"
             );
             ensure!(
-                e.arg.is_none() || e.command.is_some() && matches!(op, "click" | "drag" | "key"),
+                e.arg.is_none()
+                    || e.enabled != Some(false)
+                        && e.command.is_some()
+                        && matches!(op, "click" | "drag" | "key"),
                 "input {n}: arg requires a submitted command"
             );
             ensure!(
@@ -125,5 +128,34 @@ impl Script {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn disabled_input_checks_bindings_but_cannot_assert_a_submitted_argument() {
+    for op in ["key", "click", "drag"] {
+        let mut step = serde_json::json!({"frame":1, "op":op, "widget":"button", "enabled":false, "command":"fire"});
+        if op == "key" {
+            step["key"] = serde_json::json!("F");
+        }
+        if op == "drag" {
+            step["to"] = serde_json::json!([25, 30]);
+        }
+        let mut script: Script = serde_json::from_value(serde_json::json!({
+            "plugin":"test.main","size":[1280,720],"inputs":[step]
+        }))
+        .unwrap();
+        script.validate(2).unwrap();
+        script.inputs[0].arg = Some(0);
+        assert!(
+            script
+                .validate(2)
+                .unwrap_err()
+                .to_string()
+                .contains("arg requires a submitted command")
+        );
+        script.inputs[0].enabled = Some(true);
+        script.validate(2).unwrap();
     }
 }

@@ -309,7 +309,7 @@ pub(super) fn suite(ws: &Workspace, data: &Path, p: &Value, image: &Image) -> Re
                 suites.insert(
                     name.to_owned(),
                     json!({"ok":v["ok"],"frames":v["observedFrame"],
-                    "mapDigest":v["state"]["mapDigest"],"hash":v["state"]["hash"],
+                    "map":trial.map,"mapDigest":v["state"]["mapDigest"],"hash":v["state"]["hash"],
                     "seed":v["state"]["seed"],"timing":v["state"]["timing"],
                     "actions":v["actions"],"assertions":v["assertions"],
                     "traceHash":v["observedEvents"]["streamHash"], "observed":v["observedEvents"]["observed"],
@@ -327,6 +327,9 @@ pub(super) fn suite(ws: &Workspace, data: &Path, p: &Value, image: &Image) -> Re
         }
     }
     ensure!(total != 0, "no acceptance scenarios");
+    if ok {
+        image.verify_test_maps(ws, suites.values())?;
+    }
     ensure!(
         Image::read(ws)?.revision() == base,
         "conflict: project changed while running tests"

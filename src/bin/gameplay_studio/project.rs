@@ -916,7 +916,13 @@ mod tests {
         fs::write(sub.join("test.map"), b"map content").unwrap();
         let mut zip = zip::ZipArchive::new(File::open(w.export().unwrap()).unwrap()).unwrap();
         assert_eq!(zip.by_name("Maps/arena/test.map").unwrap().size(), 11);
-        let tmp = w.prepare(&doc, "sample/breakwater.map").unwrap();
+        assert!(
+            w.prepare(&doc, "sample/breakwater.map", Some("different"))
+                .unwrap_err()
+                .to_string()
+                .contains("conflict: map")
+        );
+        let tmp = w.prepare(&doc, "sample/breakwater.map", None).unwrap();
         assert_eq!(
             fs::read_to_string(base.path().join("spawn.ini")).unwrap(),
             "[Settings]\nPlayerCount=2\n"

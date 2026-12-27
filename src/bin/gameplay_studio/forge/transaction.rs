@@ -131,9 +131,6 @@ pub(super) fn snapshot(ws: &Workspace, base: &str) -> Result<Image> {
     );
     Ok(current)
 }
-pub(super) fn commit(ws: &Workspace, a: &Image, b: &Image) -> Result<Value> {
-    commit_with_journal(ws, a, b, |_| Ok(()))
-}
 /// A coordinator can persist its recovery handle *before* publishing any files.
 /// A failed callback leaves the project unchanged.
 pub(super) fn commit_with_journal(
@@ -141,6 +138,18 @@ pub(super) fn commit_with_journal(
     a: &Image,
     b: &Image,
     prepared: impl FnOnce(&str) -> Result<()>,
+) -> Result<Value> {
+    commit_checked(ws, a, b, prepared, || Ok(()))
+}
+
+/// Recheck evidence with the lock held and after publishing all files.
+/// A change during the write uses the same rollback path as a stale project.
+pub(super) fn commit_checked(
+    ws: &Workspace,
+    a: &Image,
+    b: &Image,
+    prepared: impl FnOnce(&str) -> Result<()>,
+    recheck: impl Fn() -> Result<()>,
 ) -> Result<Value> {
     let _lock = lock(ws)?;
     let base = a.revision();
@@ -178,8 +187,9 @@ pub(super) fn commit_with_journal(
     let mut paths = modified.into_iter().collect::<Vec<_>>();
     paths.sort_by_key(|k| k.ends_with("/plugin.toml"));
     snapshot(ws, &base)?;
+    recheck()?;
     write_set(ws, a, b, &paths).with_context(|| format!("transaction {key}"))?;
-    if let Err(err) = snapshot(ws, &next) {
+    if let Err(err) = snapshot(ws, &next).and_then(|_| recheck()) {
         rollback(ws, b, a, &paths)
             .with_context(|| format!("concurrent edits, see journal {key}"))?;
         return Err(err);
@@ -349,4 +359,49 @@ pub(super) fn describe() -> Value {
             "asset":"plugin,name,base64,expected? (declare new, or replace a declared resource by previous sha256)",
             "scenario":"name,scenario (add only, existing acceptance cannot be edited)"},
         "example":{"op":"set","target":"lab.arc/abilities/Arc","path":"/cost/attributes/charge","expected":30,"value":40}})
+}
+
+#[cfg(test)]
+#[test]
+fn verified_commit_rechecks_external_maps_and_reverts_publication_on_drift() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("Mods/MapGuard");
+    create_project(&root)?;
+    let exe = temp.path().join("Oreo.exe");
+    fs::write(&exe, b"offline test stub")?;
+    let ws = Workspace::open(&root, Some(&exe), false)?;
+    let maps = temp.path().join("Maps");
+    fs::create_dir(&maps)?;
+    let route = maps.join("route.map");
+    let bytes = ws.map_bytes("sample/breakwater.map")?;
+    let base = Image::read(&ws)?;
+    let mut next = base.clone();
+    next.put("Maps/extra.map".into(), bytes.clone().into())?;
+    let added = root.join("Maps/extra.map");
+    let evidence = json!({"map":"game/route.map","mapDigest":sha256_hex(&bytes)});
+    let other = json!({"map":"project/extra.map","mapDigest":sha256_hex(&bytes)});
+    for during_write in [false, true] {
+        fs::write(&route, &bytes)?;
+        fs::write(maps.join("unrelated.map"), b"unused")?;
+        let guard = || next.verify_test_maps(&ws, [&evidence, &other]);
+        guard()?;
+        let failure = commit_checked(
+            &ws,
+            &base,
+            &next,
+            |_| Ok(()),
+            || {
+                if added.exists() == during_write {
+                    fs::write(&route, b"changed")?;
+                }
+                guard()
+            },
+        )
+        .unwrap_err();
+        assert!(failure.to_string().contains("conflict: map"), "{failure:#}");
+        assert_eq!(fs::read(&route)?, b"changed");
+        assert!(!added.exists());
+        assert_eq!(Image::read(&ws)?.revision(), base.revision());
+    }
+    Ok(())
 }
