@@ -14,7 +14,7 @@
 2. 在风格页点击草甸河谷、积雪苔原、浅滩海岸、风蚀荒原或熔岩山地。新建地图时，苔原使用雪地地块，其余使用温带地块。工坊默认是晴天。点击「天气」切换，或到参数页输入周期和湿度。
 3. 核对候选数量、选中种子、资源差、可建范围、坡面和起点示意图。点图可放大。示意图用于查看布局，实机材质请在游戏中检查。没有通过检查的候选时，查看明细，按原因调宽地图、减少高台或更换种子。
 4. 确认写入 `Maps/Watershed01.map` 等新文件。按 `F5` 或点击「试玩」，选中写入的地图和分辨率进入隔离单机。默认分辨率是 1920×1080，已保存的偏好优先。
-5. 若要只换外观，回到「地形与地图」，选中项目地图，点击「地表换肤」。这里切换风格会保留地图原来的战区、地形、实体和任务。选择关闭可停用此地图的程序地表。同一会话内可撤销最后一次未被后续编辑覆盖的写入。
+5. 若要只换外观，回到「地形与地图」，选中项目地图，点击「地表换肤」。这里切换风格会保留地图原来的战区、地形、实体和任务。选择关闭可停用此地图的程序地表。保存关闭状态后，重新打开再选择原风格会恢复原有参数与 DDS 名称。同一会话内可撤销最后一次未被后续编辑覆盖的写入。
 
 [双桥河谷配方](../../examples/forge/maps/watershed.json) 预设四季循环。`landform` 和 `surface` 可单独使用。常规地图省略这两项，已存在的地图省略 `[OreoTerrain]` 或设置 `Enabled=no` 后使用原有绘制路径。
 
@@ -78,7 +78,7 @@ Scars=yes
 打开一个独立项目，调用 `map.describe` 获取 `examples.watershed`。两项新增方法均可在本地服务中调用，预览本身不会写入项目。
 
 - `map.search` 传入 `name`、`spec`，可指定 `base` 和 `attempts`，候选数为 1–8，默认 3。文件名不带扩展名。每次用 16 位种子加 40503 并回绕。通过约束的候选按不连通的玩家对数、缺少可达矿的起点数、矿量差、建造格差与矿距差之和、路线长度差依次从小到大比较，同分取第一份。无合格候选时查看 `attempts[].error`。
-- `map.surface` 指定 `map` 或 `spec` 之一，另传完整 `surface` 对象。`surface: null` 关闭材质。源为配方、子目录或非 `.map` 文件时还需给新的 `name`。原地换肤建议同时绑定 `base` 和地图 `expected` 摘要。可用 `includeBase64: true` 获取实际地图字节。只重写地表设置段，原始正文、地块包、单位和触发器保留。
+- `map.surface` 指定 `map` 或 `spec` 之一，另传完整 `surface` 对象。`surface: null` 仅关闭材质。`map.analyze` 用 `pausedSurface` 返回暂停的有效参数。原地重复套用相同配置时，`ok` 为 `false`，`report.unchanged` 为 `true` 且 `edit` 为空，请跳过提交。源为配方、子目录或非 `.map` 文件时还需给新的 `name`。原地换肤建议同时绑定 `base` 和地图 `expected` 摘要。可用 `includeBase64: true` 获取实际地图字节。只重写地表设置段，原始正文、地块包、单位和触发器保留。
 - 使用 `project.plan` 绑定返回的 `base` 和 `edit`，用 `project.probe` 在候选上执行 `map.playability`。检查每条命令的 `ok`、`replayVerified` 和地图摘要。通过后再 `project.apply`，保留 `transaction.undo` 供 `project.undo` 使用。地图或工程变化后需重做预览。
 
 换肤和区域编辑复用严格的文本检查。带签名段、外部包含、重复受控段、未知地表标签、带 BOM、未以换行结尾或无法安全改写的地图会返回错误。读写范围和实际通行验证见[局部改图与实测](forge-cartography.md)。
@@ -91,4 +91,4 @@ Scars=yes
 python -m tools.forge_examples.landscape --studio ..\OreoStudio.exe --data D:\GameData --artifacts ..\StudioOutput\RiverCheck01
 ```
 
-示例创建独立空项目，先拒绝不可行的限步路线，再从三个候选中选择地图。两辆坦克分别过桥，基地车跨岸，两方各自采矿，最后摧毁一座桥并绕行。六项均执行单机模拟和回放验证。随后写入地图、换肤、撤销两次、检查项目逐文件摘要。输出的 `BothBanks.map`、`recipe.json`、`terrain.png`、`search.json`、`playability.json` 和 `summary.json` 独立保留。这里验证实际玩家指令及其重放，画面效果仍需通过工坊试玩或图形测试验证。
+示例创建独立空项目，先拒绝不可行的限步路线，再从三个候选中选择地图。两辆坦克分别过桥，基地车跨岸，两方各自采矿，最后摧毁一座桥并绕行。六项均执行单机模拟和回放验证。随后写入地图、换肤、关闭并重读配置、核对重启用的预览、依次撤销三次，最后检查项目逐文件摘要。输出的 `BothBanks.map`、`recipe.json`、`terrain.png`、`search.json`、`playability.json` 和 `summary.json` 独立保留。这里验证实际玩家指令及其重放，画面效果仍需通过工坊试玩或图形测试验证。

@@ -128,6 +128,12 @@ impl<'a> Source<'a> {
             {
                 let (key, value) =
                     parts(s).with_context(|| format!("[{name}] at byte {offset}"))?;
+                if name == vera20k_core::map::landscape::SECTION {
+                    ensure!(
+                        !keys.iter().any(|k: &&str| k.eq_ignore_ascii_case(key)),
+                        "duplicate [{name}] key {key}"
+                    );
+                }
                 ensure!(keys.insert(key), "duplicate [{name}] key {key}");
                 if name.ends_with("Pack") || name == "IsoMapPack5" {
                     number_key(key)?;
@@ -286,11 +292,8 @@ impl<'a> Source<'a> {
     /// Keep comments and reject unknown settings rather than discarding them.
     pub(super) fn surface(&self, surface: Option<&Surface>) -> Result<Vec<u8>> {
         use vera20k_core::map::landscape::SECTION;
-        let text = match surface {
-            Some(s) => s.section().map_err(|e| anyhow!("surface: {e}"))?,
-            None => format!("[{SECTION}]\nEnabled=no\n"),
-        };
         let mut body = Vec::new();
+        let mut switched = false;
         for line in self.body(SECTION).split_inclusive(|&v| v == b'\n') {
             if code(line).is_empty() {
                 body.extend_from_slice(line);
@@ -320,12 +323,34 @@ impl<'a> Source<'a> {
                 ),
                 "cannot safely replace unknown [{SECTION}] key {key}"
             );
+            if surface.is_none() {
+                // Disabling a style must not replace its materials, custom
+                // spelling, line endings, comments or any of its parameters.
+                if key.eq_ignore_ascii_case("Enabled") {
+                    let (_, value) = parts(line)?;
+                    let eq = line.iter().position(|&b| b == b'=').context("Enabled value")?;
+                    let at = line.len() - line[eq + 1..].trim_ascii_start().len();
+                    body.extend_from_slice(&line[..at]);
+                    body.extend_from_slice(b"no");
+                    body.extend_from_slice(&line[at + value.len()..]);
+                    switched = true;
+                } else {
+                    body.extend_from_slice(line);
+                }
+                continue;
+            }
             if let Some(i) = line.iter().position(|&b| b == b';') {
                 body.extend_from_slice(&line[i..]);
             }
         }
-        for line in text.lines().skip(1) {
-            self.line(&mut body, line);
+        if let Some(s) = surface {
+            let text = s.section().map_err(|e| anyhow!("surface: {e}"))?;
+            for line in text.lines().skip(1) {
+                self.line(&mut body, line);
+            }
+        } else if !switched {
+            // Missing section or Enabled key already means off.
+            return Ok(self.bytes.to_vec());
         }
         self.splice(&BTreeMap::from([(SECTION, body)]))
     }

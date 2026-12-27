@@ -196,7 +196,7 @@ fn preview(ws: &Workspace, data: Option<&Path>, p: &Value, operation: &str) -> R
         .map(|_| field(p, "expected"))
         .transpose()?;
     let dir = resolve_terrain(ws, data)?;
-    let generated = produce(
+    let mut generated = produce(
         &image,
         dir.as_deref(),
         &source,
@@ -210,6 +210,15 @@ fn preview(ws: &Workspace, data: Option<&Path>, p: &Value, operation: &str) -> R
         "sourceSha256":generated.source_sha,"operation":operation,"options":options,"resultSha256":result_sha}});
     if replace {
         edit["expected"] = json!(generated.source_sha);
+    }
+    // An unchanged source can still be copied to a new destination. Only
+    // an in-place update would be rejected as an empty transaction.
+    if replace && operation == "surface" && generated.source_sha == result_sha {
+        generated.report["ok"] = json!(false);
+        generated.report["unchanged"] = json!(true);
+        generated.report["issues"]
+            .as_array_mut().context("map report")?
+            .push(json!("Surface settings are already applied."));
     }
     let ok = generated.report["ok"] == true;
     let mut reply = json!({"ok":ok,"saved":false,"base":base,"map":output,"replace":replace,
@@ -318,6 +327,11 @@ pub(super) fn populate_scenery(
     Ok(result)
 }
 
+fn surface_fits(map: &MapFile) -> bool {
+    use vera20k_core::map::landscape::MAX_GRID_SIDE;
+    map.cells.iter().all(|c| c.rx < MAX_GRID_SIDE && c.ry < MAX_GRID_SIDE)
+}
+
 fn produce(
     image: &content::Image,
     data: Option<&Path>,
@@ -377,7 +391,21 @@ fn produce(
     let Some(region) = region else {
         let surface: Option<Surface> =
             serde_json::from_value(opts["surface"].clone()).context("surface")?;
-        let output = physical::Source::parse(&bytes)?.surface(surface.as_ref())?;
+        let proposed = physical::Source::parse(&bytes)?.surface(surface.as_ref())?;
+        if surface.as_ref().is_some_and(|s| s.strength != 0) {
+            use vera20k_core::map::landscape::MAX_GRID_SIDE;
+            ensure!(
+                surface_fits(&original),
+                "terrain grid exceeds {MAX_GRID_SIDE} cells per side"
+            );
+        }
+        // Even a non-canonical input with an identical style is a no-op.
+        // Always run strict physical validation before choosing its bytes.
+        let output = if Surface::parse(&original.ini).as_ref() == Ok(&surface) {
+            bytes
+        } else {
+            proposed
+        };
         let decoded = MapFile::from_bytes(&output).context("read resurfaced map")?;
         ensure!(
             Surface::parse(&decoded.ini).map_err(|e| anyhow!("surface: {e}"))? == surface,

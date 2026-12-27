@@ -67,10 +67,16 @@ impl Composer {
                 !c.name.contains('/') && !c.expected.is_empty(),
                 "只支持 Maps 根目录中的地图。"
             );
-            if d.info["surface"].is_object() {
+            let active = d.info["surface"].is_object();
+            if active {
                 c.draft["surface"] = d.info["surface"].clone();
+            } else if d.info["pausedSurface"].is_object() {
+                c.draft["surface"] = d.info["pausedSurface"].clone();
             }
             c.draft["seed"] = json!(int(&c.draft["surface"]["seed"]));
+            if !active {
+                c.choose("off")?;
+            }
         } else {
             let maps = arr(&d.index()["maps"]);
             c.name = (1..=maps.len() + 1)
@@ -678,7 +684,9 @@ impl Desk {
                 "点击切换。调整参数中可设置周期和湿度。",
             );
         }
-        if v["ok"] == false {
+        if report["unchanged"] == true {
+            p.body("这张地图已经使用相同的地表设置，无需写入。可选择其他风格或调整参数。");
+        } else if v["ok"] == false {
             let cause = arr(&v["attempts"])
                 .iter()
                 .find_map(|v| v["error"].as_str())
@@ -844,6 +852,18 @@ mod tests {
         assert_eq!(c.draft["landform"]["rocks"], 16);
         assert_eq!(c.draft["surface"]["snow"], 22);
         assert_eq!(c.draft["landform"]["river"]["bend"], 5);
+    }
+
+    #[test]
+    fn previously_disabled_map_retains_layers_and_climate_after_reopening() {
+        let mut d = maps();
+        let layer = json!({"layers":{"rock":"ridge.dds"},"weather":"rain","biome":"coast","seed":333,"scale":80});
+        d.info =
+            json!({"map":"project/Shore.map","base":"rev1","sha256":"old","pausedSurface":layer});
+        let mut c = Composer::create(&d, true).unwrap();
+        assert!(c.request("rev1").unwrap()["surface"].is_null());
+        c.choose("coast").unwrap();
+        assert_eq!(c.request("rev1").unwrap()["surface"], layer);
     }
 
     #[test]

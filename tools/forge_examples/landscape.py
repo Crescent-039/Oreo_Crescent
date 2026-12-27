@@ -122,15 +122,25 @@ def demonstrate(call, folder, project):
     second = call("project.apply", tx2)["transaction"]
     require(target.read_bytes() == altered, "Style commit differs from preview")
     call("project.plan", dict(base=second["revision"], edits=[changed["edit"]]), reject=True)
+    same = call("map.surface", dict(map=MAP_ID, surface=style, expected=changed["sha256"]))
+    require(not same["ok"] and same["report"]["unchanged"] and same["edit"] is None,
+            "An unchanged style should not offer an empty transaction")
     off = call("map.surface", dict(map=MAP_ID, surface=None, expected=changed["sha256"]))
     require(off["ok"] and not off["report"].get("surface"), "Could not turn off the style")
+    third = call("project.apply", plan(call, second["revision"], [off["edit"]]))["transaction"]
+    paused = call("map.analyze", dict(map=MAP_ID))["pausedSurface"]
+    require(paused == changed["report"]["surface"], "Paused style lost its settings")
+    resumed = call("map.surface", dict(map=MAP_ID, surface=paused, expected=off["sha256"]))
+    require(resumed["sha256"] == changed["sha256"], "Re-enabled style changed its parameters")
+    call("project.undo", dict(base=third["revision"], undo=third["undo"]))
+    require(target.read_bytes() == altered, "Undo did not restore the enabled style")
     call("project.undo", dict(base=second["revision"], undo=second["undo"]))
     require(target.read_bytes() == raw, "Could not restore the original map")
     call("project.undo", dict(base=first["revision"], undo=first["undo"]))
     require(hashes(project) == original and call("project.index")["revision"] == base,
             "Undo left files or changes in the project")
     return dict(seed=recipe["seed"], sha256=digest, valid=len(playable), tested=len(checks()),
-                verifiedReplays=results["passed"], styleSha256=changed["sha256"], restored=True)
+                verifiedReplays=results["passed"], styleSha256=changed["sha256"], resumed=True, restored=True)
 
 
 def main():

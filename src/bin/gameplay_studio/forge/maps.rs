@@ -374,6 +374,8 @@ fn inspect(map: &MapFile, stock: Option<&Catalog>, limits: &Limits, bytes: &[u8]
     report["theater"] = json!(map.header.theater);
     if let Some(style) = Surface::parse(&map.ini).map_err(|e| anyhow!("surface: {e}"))? {
         report["surface"] = json!(style);
+    } else if let Ok(Some(paused)) = Surface::configured(&map.ini) {
+        report["pausedSurface"] = json!(paused);
     }
     report["size"] = json!([map.header.local_width, map.header.local_height]);
     report["players"] = json!(starts.len());
