@@ -86,11 +86,13 @@ pub(super) fn save(ws: &Workspace, plan: &mut Plan, op: &str, mut event: Value) 
     ensure!(bytes.len() <= MAX_PLAN, "roadmap exceeds 4 MiB");
     decode(&bytes, &ws.name, &plan.id)?;
     if let Some(expected) = &plan.original {
-        ensure!(
-            plain(&path)?.is_file() && sha256_hex(&read_bounded(&path, MAX_PLAN)?) == *expected,
-            "conflict: roadmap changed outside Studio"
-        );
-        journal::replace(&path, &bytes)?;
+        journal::replace_checked(&path, &bytes, || {
+            ensure!(
+                sha256_hex(&read_bounded(&path, MAX_PLAN)?) == *expected,
+                "conflict: roadmap changed outside Studio"
+            );
+            Ok(())
+        })?;
     } else {
         storage::publish(&path, &bytes)?;
     }

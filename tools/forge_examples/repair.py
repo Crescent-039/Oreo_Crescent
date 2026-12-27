@@ -167,13 +167,14 @@ def exercise(studio, game, data, folder, sample, fault, check_baseline=False):
                     record.write_bytes(snapshot + b"\n")
                 try:
                     error = call("repair.propose", args, reject=True)
-                    if fault_kind == "damaged":
-                        require("quality receipt damaged" in str(error), "unexpected baseline error")
+                    reason = f"quality receipt {fault_kind}"
+                    require(reason in str(error), f"unexpected baseline error: {error}")
                     still = call("repair.status", ident)
                     require(still["phase"] == "waiting" and still["version"] == t["version"]
                             and not still["options"] and still["attempt"] == 0,
                             "failed baseline check consumed a candidate")
-                    rejections.append(dict(reason=fault_kind, rejected=True, used=still["attempt"]))
+                    rejections.append(dict(reason=fault_kind, rejected=True, used=still["attempt"],
+                                           diagnostic=reason))
                 finally:
                     if fault_kind == "missing":
                         saved.rename(record)

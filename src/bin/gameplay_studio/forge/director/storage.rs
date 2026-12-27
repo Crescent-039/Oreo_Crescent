@@ -317,11 +317,13 @@ impl Record {
             "conflict: director directory changed"
         );
         if let Some(before) = &self.before {
-            ensure!(
-                &read_bounded(&self.path, MAX_GOAL_BYTES)? == before,
-                "conflict: goal changed outside the coordinator"
-            );
-            journal::replace(&self.path, &bytes)?;
+            journal::replace_checked(&self.path, &bytes, || {
+                ensure!(
+                    &read_bounded(&self.path, MAX_GOAL_BYTES)? == before,
+                    "conflict: goal changed outside the coordinator"
+                );
+                Ok(())
+            })?;
         } else {
             publish(&self.path, &bytes)?;
         }

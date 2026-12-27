@@ -7,11 +7,21 @@ use std::time::Duration;
 /// it only reads for a few milliseconds. Keep the already flushed temp file
 /// and retry the rename. Never truncate the last good record or rerun a step.
 pub(super) fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+    replace_checked(path, bytes, || Ok(()))
+}
+
+/// Callers with an expected revision must compare it immediately before
+/// each rename. Another writer may change or remove it during a retry.
+pub(super) fn replace_checked(
+    path: &Path,
+    bytes: &[u8],
+    check: impl Fn() -> Result<()>,
+) -> Result<()> {
     let parent = path.parent().context("record needs a directory")?;
     let mut task = tempfile::NamedTempFile::new_in(parent)?;
     task.write_all(bytes)?;
     task.as_file().sync_all()?;
-    publish(task, path, std::thread::sleep).with_context(|| {
+    publish(task, path, check, std::thread::sleep).with_context(|| {
         format!(
             "cannot replace workflow record {}",
             path.file_name().unwrap_or_default().to_string_lossy()
@@ -22,6 +32,7 @@ pub(super) fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
 fn publish(
     mut staged: tempfile::NamedTempFile,
     path: &Path,
+    check: impl Fn() -> Result<()>,
     mut pause: impl FnMut(Duration),
 ) -> Result<()> {
     // A periodic reader may leave the destination open for a rename
@@ -43,6 +54,7 @@ fn publish(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
+        check()?;
         match staged.persist(path) {
             Ok(_) => return Ok(()),
             Err(e) => {
@@ -94,10 +106,15 @@ mod tests {
         let mut next = tempfile::NamedTempFile::new_in(temp.path())?;
         next.write_all(b"replacement")?;
         next.as_file().sync_all()?;
-        publish(next, &path, |_| {
-            assert_eq!(fs::read(&path).unwrap(), b"previous");
-            drop(reader.take());
-        })?;
+        publish(
+            next,
+            &path,
+            || Ok(()),
+            |_| {
+                assert_eq!(fs::read(&path).unwrap(), b"previous");
+                drop(reader.take());
+            },
+        )?;
         assert!(reader.is_none());
         assert_eq!(fs::read(&path)?, b"replacement");
         assert_eq!(fs::read_dir(temp.path())?.count(), 1);
@@ -114,14 +131,57 @@ mod tests {
         let mut staged = tempfile::NamedTempFile::new_in(temp.path())?;
         staged.write_all(b"after")?;
         let mut elapsed = Duration::ZERO;
-        publish(staged, &path, |wait| {
-            elapsed += wait;
-            if (90..107).contains(&elapsed.as_millis()) {
-                drop(reader.take());
-            }
-        })?;
+        publish(
+            staged,
+            &path,
+            || Ok(()),
+            |wait| {
+                elapsed += wait;
+                if (90..107).contains(&elapsed.as_millis()) {
+                    drop(reader.take());
+                }
+            },
+        )?;
         assert!(reader.is_none());
         assert_eq!(fs::read(&path)?, b"after");
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn journal_preserves_an_external_edit_or_removal_during_retry() -> Result<()> {
+        for remove in [false, true] {
+            let temp = tempfile::tempdir()?;
+            let path = temp.path().join("plan.json");
+            replace(&path, b"original")?;
+            let mut reader = Some(pin(&path)?);
+            let mut next = tempfile::NamedTempFile::new_in(temp.path())?;
+            next.write_all(b"planned")?;
+            let result = publish(
+                next,
+                &path,
+                || {
+                    ensure!(read_bounded(&path, 128)? == b"original", "changed plan");
+                    Ok(())
+                },
+                |_| {
+                    drop(reader.take().expect("one blocked rename"));
+                    if remove {
+                        fs::remove_file(&path).unwrap();
+                    } else {
+                        fs::write(&path, b"external").unwrap();
+                    }
+                },
+            );
+            assert!(reader.is_none());
+            assert!(result.is_err());
+            if remove {
+                assert!(!path.try_exists()?);
+            } else {
+                assert_eq!(fs::read(&path)?, b"external");
+            }
+            assert_eq!(fs::read_dir(temp.path())?.count(), usize::from(!remove));
+        }
         Ok(())
     }
 
@@ -135,7 +195,7 @@ mod tests {
         let mut next = tempfile::NamedTempFile::new_in(temp.path())?;
         next.write_all(b"new")?;
         let mut delay = Duration::ZERO;
-        let e = publish(next, &path, |d| delay += d).unwrap_err();
+        let e = publish(next, &path, || Ok(()), |d| delay += d).unwrap_err();
         assert!(matches!(
             e.downcast_ref::<std::io::Error>().unwrap().raw_os_error(),
             Some(5 | 32 | 33)
