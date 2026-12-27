@@ -98,8 +98,9 @@ impl Wakes {
         }
     }
 
-    // Check the *painted* propeller corridor, including the last turn.
-    // A splash elsewhere still uses authored sprites, even on the same tile.
+    // Locomotor rings may become visible after the hull has moved on.
+    // Match the full painted propeller corridor, including recent turns.
+    // The caller excludes sinking and debris by animation provenance.
     pub(in crate::render::landscape) fn covers(&self, xy: [i32; 2]) -> bool {
         if xy.iter().any(|v| *v < 0) {
             return false;
@@ -316,6 +317,11 @@ mod tests {
         assert!(!w.covers([-1, p]));
         assert!(w.replace_ring(19, [p + 40, p]));
         assert!(!w.replace_ring(20, [p + 40, p + 180]));
+        w.begin(19);
+        w.rasterize(19);
+        assert!(!w.points.is_empty());
+        assert!(w.replace_ring(19, [p + 40, p]));
+        assert!(w.replace_ring(22, [p + 40, p]));
         w.begin(100);
         w.rasterize(100);
         assert!(w.replace_ring(19, [p + 40, p]));

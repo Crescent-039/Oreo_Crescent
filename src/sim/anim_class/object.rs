@@ -411,8 +411,16 @@ impl AnimObject {
     /// beside the native blit flags so it follows the animation across saves.
     pub(crate) const FULL_BRIGHT_WEAPON_FLASH: u32 = 1 << 31;
 
+    /// Only locomotor wakes can be replaced by a procedural ship trail.
+    /// Sinking and debris use the same artwork and native blit flags.
+    pub(crate) const MOVEMENT_WAKE: u32 = 1 << 30;
+
     pub const fn draw_flags(&self) -> u32 {
-        self.draw_flags & !Self::FULL_BRIGHT_WEAPON_FLASH
+        self.draw_flags & !(Self::FULL_BRIGHT_WEAPON_FLASH | Self::MOVEMENT_WAKE)
+    }
+
+    pub const fn is_movement_wake(&self) -> bool {
+        self.draw_flags & Self::MOVEMENT_WAKE != 0
     }
 
     pub fn full_bright_weapon_flash(&self) -> bool {

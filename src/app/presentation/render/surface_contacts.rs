@@ -59,6 +59,7 @@ pub(super) fn update(
                 || e.seen.translucent_fog_concealed
                 || e.seen.visual_character == 5
                 || !e.is_object_alive()
+                || e.sinking.is_active()
                 || e.is_warped_out()
                 || e.is_falling_down()
             {
@@ -126,7 +127,8 @@ pub(super) fn update(
                 let Some(anim) = sim.anim(plan.parent.id) else {
                     return true;
                 };
-                if anim.type_id() != stock
+                if !anim.is_movement_wake()
+                    || anim.type_id() != stock
                     || anim.draw_flags() != 0x600
                     || anim.owner_entity().is_some()
                 {

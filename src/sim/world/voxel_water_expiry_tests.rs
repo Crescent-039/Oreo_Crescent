@@ -246,6 +246,8 @@ fn retail_tsunami_harv_tire_water_expiry_constructs_wake_then_first_splash() {
     let (wake_id, wake) = created[0];
     let (splash_id, splash) = created[1];
     assert_eq!(sim.interner.resolve(wake.type_id()), "WAKE1");
+    assert!(!wake.is_movement_wake());
+    assert!(!splash.is_movement_wake());
     assert_eq!(sim.interner.resolve(splash.type_id()), "H2O_EXP3");
     assert_eq!(
         wake.world_coord(),
