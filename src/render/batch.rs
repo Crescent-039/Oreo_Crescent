@@ -3046,6 +3046,11 @@ impl BatchRenderer {
     }
 
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub(super) fn water_recognition_layout(&self) -> Option<&wgpu::BindGroupLayout> {
+        self.water_mask_pipeline.as_ref().map(|(_, _, layout)| layout)
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     pub(super) fn draw_water_mask<'a>(
         &'a self,
         device: &wgpu::Device,
@@ -3055,6 +3060,7 @@ impl BatchRenderer {
         buffer: &'a wgpu::Buffer,
         count: u32,
         threshold: f32,
+        surface: Option<&'a super::landscape::Landscape>,
     ) {
         let Some((pipeline, _, recognition_layout)) = &self.water_mask_pipeline else {
             return;
@@ -3072,6 +3078,8 @@ impl BatchRenderer {
                 resource: uniform.as_entire_binding(),
             }],
         });
+        let (pipeline, material) = surface.and_then(|s| s.mask())
+            .unwrap_or((pipeline, material));
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &self.camera_bind_group, &[]);
         pass.set_bind_group(1, atlas, &[]);

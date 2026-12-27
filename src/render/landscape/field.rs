@@ -23,6 +23,7 @@ struct GroundSample {
     slope: u8,
     rough: u8,
     vegetation: u8,
+    mapped: bool,
 }
 
 fn classify(c: &ResolvedTerrainCell, ids: &TileIds, name: &str) -> GroundSample {
@@ -30,7 +31,16 @@ fn classify(c: &ResolvedTerrainCell, ids: &TileIds, name: &str) -> GroundSample 
     let land = c.land_type;
     let is = |t: LandType| land == t.as_index();
     let named = |key: &str| name.contains(key);
-    let kind = if ids.water_base >= 0 && ids.is_water(tile) {
+    let kind = if named("bridge")
+        || named("waterfall")
+        || named("water cliff")
+        || named("watercliff")
+        || named("sea cliff")
+        || named("seawall")
+        || is(LandType::Ice)
+    {
+        PRESERVE
+    } else if ids.water_base >= 0 && ids.is_water(tile) {
         SEA
     } else if is(LandType::Beach)
         || (ids.shore >= 0 && ids.is_shore_piece(tile))
@@ -39,14 +49,9 @@ fn classify(c: &ResolvedTerrainCell, ids: &TileIds, name: &str) -> GroundSample 
     {
         SHORE
     } else if is(LandType::Water) || named("water") {
-        SEA
-    } else if named("bridge")
-        || named("tunnel")
-        || named("rail")
-        || is(LandType::Railroad)
-        || is(LandType::Tunnel)
-        || is(LandType::Ice)
-    {
+        // Unrecognised water-bearing structures retain their TMP artwork.
+        PRESERVE
+    } else if named("tunnel") || named("rail") || is(LandType::Railroad) || is(LandType::Tunnel) {
         PRESERVE
     } else if named("dirt road") || named("dirtroad") || named("dirt path") || named("trail") {
         DIRT
@@ -106,19 +111,31 @@ fn classify(c: &ResolvedTerrainCell, ids: &TileIds, name: &str) -> GroundSample 
         slope: if c.slope_type == 0 { 0 } else { 102 },
         rough,
         vegetation,
+        mapped: true,
     }
 }
 
 /// Chamfer distances (64 per cell) from a class and its complement. A
 /// half-cell zero crossing makes widths independent of the raster scale.
 fn distance(cells: &[GroundSample], w: usize, inside: impl Fn(u8) -> bool) -> Vec<u8> {
+    transform(cells, w, |c| Some(inside(c.kind)))
+}
+
+// Only a pair of classified neighbours can seed a distance. In particular,
+// the void outside the backing diamond is neither a beach nor an ocean.
+fn transform(
+    cells: &[GroundSample],
+    w: usize,
+    inside: impl Fn(&GroundSample) -> Option<bool>,
+) -> Vec<u8> {
     let mut d = vec![255u8; cells.len()];
     for (i, c) in cells.iter().enumerate() {
-        let s = inside(c.kind);
-        if (i % w > 0 && s != inside(cells[i - 1].kind))
-            || (i % w + 1 < w && s != inside(cells[i + 1].kind))
-            || (i >= w && s != inside(cells[i - w].kind))
-            || (i + w < cells.len() && s != inside(cells[i + w].kind))
+        let Some(s) = inside(c) else { continue };
+        let boundary = |j| inside(&cells[j]) == Some(!s);
+        if (i % w > 0 && boundary(i - 1))
+            || (i % w + 1 < w && boundary(i + 1))
+            || (i >= w && boundary(i - w))
+            || (i + w < cells.len() && boundary(i + w))
         {
             d[i] = 32;
         }
@@ -145,9 +162,35 @@ fn distance(cells: &[GroundSample], w: usize, inside: impl Fn(u8) -> bool) -> Ve
     }
     for (v, c) in d.iter_mut().zip(cells) {
         let x = (*v / 2).min(127);
-        *v = if inside(c.kind) { 128 - x } else { 128 + x };
+        *v = if inside(c).unwrap_or(false) {
+            128 - x
+        } else {
+            128 + x
+        };
     }
     d
+}
+
+fn coastline(cells: &[GroundSample], w: usize) -> Vec<u8> {
+    let mut coast = transform(cells, w, |c| c.mapped.then_some(c.kind == SEA));
+    // Bilinear lookups along a map edge include up to one neighbouring
+    // background texel. Extend the mapped value into just this apron.
+    for (i, c) in cells.iter().enumerate() {
+        if !c.mapped {
+            let mut total = 0;
+            let mut count = 0;
+            for j in [i.wrapping_sub(w), i + w, i.wrapping_sub(1), i + 1] {
+                if j < cells.len() && cells[j].mapped && (i % w).abs_diff(j % w) <= 1 {
+                    total += u32::from(coast[j]);
+                    count += 1;
+                }
+            }
+            if count > 0 {
+                coast[i] = (total / count) as u8;
+            }
+        }
+    }
+    coast
 }
 
 // A short horizon for directional relief, an occlusion term for hollows,
@@ -182,11 +225,19 @@ fn shape_at(cells: &[GroundSample], coast: &[u8], w: usize, i: usize) -> [u8; 4]
     // Sun from the upper left. Restrained contrast preserves the light
     // grid, which will add actual local, time-of-day and fog lighting.
     let lux = (1.0 + 0.29 * slope[0] + 0.06 * slope[1] - 0.045 * occlusion).clamp(0.61, 1.32);
+    // Give bends a broad continuous contour while keeping the centre of
+    // one-cell spits and inlets on the correct side of the waterline.
+    let raw = i32::from(coast[i]);
     let mut edge = 0;
-    for y in -2i32..=2 {
-        for x in -2i32..=2 {
-            edge += i32::from(coast[neighbor(x, y)]) * (3 - x.abs()) * (3 - y.abs());
+    if (1..255).contains(&raw) {
+        for y in -2i32..=2 {
+            for x in -2i32..=2 {
+                edge += i32::from(coast[neighbor(x, y)]) * (3 - x.abs()) * (3 - y.abs());
+            }
         }
+        edge = ((edge + 40) / 81).clamp(raw - 15, raw + 15);
+    } else {
+        edge = raw;
     }
     let paved = |x, y| matches!(cells[neighbor(x, y)].kind, ROAD | PAVEMENT | SHORE | SEA);
     // Feather only actual ends of wide strips. A longitudinally
@@ -233,7 +284,7 @@ fn shape_at(cells: &[GroundSample], coast: &[u8], w: usize, i: usize) -> [u8; 4]
     };
     [
         (lux * 128.0).round() as u8,
-        ((edge + 40) / 81) as u8,
+        edge as u8,
         end,
         (occlusion.min(3.0) * 85.0) as u8,
     ]
@@ -311,7 +362,7 @@ pub(super) fn build(terrain: &ResolvedTerrainGrid, theater: &TheaterData) -> Vec
             counts[cell.kind as usize] += 1;
         }
     }
-    let coast = distance(&cells, w, |k| k == SEA);
+    let coast = coastline(&cells, w);
     let roads = distance(&cells, w, |k| k == ROAD || k == DIRT || k == PAVEMENT);
     let natural = distance(&cells, w, |k| k == PRESERVE);
     let mut data = vec![0u8; w * h * 12];
@@ -352,6 +403,26 @@ mod tests {
         for row in d.chunks_exact(7) {
             assert_eq!(row, [80, 112, 144, 176, 208, 240, 255]);
         }
+    }
+
+    #[test]
+    fn sea_does_not_meet_a_false_beach_at_the_map_edge() {
+        let mut samples = vec![GroundSample::default(); 9 * 9];
+        let tile = |kind| GroundSample {
+            kind,
+            mapped: true,
+            ..Default::default()
+        };
+        for row in samples.chunks_exact_mut(9) {
+            row[1..5].fill(tile(SEA));
+            row[5..8].fill(tile(GROUND));
+        }
+        let coast = coastline(&samples, 9);
+        assert_eq!(&coast[36..45], &[16, 16, 48, 80, 112, 144, 176, 208, 208]);
+        samples[40] = tile(GROUND);
+        let coast = coastline(&samples, 9);
+        let smoothed = shape_at(&samples, &coast, 9, 40)[1];
+        assert!(smoothed > 128 && smoothed < 144);
     }
 
     #[test]

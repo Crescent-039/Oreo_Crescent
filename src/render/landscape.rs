@@ -123,13 +123,15 @@ fn uniforms(s: &Surface, w: WeatherState) -> [f32; 12] {
 
 pub(crate) struct Landscape {
     style: Surface,
-    pipeline: wgpu::RenderPipeline,
+    pipeline: pipeline::Pipelines,
     bindings: wgpu::BindGroup,
     constants: wgpu::Buffer,
     weather: WeatherState,
     device: wgpu::Device,
-    base_views: [wgpu::TextureView; 3],
+    base_views: [wgpu::TextureView; 4],
     atlas: marks::Atlas,
+    wake_atlas: marks::Atlas,
+    wakes: marks::Wakes,
     marks: marks::History,
     last: Option<u32>,
     epoch: u64,
@@ -195,6 +197,8 @@ impl Landscape {
         );
         let mut marks = marks::History::new(size);
         let atlas = marks::Atlas::new(device, &mut marks);
+        let mut wakes = marks::Wakes::new(size);
+        let wake_atlas = wakes.atlas(device);
         let material = materials::upload(device, queue, assets, &style);
         let weather = climate(&style, 0);
         let constants = device.create_buffer(&wgpu::BufferDescriptor {
@@ -222,8 +226,16 @@ impl Landscape {
             water.clone(),
             map.create_view(&Default::default()),
             material,
+            materials::sea(device, queue),
         ];
-        let bindings = Self::bind(device, &pipeline, &base_views, &atlas, &constants);
+        let bindings = Self::bind(
+            device,
+            &pipeline,
+            &base_views,
+            &atlas,
+            &wake_atlas,
+            &constants,
+        );
         log::info!(
             "Landscape active: {:?}, seed {}, {:?}, snow {}%, moisture {}%",
             style.biome,
@@ -241,6 +253,8 @@ impl Landscape {
             device: device.clone(),
             base_views,
             atlas,
+            wake_atlas,
+            wakes,
             marks,
             last: None,
             epoch: 1,
@@ -250,18 +264,30 @@ impl Landscape {
 
     fn bind(
         device: &wgpu::Device,
-        pipeline: &wgpu::RenderPipeline,
-        views: &[wgpu::TextureView; 3],
+        pipeline: &pipeline::Pipelines,
+        views: &[wgpu::TextureView; 4],
         atlas: &marks::Atlas,
+        wake_atlas: &marks::Atlas,
         constants: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         let [ink, table] = atlas.views();
+        let [foam, waves] = wake_atlas.views();
         pipeline::bind(
             device,
-            &pipeline.get_bind_group_layout(2),
-            [&views[0], &views[1], &views[2], &ink, &table],
+            &pipeline.ground.get_bind_group_layout(2),
+            [
+                &views[0], &views[1], &views[2], &ink, &table, &foam, &waves, &views[3],
+            ],
             constants,
         )
+    }
+
+    pub(crate) fn has_trails(&mut self, live: impl Fn(u64) -> bool) -> bool {
+        self.wakes.active(live)
+    }
+
+    pub(crate) fn replaces_ring(&mut self, id: u64, xy: [i32; 2]) -> bool {
+        self.wakes.replace_ring(id, xy)
     }
 
     pub(crate) fn revision(&self) -> u64 {
@@ -279,6 +305,12 @@ impl Landscape {
         }
         self.last = Some(frame);
         let w = climate(&self.style, frame);
+        self.wakes.begin(frame);
+        let contacts = contacts.inspect(|contact| {
+            if let Contact::Wake(id, pos) = *contact {
+                self.wakes.add(id, pos, frame);
+            }
+        });
         if self.style.tracks || self.style.scars {
             let wash = if matches!(self.style.weather, Weather::Clear) {
                 0
@@ -286,14 +318,18 @@ impl Landscape {
                 u32::from(w.wet.max(w.snow)) / 12
             };
             self.marks.capture(frame, &self.style, wash, contacts);
+        } else {
+            contacts.take(8192).for_each(drop);
         }
+        let wake_resized = self.wakes.flush(&mut self.wake_atlas, queue, frame);
         let (uploaded, resized) = self.atlas.flush(&mut self.marks, queue, frame);
-        if resized {
+        if resized || wake_resized {
             self.bindings = Self::bind(
                 &self.device,
                 &self.pipeline,
                 &self.base_views,
                 &self.atlas,
+                &self.wake_atlas,
                 &self.constants,
             );
         }
@@ -309,16 +345,42 @@ impl Landscape {
                 self.weather = w;
             }
         }
+        // Time and wake motion affect only the water overlay. They must
+        // never evict the static land, including its colored beach, from
+        // TerrainPicture. Freeze waves with the simulation.
+        let seconds = frame as f32 / 30.0;
+        queue.write_buffer(&self.constants, 40, bytemuck::bytes_of(&seconds));
         if frame % 30 == 0 && log::log_enabled!(log::Level::Debug) {
             log::debug!(
-                "Landscape frame {frame}: marks {:?}, pages {}, snow {}, wet {}, mark bytes {}",
+                "Landscape frame {frame}: marks {:?}, pages {}, snow {}, wet {}, mark bytes {}, wake bytes {}",
                 self.marks.counts,
                 self.uploads,
                 w.snow,
                 w.wet,
-                self.atlas.bytes()
+                self.atlas.bytes(),
+                self.wake_atlas.bytes()
             );
         }
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub(super) fn mask(&self) -> Option<(&wgpu::RenderPipeline, &wgpu::BindGroup)> {
+        Some((self.pipeline.mask.as_ref()?, &self.bindings))
+    }
+
+    pub(crate) fn draw_water<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        batch: &'a BatchRenderer,
+        atlas: &'a wgpu::BindGroup,
+        tiles: (&'a wgpu::Buffer, u32),
+    ) {
+        pass.set_pipeline(&self.pipeline.water);
+        pass.set_bind_group(0, batch.camera_bind_group(), &[]);
+        pass.set_bind_group(1, atlas, &[]);
+        pass.set_bind_group(2, &self.bindings, &[]);
+        pass.set_vertex_buffer(0, tiles.0.slice(..));
+        pass.draw(0..6, 0..tiles.1);
     }
 
     pub(crate) fn draw<'a>(
@@ -332,7 +394,7 @@ impl Landscape {
         if range.is_empty() {
             return;
         }
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(&self.pipeline.ground);
         pass.set_bind_group(0, batch.camera_bind_group(), &[]);
         pass.set_bind_group(1, atlas, &[]);
         pass.set_bind_group(2, &self.bindings, &[]);

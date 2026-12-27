@@ -8,7 +8,9 @@ pub(super) const RES: u32 = 8;
 // Four map cells per page. The shader uses the same 32-pixel address split.
 pub(super) const PAGE: u32 = 32;
 mod atlas;
+mod wakes;
 pub(super) use atlas::Atlas;
+pub(super) use wakes::Wakes;
 const BYTES: usize = (PAGE * PAGE * 4) as usize;
 const MAX_DRAWN: usize = 8192;
 const MAX_STAMPS: usize = 8192;
@@ -16,6 +18,7 @@ const MAX_STAMPS: usize = 8192;
 #[derive(Clone, Copy)]
 pub(crate) enum Contact {
     Wheels(u64, [i32; 2]),
+    Wake(u64, [i32; 2]),
     Blast(u64, [i32; 2]),
     Fire(u64, [i32; 2]),
 }

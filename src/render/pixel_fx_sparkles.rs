@@ -239,6 +239,8 @@ fn sparkle_cells(
 /// All read-only state the sparkle pass needs. Borrowed for the duration of
 /// the build call; nothing escapes the function.
 pub struct SparkleInput<'a> {
+    /// Procedural water already supplies its own travelling highlights.
+    pub surface_glints: bool,
     /// The wall clock in milliseconds (`timeGetTime`, `0x006D7896`).
     pub wall_ms: u32,
     /// The pass's two opening gates: the published frame rate is not below
@@ -286,7 +288,7 @@ fn gate_cell(
     // L17: `CMP dword ptr [ESI + 0xEC], 0x2` @ 0x006D7A6C, the cell's
     // LandType against Water.
     let water = cell.land_type == crate::rules::terrain_rules::LandType::Water.as_index();
-    if !water && !has_ore {
+    if !has_ore && (!water || input.surface_glints) {
         return None;
     }
 
@@ -474,6 +476,7 @@ mod tests {
         fog.reveal_all_for_owner(owner);
         assert!(!fog.is_cell_visible(owner, 20, 12));
         let mut input = SparkleInput {
+            surface_glints: false,
             wall_ms: 0,
             enable_extra_animations: true,
             local_owner_id: Some(owner),
@@ -503,6 +506,11 @@ mod tests {
         assert!(passes[0].is_empty(), "the first pass falls in the wait");
         let shown: Vec<_> = passes.into_iter().flatten().collect();
         assert!(!shown.is_empty());
+        input.surface_glints = true;
+        for _ in 0..100 {
+            input.wall_ms += 16;
+            assert!(build_sparkle_instances(&input, &mut fx).is_empty());
+        }
         for sparkle in shown {
             let [x, y] = sparkle.position;
             assert!(

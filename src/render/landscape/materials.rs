@@ -213,6 +213,80 @@ pub(super) fn upload(
     tex.create_view(&Default::default())
 }
 
+/// A single small, repeatable ocean spectrum for all zooms and maps.
+/// RG stores the signed surface gradient, B the long envelope and A
+/// the distance to a cellular ridge (foam and refracted light).
+pub(super) fn sea(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+    const EDGE: u32 = 256;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Landscape wind and caustics"),
+        size: wgpu::Extent3d {
+            width: EDGE,
+            height: EDGE,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 9,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let mut heights = vec![0.; (EDGE * EDGE) as usize];
+    for (i, h) in heights.iter_mut().enumerate() {
+        let x = (i as u32 % EDGE) * 2;
+        let y = (i as u32 / EDGE) * 2;
+        *h = noise(x, y, 32, 717)
+            + 0.53 * noise(x, y, 16, 131)
+            + 0.25 * noise(x, y, 8, 923)
+            + 0.10 * noise(x, y, 4, 241);
+    }
+    let height = |x: u32, y: u32| heights[((y % EDGE) * EDGE + x % EDGE) as usize];
+    let mut pixels = Vec::with_capacity((EDGE * EDGE * 4) as usize);
+    for j in 0..EDGE {
+        for i in 0..EDGE {
+            let dx = height(i + 1, j) - height(i + EDGE - 1, j);
+            let dy = height(i, j + 1) - height(i, j + EDGE - 1);
+            let (x, y) = (i * 2, j * 2);
+            let swirl = noise(x, y, 64, 331) * 21.0 + noise(x, y, 16, 917) * 4.0;
+            let fold = noise(x, y, 32, 307) * 8.0 + noise(x, y, 8, 313) * 2.1;
+            let pattern = fissures(x as f32 + swirl, y as f32 + fold, 2081);
+            pixels.extend_from_slice(&[
+                (128. + dx * 178.) as u8,
+                (128. + dy * 178.) as u8,
+                (128. + height(i, j) * 75.) as u8,
+                (255. * pattern) as u8,
+            ]);
+        }
+    }
+    for mip in 0..9 {
+        let side = EDGE >> mip;
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: mip,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(side * 4),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: side,
+                height: side,
+                depth_or_array_layers: 1,
+            },
+        );
+        if side > 1 {
+            minify(&mut pixels, side as usize);
+        }
+    }
+    texture.create_view(&Default::default())
+}
+
 fn minify(data: &mut Vec<u8>, side: usize) {
     let half = side / 2;
     for y in 0..half {

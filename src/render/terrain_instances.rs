@@ -51,7 +51,11 @@ fn terrain_z_adjust(draw_offset_y: f32, level: i32, ramp: u8) -> f32 {
     let height_rows = native_z::TILE_HEIGHT_ROWS;
     // A ramp is traversable across one elevation step. Its screen-facing
     // edge should not clip the body of a unit at the lower end of that step.
-    let ramp_allowance = if (1..=20).contains(&ramp) { HEIGHT_STEP } else { 0.0 };
+    let ramp_allowance = if (1..=20).contains(&ramp) {
+        HEIGHT_STEP
+    } else {
+        0.0
+    };
     draw_offset_y - height_rows as f32 - (height_rows * level / 2) as f32 + ramp_allowance
 }
 
@@ -132,11 +136,14 @@ pub fn build_visible_instances(
             let variant = terrain
                 .tactical_draw_variant(cell.rx, cell.ry)
                 .unwrap_or(live.variant);
-            Some((place(tile_id, sub_tile, variant)?, live.level, live.slope_type))
+            Some((
+                place(tile_id, sub_tile, variant)?,
+                live.level,
+                live.slope_type,
+            ))
         });
-        let Some((p, level, ramp)) = live.or_else(|| {
-            Some((place(cell.tile_id, cell.sub_tile, cell.variant)?, cell.z, 0))
-        })
+        let Some((p, level, ramp)) =
+            live.or_else(|| Some((place(cell.tile_id, cell.sub_tile, cell.variant)?, cell.z, 0)))
         else {
             continue;
         };
@@ -167,7 +174,9 @@ pub fn build_visible_instances(
             .map(|lights| lights.terrain_tile_tint_at((cell.rx, cell.ry)))
             .unwrap_or(cell.tint);
         let draw_state = DrawState {
-            fx_flags: water_flags | (((level + 128) as u32) << FX_TERRAIN_ELEVATION_SHIFT) | (u32::from(ramp) << 24),
+            fx_flags: water_flags
+                | (((level + 128) as u32) << FX_TERRAIN_ELEVATION_SHIFT)
+                | (u32::from(ramp) << 24),
             ..Default::default()
         };
         let mut inst = SpriteInstance {
@@ -238,7 +247,9 @@ fn mixed_water_flags(
             return None;
         }
         let (tile, sub) = terrain.presentation_tile(neighbor);
-        let variant = terrain.tactical_draw_variant(x, y).unwrap_or(neighbor.variant);
+        let variant = terrain
+            .tactical_draw_variant(x, y)
+            .unwrap_or(neighbor.variant);
         Some(((x, y), place(tile, sub, variant)?))
     };
     let mut flags = 0;
@@ -247,22 +258,39 @@ fn mixed_water_flags(
         if rows == 0 {
             continue;
         }
-        let Some((neighbor, art)) = same_level_neighbor(cell, edge) else {
-            continue;
-        };
-        // A bridge foot can meet open water through a second mixed TMP.
-        // Require overlapping edge rows and a connected patch on that TMP.
-        let entry = 3 - edge;
-        let joined = art.water_surface
-            || (contacts.bridge_foot
-                && (0..4).any(|exit| {
-                    (rows & art.water_contacts.rows[entry][exit]).count_ones() >= 2
-                        && same_level_neighbor(neighbor, exit)
-                            .is_some_and(|(_, art)| art.water_surface)
-                }));
+        let joined = leads_to_water(cell, edge, rows, contacts.mixed_hops.min(3), &|xy, dir| {
+            same_level_neighbor(xy, dir)
+                .map(|(next, art)| (next, art.water_surface, art.water_contacts))
+        });
         flags |= u32::from(joined) << (FX_TERRAIN_WATER_EDGES_SHIFT + edge as u32);
     }
     flags
+}
+
+type WaterCell = (u16, u16);
+
+/// Trace the same connected component across a short inlet. Never cross
+/// a dry gap or change levels. Four directions, no immediate backtracking,
+/// and the hard limit at the call site keep even closed loops bounded.
+fn leads_to_water(
+    cell: WaterCell,
+    edge: usize,
+    rows: u16,
+    remaining: u8,
+    neighbor: &impl Fn(WaterCell, usize) -> Option<(WaterCell, bool, WaterContacts)>,
+) -> bool {
+    let Some((next, open, water)) = neighbor(cell, edge) else {
+        return false;
+    };
+    if open || remaining == 0 {
+        return open;
+    }
+    let entry = 3 - edge;
+    (0..4).any(|exit| {
+        exit != entry
+            && (rows & water.rows[entry][exit]).count_ones() >= 2
+            && leads_to_water(next, exit, water.rows[exit][entry], remaining - 1, neighbor)
+    })
 }
 
 #[cfg(all(test, tests_render_s_z))]
@@ -272,6 +300,26 @@ mod pavement_caller_tests;
 #[cfg(all(test, tests_render_s_z))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quay_turn_requires_one_continuous_wet_path() {
+        let bend = |a: usize, b: usize, rows: u16| {
+            let mut tile = WaterContacts::default();
+            tile.rows[a][b] = rows;
+            tile.rows[b][a] = 0xf0;
+            tile
+        };
+        let wet = |cell, side| match (cell, side) {
+            ((0, 0), 3) => Some(((1, 0), false, bend(0, 2, 0x0f))),
+            ((1, 0), 2) => Some(((1, 1), false, bend(1, 3, 0xf0))),
+            ((1, 1), 3) => Some(((2, 1), true, WaterContacts::default())),
+            _ => None,
+        };
+        assert!(leads_to_water((0, 0), 3, 0x03, 2, &wet));
+        assert!(!leads_to_water((0, 0), 3, 0x03, 1, &wet));
+        assert!(!leads_to_water((0, 0), 3, 0x18, 3, &wet));
+        assert!(!leads_to_water((0, 0), 3, 0xf0, 3, &wet));
+    }
 
     #[test]
     fn ramp_depth_recedes_one_step_without_changing_flat_ground_depth() {

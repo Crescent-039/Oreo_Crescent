@@ -301,6 +301,7 @@ pub(crate) fn build_tile_atlas(
         &images,
         theater.water_transition_sets(),
         grid,
+        style.is_some(),
     );
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let water = None;

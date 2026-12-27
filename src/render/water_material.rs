@@ -22,6 +22,7 @@ pub(super) fn build(
     tiles: &HashMap<TileKey, TileImage>,
     water: Option<TilesetBounds>,
     mixed: [Option<TilesetBounds>; 4],
+    procedural: bool,
 ) -> HashMap<TileKey, WaterMaterial> {
     let is_mixed = |id| mixed.iter().any(|&set| contains(set, id));
     if !tiles.keys().any(|key| is_mixed(key.tile_id))
@@ -88,7 +89,8 @@ pub(super) fn build(
                 && !dry_images.contains(&(tile.width, tile.height, tile.rgba.as_slice()))
         })
         .filter_map(|(&key, tile)| {
-            connected_edges(tile, &wet_colors, &strong, flat).map(|material| (key, material))
+            let quay = procedural && contains(mixed[1], key.tile_id);
+            connected_edges(tile, &wet_colors, &strong, flat, quay).map(|material| (key, material))
         })
         .collect()
 }
@@ -103,11 +105,13 @@ fn connected_edges(
     wet: &HashMap<[u8; 3], u64>,
     strong: &HashSet<[u8; 3]>,
     flat: [Option<u8>; 30],
+    quay: bool,
 ) -> Option<WaterMaterial> {
     let width = tile.width as usize;
     let mut mask = vec![[0; 2]; tile.rgba.len() / 4];
     let mut water_contacts = [[0; 4]; 4];
     let mut confidence = vec![0; mask.len()];
+    let mut extension = vec![false; mask.len()];
     let mut edges = vec![0; mask.len()];
     for (i, &[r, g, b, a]) in tile.rgba.as_chunks::<4>().0.iter().enumerate() {
         let x = (i % width) as i32 + tile.offset_x;
@@ -117,11 +121,17 @@ fn connected_edges(
         }
         let left = 30 - 2 * (y + 1).min(29 - y);
         let right = 60 - left;
-        if !(left..right).contains(&x)
-            || flat[y as usize].is_some_and(|z| tile.depth[i].abs_diff(z) > 1)
-            || !wet.contains_key(&[r, g, b])
-        {
+        if !(left..right).contains(&x) || !wet.contains_key(&[r, g, b]) {
             continue;
+        }
+        if flat[y as usize].is_some_and(|z| tile.depth[i].abs_diff(z) > 1) {
+            // A vertical quay's far corner can store the centre row's Z
+            // across the whole back half of its water triangle. Admit it
+            // only as an extension of an ordinary, connected water patch.
+            if !quay || y >= 14 || flat[14] != Some(tile.depth[i]) {
+                continue;
+            }
+            extension[i] = true;
         }
         confidence[i] = if strong.contains(&[r, g, b]) { 2 } else { 1 };
         let row_bits = if y < 15 { 0 } else { 2 };
@@ -196,7 +206,10 @@ fn connected_edges(
             .iter()
             .enumerate()
             .fold(0, |bits, (edge, &n)| bits | (u8::from(n >= 2) << edge));
-        if edge_bits != 0 && component.len() >= 12 {
+        if edge_bits != 0
+            && component.len() >= 12
+            && (!quay || component.iter().any(|&i| !extension[i]))
+        {
             for &i in &component {
                 mask[i] = [edge_bits, scores[i]];
             }
@@ -228,7 +241,44 @@ fn confidence_score(palette: u8, possible: u32, certain: u32) -> u8 {
 
 #[cfg(all(test, tests_render_s_z))]
 mod tests {
-    use super::confidence_score;
+    use super::*;
+
+    #[test]
+    fn submerged_quay_corner_requires_a_flat_connected_seed() {
+        let wet = [34, 48, 74];
+        let mut tile = TileImage {
+            width: 60,
+            height: 30,
+            offset_x: 0,
+            offset_y: 0,
+            depth: vec![15; 1800],
+            rgba: vec![0; 7200],
+        };
+        let flat = std::array::from_fn(|y| Some(29 - y as u8));
+        let palette = HashMap::from([(wet, 300)]);
+        let strong = HashSet::from([wet]);
+        let paint = |t: &mut TileImage, y: usize| {
+            for x in 30..(32 + 2 * y).min(60) {
+                let i = 4 * (y * 60 + x);
+                t.rgba[i..i + 4].copy_from_slice(&[34, 48, 74, 255]);
+            }
+        };
+        for y in 0..13 {
+            paint(&mut tile, y);
+        }
+        assert!(connected_edges(&tile, &palette, &strong, flat, true).is_none());
+        paint(&mut tile, 13);
+        paint(&mut tile, 14);
+        let plain = connected_edges(&tile, &palette, &strong, flat, false).unwrap();
+        let index = 6 * 60 + 34;
+        assert_eq!(plain.pixels[index][0], 0);
+        let quay = connected_edges(&tile, &palette, &strong, flat, true).unwrap();
+        assert_ne!(quay.pixels[index][0] & 2, 0);
+        assert_eq!(quay.pixels[6 * 60 + 22][0], 0);
+        tile.depth[index] = 9;
+        let wall = connected_edges(&tile, &palette, &strong, flat, true).unwrap();
+        assert_eq!(wall.pixels[index][0], 0);
+    }
 
     #[test]
     fn water_confidence_rewards_wet_colors_and_continuous_neighboring_water() {

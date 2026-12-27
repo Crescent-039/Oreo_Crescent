@@ -114,7 +114,15 @@ impl TileAtlas {
     }
 
     pub(crate) fn water_contacts(&self, key: TileKey) -> WaterContacts {
-        self.mixed_water.get(&key).copied().unwrap_or_default()
+        let Some(mut contacts) = self.mixed_water.get(&key).copied() else {
+            return WaterContacts::default();
+        };
+        // A recessed quay or a bend in a canal can be several connected
+        // TMPs away from the first full water cell.
+        if self.landscape.is_some() {
+            contacts.mixed_hops = 3;
+        }
+        contacts
     }
 
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -126,6 +134,7 @@ impl TileAtlas {
         images: &HashMap<TileKey, TileImage>,
         mixed: [Option<TilesetBounds>; 4],
         grid: &crate::map::terrain::TerrainGrid,
+        procedural: bool,
     ) -> Option<wgpu::TextureView> {
         let layout = batch.water_material_layout()?;
         let is_bridge = |tile_id: u16| {
@@ -135,7 +144,7 @@ impl TileAtlas {
                     .is_some_and(|offset| offset < bounds.count)
             })
         };
-        let masks = super::water_material::build(images, self.water_surface_tiles, mixed);
+        let masks = super::water_material::build(images, self.water_surface_tiles, mixed, procedural);
         let size = self.depth_texture_view.texture().size();
         let (texels, dimensions) = if masks.is_empty() {
             (vec![[0u8; 2]], [1, 1])
@@ -154,7 +163,7 @@ impl TileAtlas {
                     key,
                     WaterContacts {
                         rows: material.contacts,
-                        bridge_foot: is_bridge(key.tile_id),
+                        mixed_hops: u8::from(is_bridge(key.tile_id)),
                     },
                 );
             }
