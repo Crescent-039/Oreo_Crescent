@@ -14,9 +14,18 @@ use crate::render::batch::BatchRenderer;
 use crate::rules::ini_parser::IniFile;
 pub(crate) use marks::Contact;
 
-pub(crate) fn settings(ini: &IniFile) -> Option<Surface> {
+/// Validated, enabled style retained through a graphics-device loss.
+/// The renderer is the only place that can construct or change it.
+#[derive(Clone)]
+pub(crate) struct LandscapeProfile {
+    recipe: Surface,
+}
+
+pub(crate) fn settings(ini: &IniFile) -> Option<LandscapeProfile> {
     match Surface::parse(ini) {
-        Ok(value) => value.filter(|v| v.strength != 0),
+        Ok(value) => value
+            .filter(|v| v.strength != 0)
+            .map(|recipe| LandscapeProfile { recipe }),
         Err(error) => {
             log::warn!("OreoTerrain disabled: {error}");
             None
@@ -93,7 +102,7 @@ fn uniforms(s: &Surface, w: WeatherState) -> [f32; 12] {
 }
 
 pub(crate) struct Landscape {
-    pub(crate) style: Surface,
+    style: Surface,
     pipeline: wgpu::RenderPipeline,
     bindings: wgpu::BindGroup,
     constants: wgpu::Buffer,
@@ -106,6 +115,12 @@ pub(crate) struct Landscape {
 }
 
 impl Landscape {
+    pub(crate) fn profile(&self) -> LandscapeProfile {
+        LandscapeProfile {
+            recipe: self.style.clone(),
+        }
+    }
+
     pub(crate) fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -113,8 +128,10 @@ impl Landscape {
         assets: &AssetManager,
         theater: &TheaterData,
         terrain: &ResolvedTerrainGrid,
-        style: Surface,
+        profile: LandscapeProfile,
+        water: Option<&wgpu::TextureView>,
     ) -> Option<Self> {
+        let style = profile.recipe;
         let size = [terrain.width() as u32, terrain.height() as u32];
         let marks = marks::History::new(size);
         let extent = marks.extent();
@@ -141,7 +158,7 @@ impl Landscape {
         let field_size = wgpu::Extent3d {
             width: size[0],
             height: size[1],
-            depth_or_array_layers: 2,
+            depth_or_array_layers: 3,
         };
         let map = texture("Landscape heights and signed distances", field_size);
         let data = field::build(terrain, theater);
@@ -169,10 +186,20 @@ impl Landscape {
             0,
             bytemuck::cast_slice(&uniforms(&style, weather)),
         );
+        let placeholder;
+        let water = match water {
+            Some(view) => view,
+            None => {
+                placeholder = texture("Landscape dry mask", wgpu::Extent3d::default())
+                    .create_view(&Default::default());
+                &placeholder
+            }
+        };
         let (pipeline, bindings) = pipeline::create(
             device,
             batch,
             [
+                water,
                 &map.create_view(&Default::default()),
                 &material,
                 &scars.create_view(&Default::default()),

@@ -1007,8 +1007,28 @@ pub(super) fn build_world_instances(
             &rt.simulation,
         );
     }
-    if match_state.match_presentation.tile_atlas.as_ref().is_some_and(|a| a.landscape.is_some()) {
-        super::surface_contacts::update(match_state, &planned_objects, renderer.gpu.queue());
+    if match_state
+        .match_presentation
+        .tile_atlas
+        .as_ref()
+        .is_some_and(|a| a.landscape.is_some())
+    {
+        let local = crate::app::input::commands::preferred_local_owner_name(match_state);
+        if let Some(surface) = match_state
+            .match_presentation
+            .tile_atlas
+            .as_mut()
+            .and_then(|a| a.landscape.as_mut())
+        {
+            super::surface_contacts::update(
+                surface,
+                &match_state.sim_runtime,
+                local.as_deref(),
+                match_state.sandbox_full_visibility,
+                &planned_objects,
+                renderer.gpu.queue(),
+            );
+        }
     }
     planned_objects.resolve_effect_occlusion(&match_state.sim_runtime, renderer);
     let impacts = planned_objects.iter_mut()

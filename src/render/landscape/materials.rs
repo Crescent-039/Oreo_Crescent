@@ -53,6 +53,29 @@ fn palette(b: Biome) -> [[u8; 3]; 4] {
     [turf, soil, rock, [224, 229, 236]]
 }
 
+// Distance to the nearest boundary of a warped, repeating basalt field.
+// Only the volcanic stone alpha uses this channel, including custom DDS
+// albedo. Computing it once avoids a Voronoi search in every fragment.
+fn fissures(x: f32, y: f32, seed: u32) -> f32 {
+    let n = 7;
+    let x = x * n as f32 / SIZE as f32;
+    let y = y * n as f32 / SIZE as f32;
+    let mut a = f32::MAX;
+    let mut b = f32::MAX;
+    for j in y.floor() as i32 - 1..=y.floor() as i32 + 1 {
+        for i in x.floor() as i32 - 1..=x.floor() as i32 + 1 {
+            let u = i.rem_euclid(n);
+            let v = j.rem_euclid(n);
+            let dx = i as f32 + 0.5 + 0.37 * rand(u, v, seed) - x;
+            let dy = j as f32 + 0.5 + 0.37 * rand(u, v, seed ^ 137) - y;
+            let d = dx * dx + dy * dy;
+            b = b.min(a.max(d));
+            a = a.min(d);
+        }
+    }
+    ((b.sqrt() - a.sqrt()) * 2.45).min(1.0)
+}
+
 fn generated(style: &Surface, layer: usize) -> Vec<u8> {
     let seed = hash(style.seed as u32 ^ (layer as u32 + 15) * 941);
     let base = palette(style.biome)[layer];
@@ -95,7 +118,14 @@ fn generated(style: &Surface, layer: usize) -> Vec<u8> {
                 );
             }
             // Independent channels of smooth warp noise in unused alphas.
-            pixels.push(((n * 0.60 + patch * 0.19 + chip * 0.06) * 127.0 + 128.0) as u8);
+            let alpha = if style.biome == Biome::Volcanic && layer == 2 {
+                let a = patch * 6.5 + chip * 2.0 + fine * 0.5;
+                let b = noise(x, y, 16, seed ^ 2203) * 7.1 + grit * 1.6;
+                fissures(x as f32 + a, y as f32 + b, seed) * 255.0
+            } else {
+                (n * 0.60 + patch * 0.19 + chip * 0.06) * 127.0 + 128.0
+            };
+            pixels.push(alpha as u8);
         }
     }
     pixels
@@ -209,6 +239,12 @@ mod tests {
             assert_eq!(
                 noise(44, 113, step, 585),
                 noise(44 + SIZE, 113 + SIZE, step, 585)
+            );
+        }
+        for (x, y) in [(0.5, 3.0), (37.25, 57.25), (298.0, 140.0)] {
+            assert!(
+                (fissures(x, y, 137) - fissures(x + SIZE as f32, y + SIZE as f32, 137)).abs()
+                    < 0.0001
             );
         }
         let mut pixels: Vec<u8> = (0..16).flat_map(|i| [i, 120, 150, 190]).collect();

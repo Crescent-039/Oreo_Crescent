@@ -17,7 +17,7 @@ const PAVEMENT: u8 = 6;
 const DIRT: u8 = 7;
 
 #[derive(Clone, Copy, Default)]
-struct Cell {
+struct GroundSample {
     kind: u8,
     height: i16,
     slope: u8,
@@ -25,20 +25,21 @@ struct Cell {
     vegetation: u8,
 }
 
-fn classify(c: &ResolvedTerrainCell, ids: &TileIds, name: &str) -> Cell {
+fn classify(c: &ResolvedTerrainCell, ids: &TileIds, name: &str) -> GroundSample {
     let tile = c.final_tile_index;
     let land = c.land_type;
     let is = |t: LandType| land == t.as_index();
     let named = |key: &str| name.contains(key);
-    let kind = if is(LandType::Water) || (ids.water_base >= 0 && ids.is_water(tile)) {
+    let kind = if ids.water_base >= 0 && ids.is_water(tile) {
         SEA
-    } else if named("water")
-        || is(LandType::Beach)
+    } else if is(LandType::Beach)
         || (ids.shore >= 0 && ids.is_shore_piece(tile))
         || named("shore")
         || named("beach")
     {
         SHORE
+    } else if is(LandType::Water) || named("water") {
+        SEA
     } else if named("bridge")
         || named("tunnel")
         || named("rail")
@@ -99,7 +100,7 @@ fn classify(c: &ResolvedTerrainCell, ids: &TileIds, name: &str) -> Cell {
     } else {
         130
     };
-    Cell {
+    GroundSample {
         kind,
         height: i16::from(c.level as i8),
         slope: if c.slope_type == 0 { 0 } else { 102 },
@@ -110,7 +111,7 @@ fn classify(c: &ResolvedTerrainCell, ids: &TileIds, name: &str) -> Cell {
 
 /// Chamfer distances (64 per cell) from a class and its complement. A
 /// half-cell zero crossing makes widths independent of the raster scale.
-fn distance(cells: &[Cell], w: usize, inside: impl Fn(u8) -> bool) -> Vec<u8> {
+fn distance(cells: &[GroundSample], w: usize, inside: impl Fn(u8) -> bool) -> Vec<u8> {
     let mut d = vec![255u8; cells.len()];
     for (i, c) in cells.iter().enumerate() {
         let s = inside(c.kind);
@@ -149,11 +150,95 @@ fn distance(cells: &[Cell], w: usize, inside: impl Fn(u8) -> bool) -> Vec<u8> {
     d
 }
 
+// A short horizon for directional relief, an occlusion term for hollows,
+// and a low-pass distance field for soft transitions on stair-stepped banks.
+// These need no per-frame pass or extra samples from neighbouring cells.
+fn shape_at(cells: &[GroundSample], coast: &[u8], w: usize, i: usize) -> [u8; 4] {
+    let h = cells.len() / w;
+    let neighbor = |dx: i32, dy: i32| {
+        let x = (i % w) as i32 + dx;
+        let y = (i / w) as i32 + dy;
+        if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
+            return i;
+        }
+        let j = y as usize * w + x as usize;
+        if cells[j].kind == PRESERVE { i } else { j }
+    };
+    let sample = |x, y| {
+        let c = cells[neighbor(x, y)];
+        f32::from(c.height) + if c.slope != 0 { 0.5 } else { 0.0 }
+    };
+    let mut slope = [0f32; 2];
+    let mut occlusion = 0.0;
+    let center = sample(0, 0);
+    for (d, weight) in [(1, 0.60), (2, 0.32), (4, 0.08)] {
+        let dx = sample(d, 0) - sample(-d, 0);
+        let dy = sample(0, d) - sample(0, -d);
+        slope[0] += dx * weight / (2 * d) as f32;
+        slope[1] += dy * weight / (2 * d) as f32;
+        let valley = sample(d, 0) + sample(-d, 0) + sample(0, d) + sample(0, -d) - 4.0 * center;
+        occlusion += valley.clamp(0.0, 6.0) * weight;
+    }
+    // Sun from the upper left. Restrained contrast preserves the light
+    // grid, which will add actual local, time-of-day and fog lighting.
+    let lux = (1.0 + 0.29 * slope[0] + 0.06 * slope[1] - 0.045 * occlusion).clamp(0.61, 1.32);
+    let mut edge = 0;
+    for y in -2i32..=2 {
+        for x in -2i32..=2 {
+            edge += i32::from(coast[neighbor(x, y)]) * (3 - x.abs()) * (3 - y.abs());
+        }
+    }
+    let paved = |x, y| matches!(cells[neighbor(x, y)].kind, ROAD | PAVEMENT | SHORE | SEA);
+    // Feather only actual ends of wide strips. A longitudinally
+    // continuous carriageway retains both curbs and lane markings.
+    let ends = |dx, dy| {
+        let adjacent = |i| paved(i * dx, i * dy);
+        let transverse = |i| paved(i * dy, i * dx);
+        if !transverse(1) && !transverse(-1) {
+            return 0;
+        }
+        if !adjacent(1)
+            && adjacent(-1)
+            && adjacent(-2)
+            && adjacent(-3)
+            && !paved(dx + dy, dy + dx)
+            && !paved(dx - dy, dy - dx)
+        {
+            190
+        } else if adjacent(1)
+            && !adjacent(2)
+            && adjacent(-1)
+            && adjacent(-2)
+            && adjacent(-3)
+            && !paved(dx * 2 + dy, dy * 2 + dx)
+            && !paved(dx * 2 - dy, dy * 2 - dx)
+        {
+            60
+        } else {
+            0
+        }
+    };
+    let end = if cells[i].kind == ROAD {
+        [ends(1, 0), ends(-1, 0), ends(0, -1), ends(0, 1)]
+            .into_iter()
+            .max()
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    [
+        (lux * 128.0).round() as u8,
+        ((edge + 40) / 81) as u8,
+        end,
+        (occlusion.min(3.0) * 85.0) as u8,
+    ]
+}
+
 pub(super) fn build(terrain: &ResolvedTerrainGrid, theater: &TheaterData) -> Vec<u8> {
     let ids = TileIds::resolve(theater);
     let w = usize::from(terrain.width());
     let h = usize::from(terrain.height());
-    let mut cells = vec![Cell::default(); w * h];
+    let mut cells = vec![GroundSample::default(); w * h];
     let names: Vec<String> = (0..theater.lookup.bounds().len())
         .map(|i| {
             theater
@@ -178,11 +263,10 @@ pub(super) fn build(terrain: &ResolvedTerrainGrid, theater: &TheaterData) -> Vec
     }
     let coast = distance(&cells, w, |k| k == SEA);
     let roads = distance(&cells, w, |k| k == ROAD || k == DIRT || k == PAVEMENT);
-    let natural = distance(&cells, w, |k| {
-        matches!(k, PRESERVE | SHORE | SEA)
-    });
-    let mut data = vec![0u8; w * h * 8];
-    let (surface, margins) = data.split_at_mut(w * h * 4);
+    let natural = distance(&cells, w, |k| k == PRESERVE);
+    let mut data = vec![0u8; w * h * 12];
+    let (surface, other) = data.split_at_mut(w * h * 4);
+    let (margins, shape) = other.split_at_mut(w * h * 4);
     for (i, c) in cells.iter().enumerate() {
         let mut slope = c.slope;
         for j in [i.wrapping_sub(w), i + w, i.wrapping_sub(1), i + 1] {
@@ -192,6 +276,7 @@ pub(super) fn build(terrain: &ResolvedTerrainGrid, theater: &TheaterData) -> Vec
             slope = slope.max((c.height.abs_diff(cells[j].height) * 64).min(255) as u8);
         }
         let level = (128 + c.height).clamp(0, 255) as u8;
+        shape[i * 4..i * 4 + 4].copy_from_slice(&shape_at(&cells, &coast, w, i));
         surface[i * 4..i * 4 + 4].copy_from_slice(&[level, slope, c.rough, c.kind]);
         margins[i * 4..i * 4 + 4].copy_from_slice(&[coast[i], roads[i], c.vegetation, natural[i]]);
     }
@@ -206,7 +291,7 @@ mod tests {
     use super::*;
     #[test]
     fn signed_edge_distance_is_continuous_and_does_not_wrap() {
-        let mut cells = vec![Cell::default(); 7 * 5];
+        let mut cells = vec![GroundSample::default(); 7 * 5];
         for row in cells.chunks_exact_mut(7) {
             for c in &mut row[..2] {
                 c.kind = ROAD;

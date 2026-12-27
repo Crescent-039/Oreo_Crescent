@@ -126,10 +126,8 @@ impl TileAtlas {
         images: &HashMap<TileKey, TileImage>,
         mixed: [Option<TilesetBounds>; 4],
         grid: &crate::map::terrain::TerrainGrid,
-    ) {
-        let Some(layout) = batch.water_material_layout() else {
-            return;
-        };
+    ) -> Option<wgpu::TextureView> {
+        let layout = batch.water_material_layout()?;
         let is_bridge = |tile_id: u16| {
             mixed[2..].iter().flatten().any(|bounds| {
                 tile_id
@@ -186,6 +184,7 @@ impl TileAtlas {
                 resource: wgpu::BindingResource::TextureView(&view),
             }],
         }));
+        Some(view)
     }
 
     /// Number of tiles in the atlas.

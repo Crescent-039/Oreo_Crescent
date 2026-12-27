@@ -7,7 +7,7 @@ use crate::render::batch::{
 pub(super) fn create(
     device: &wgpu::Device,
     batch: &BatchRenderer,
-    views: [&wgpu::TextureView; 3],
+    views: [&wgpu::TextureView; 4],
     uniform: &wgpu::Buffer,
 ) -> (wgpu::RenderPipeline, wgpu::BindGroup) {
     let tex = |binding, view_dimension| wgpu::BindGroupLayoutEntry {
@@ -23,6 +23,7 @@ pub(super) fn create(
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Landscape inputs"),
         entries: &[
+            tex(0, wgpu::TextureViewDimension::D2),
             tex(1, wgpu::TextureViewDimension::D2Array),
             tex(2, wgpu::TextureViewDimension::D2Array),
             tex(3, wgpu::TextureViewDimension::D2),
@@ -58,9 +59,10 @@ pub(super) fn create(
         label: Some("Landscape textures"),
         layout: &layout,
         entries: &[
-            entry(1, wgpu::BindingResource::TextureView(views[0])),
-            entry(2, wgpu::BindingResource::TextureView(views[1])),
-            entry(3, wgpu::BindingResource::TextureView(views[2])),
+            entry(0, wgpu::BindingResource::TextureView(views[0])),
+            entry(1, wgpu::BindingResource::TextureView(views[1])),
+            entry(2, wgpu::BindingResource::TextureView(views[2])),
+            entry(3, wgpu::BindingResource::TextureView(views[3])),
             entry(4, wgpu::BindingResource::Sampler(&sampler)),
             entry(5, uniform.as_entire_binding()),
         ],
@@ -69,7 +71,7 @@ pub(super) fn create(
         label: Some("Landscape terrain layer"),
         bind_group_layouts: &[
             Some(batch.camera_bind_group_layout()),
-            Some(&batch.zdepth_texture_bind_group_layout),
+            Some(batch.zdepth_texture_layout()),
             Some(&layout),
         ],
         immediate_size: 0,

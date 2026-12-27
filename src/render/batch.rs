@@ -869,7 +869,7 @@ pub struct BatchRenderer {
     picture_ramps: wgpu::Texture,
     picture_ramps_view: wgpu::TextureView,
     /// Layout for zdepth texture bind groups (group 1): color + sampler + R8 depth.
-    pub(super) zdepth_texture_bind_group_layout: wgpu::BindGroupLayout,
+    zdepth_texture_bind_group_layout: wgpu::BindGroupLayout,
     /// Layout for the unit-atlas R8Uint texture (binding 0). Used by the voxel
     /// sprite pipeline; tiles store palette indices, not RGB.
     unit_atlas_bind_group_layout: wgpu::BindGroupLayout,
@@ -2775,6 +2775,11 @@ impl BatchRenderer {
     /// voxel sprite pipeline reads at group 2.
     pub(crate) fn voxel_palette_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
         &self.voxel_palette_bind_group_layout
+    }
+
+    /// Shared terrain atlas layout for the optional landscape pass.
+    pub(super) fn zdepth_texture_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.zdepth_texture_bind_group_layout
     }
 
     /// Access the camera bind group layout so external pipelines can share it.

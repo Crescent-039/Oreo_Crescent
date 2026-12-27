@@ -1,35 +1,27 @@
 //! Collect marks after draw admission. Draw order alone is insufficient:
 //! an enemy can be drawn behind opaque shroud, or an explosion above ground.
-use crate::app::match_runtime::state::MatchState;
+use crate::app::match_runtime::sim_host::SimHost;
 use crate::app::presentation::instances;
 use crate::map::entities::EntityCategory;
 use crate::render::landscape::Contact;
 use crate::sim::movement::ground_pose::position_world_xy;
 
 pub(super) fn update(
-    state: &mut MatchState,
+    surface: &mut crate::render::landscape::Landscape,
+    host: &SimHost,
+    local: Option<&str>,
+    unrestricted: bool,
     objects: &super::draw_plan_lowering::PlannedObjects,
     queue: &wgpu::Queue,
 ) {
-    let local = crate::app::input::commands::preferred_local_owner_name(state);
-    let Some(surface) = state
-        .match_presentation
-        .tile_atlas
-        .as_mut()
-        .and_then(|a| a.landscape.as_mut())
-    else {
-        return;
-    };
-    let (Some(rt), Some(frame)) = (state.sim_runtime.presentation(), state.sim_runtime.frame())
-    else {
+    let (Some(rt), Some(frame)) = (host.presentation(), host.frame()) else {
         return;
     };
     let sim = &rt.simulation;
     let Some(terrain) = sim.resolved_terrain() else {
         return;
     };
-    let viewer = local.as_deref().and_then(|v| sim.interner().get(v));
-    let unrestricted = state.sandbox_full_visibility;
+    let viewer = local.and_then(|v| sim.interner().get(v));
     let contacts = objects.iter().filter_map(|plan| {
         let id = plan.parent.id;
         let (x, y, z, contact) = if let Some([x, y, z]) = plan.effect_anchor {

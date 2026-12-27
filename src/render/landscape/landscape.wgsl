@@ -48,8 +48,18 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     let cell=vec2i(input.map_cell);
     let dims=vec2f(textureDimensions(geo_field));
     let kind=u32(round(textureLoad(geo_field,cell,0,0).a*255.0));
-    // Includes whole mixed coast sprites: never disturb the original water mask.
-    if kind==0u || kind==4u || kind==5u || (input.fx_flags & 7936u)!=0u {return art;}
+    if kind==0u || kind==5u || (input.fx_flags & 256u)!=0u {return art;}
+    // Same water atlas and contact edges as the water pass. Preserve a
+    // superset of the pixels that can participate in refraction for any
+    // recognition threshold, including at the edge of the explored area.
+    let wet_edges=(input.fx_flags>>9u)&15u;
+    if wet_edges!=0u {
+        let dims_water=textureDimensions(water_material);
+        if dims_water.x<=1u {return art;}
+        let sample_coord=vec2i(input.uv*vec2f(dims_water));
+        let wet_links=u32(round(textureLoad(water_material,sample_coord,0).r*255.0));
+        if (wet_links & wet_edges)!=0u {return art;}
+    }
     let p=geo_point(input);
     // Anchor detail in the undistorted projected world plane so it
     // continues across virtual tiles, compound slopes and vertical faces.
@@ -61,6 +71,7 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     let coord=clamp(p,vec2f(0.5),dims-0.5)/dims;
     let terrain=textureSampleLevel(geo_field,geo_sampler,coord,0,0.0);
     let edges=textureSampleLevel(geo_field,geo_sampler,coord,1,0.0);
+    let shape=textureSampleLevel(geo_field,geo_sampler,coord,2,0.0);
     let level=terrain.r*255.0-128.0;
     let slope=terrain.g*0.60;
     let signed=(edges.rg*255.0-128.0)/32.0;
@@ -79,10 +90,11 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     let frost=textureSampleLevel(geo_material,geo_sampler,d*0.87,3,lod);
     let variation=geo.detail.z;
     let cloud=variation*(warp.x*0.78+warp.y*0.70+(grass.a-0.5)*0.64);
-    let speck=variation*(soil.a+stone.a-1.0);
+    let speck=variation*(soil.a+select(stone.a,frost.a,biome==3u)-1.0);
     let paths=1.0-smoothstep(-0.55,1.25,signed.y+speck*0.7);
-    let beach=1.0-smoothstep(0.0,2.95,signed.x+cloud*0.66+speck*0.40);
-    let rain=saturate(climate.y+beach*0.42-max(level-3.0,0.0)*0.021);
+    let coast=mix(signed.x,(shape.g*255.0-128.0)/32.0,0.89)+cloud*1.10+speck*0.65;
+    let beach=1.0-smoothstep(0.2,3.35,coast);
+    let rain=saturate(climate.y+beach*0.35+0.16*shape.a-max(level-3.0,0.0)*0.021);
     let dry=smoothstep(0.24,0.64,0.38-rain*0.4+cloud+speck*0.28+0.72*(0.5-edges.b));
     let soil_mask=saturate(max(dry,paths*0.95)+beach*0.66);
     let rock_mask=smoothstep(0.22,0.86,0.72*slope+substrate*0.95+speck*0.57);
@@ -98,10 +110,24 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     albedo=mix(albedo,vec3f(0.34,0.43,0.50)+0.18*soil.rgb,puddles*0.76);
     let snow_albedo=frost.rgb*(1.0+0.05*cloud+scattered*0.055);
     albedo=mix(albedo,snow_albedo,snow);
+    // A noisy, continuous dry bank shared by both shore and ground TMPs.
+    // Keep the actual wet sand and foam just short of the water.
+    let grains=soil.rgb*0.65+0.35*stone.rgb;
+    let sand=select(grains*vec3f(1.24,1.12,0.96)+vec3f(0.09,0.07,0.04),grains*0.86,biome==3u);
+    let shelf=saturate(1.0-smoothstep(0.64,2.76,coast+scattered*0.43));
+    albedo=mix(albedo,sand,shelf*(1.0-0.91*snow));
     if biome==3u && variation>0.0 {
-        let crack=abs(cloud+speck*0.16);
-        let hot=1.0-smoothstep(0.005,0.022,crack);
-        albedo=mix(albedo,vec3f(0.96,0.31,0.06),hot*0.83*(1.0-snow));
+        let intensity=smoothstep(-0.15,0.35,cloud+speck*0.35+scattered*0.12);
+        let opening=clamp(0.06+intensity*0.27+scattered*0.065,0.01,0.39);
+        let crack=stone.a;
+        let heat=1.0-smoothstep(0.0,opening+0.16,crack);
+        let lava=mix(vec3f(0.19,0.025,0.005),vec3f(0.98,0.21,0.015),heat);
+        let core=vec3f(0.99,0.79,0.26+scattered*0.14);
+        let molten=mix(lava,core,smoothstep(0.60,0.96,heat)*intensity);
+        let lava_weight=(1.0-snow)*(1.0-shelf)*(0.32+0.68*intensity)*saturate(variation*2.0);
+        albedo*=1.0-(1.0-smoothstep(0.04,0.71,crack))*0.69*(1.0-snow);
+        albedo+=vec3f(0.39,0.06,0.0)*heat*lava_weight;
+        albedo=mix(albedo,molten,lava_weight*(1.0-smoothstep(opening-0.09,opening+0.12,crack)));
     }
     let gravel=geo.detail.w*(0.12+0.62*substrate+0.34*paths+0.39*beach+0.23*slope);
     albedo=geo_pebbles(albedo,absolute*scale+seed,gravel*(1.0-0.5*snow));
@@ -131,7 +157,12 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
         let stripe=smoothstep(0.57,0.81,luma);
         let dust=snow*(0.05+0.32*edge*edge)*(1.0-0.8*stripe);
         let paved=mix(art*(1.0-0.17*rain*rain),snow_albedo,dust);
-        albedo=mix(paved,albedo,turf);
+        let terminal=smoothstep(0.09,0.49,shape.b+0.29*speck+0.07*scattered);
+        albedo=mix(paved,albedo,max(turf,terminal));
+    } else if kind==4u {
+        let surf=1.0-smoothstep(0.26,1.17,signed.x+0.2*speck);
+        let spray=smoothstep(0.00,0.16,art.b-art.r)*saturate(2.1-2.2*luma);
+        albedo=mix(albedo,art,max(surf,spray));
     } else if (input.fx_flags >> 24u)!=0u {
         albedo*=clamp(0.95+0.07*luma,0.93,1.03);
     }
@@ -142,6 +173,9 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
         let edge=smoothstep(0.0,1.14,native_dist+speck*0.50*saturate(native_dist*2.0));
         albedo=mix(art,albedo,edge);
     }
+
+    let relief=shape.r*255.0/128.0;
+    albedo*=mix(relief,1.0,select(0.0,0.70,kind==2u||kind==4u));
 
     let mdims=vec2f(textureDimensions(geo_marks));
     let markp=clamp(p*geo.climate.w,vec2f(0.5),mdims-0.5);
