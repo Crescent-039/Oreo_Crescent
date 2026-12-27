@@ -184,6 +184,26 @@ def exercise(studio, game, data, folder, sample, fault, check_baseline=False):
         call("repair.review", dict(critic, **dict(decision, evidence="0"*64)), reject=True)
         t = call("repair.review", dict(critic, **decision))
         apply = dict(owner, **proof, version=t["version"])
+        # On this disposable copy, damage one recipe at a time, even after
+        # review. Neither the signed-off task nor the project may advance.
+        rejected = []
+        for row in [r for r in t["jobs"] if r["outcome"] == "content" and r["index"] == 0] + [t["jobs"][-1]]:
+            job = row["id"]
+            require(len(job) == 32 and all(c in "0123456789abcdef" for c in job), "invalid job")
+            recipe = folder / "StudioOutput/Forge" / project.name / "jobs" / job / "request.json"
+            original = recipe.read_bytes()
+            try:
+                recipe.write_bytes(original + b"\n")
+                error = call("repair.apply", apply, reject=True)
+                require("recipe changed" in str(error), "recipe mismatch went unchecked")
+            finally:
+                recipe.write_bytes(original)
+            status = call("repair.status", ident)
+            require(status["phase"] == "approved" and status["version"] == t["version"]
+                    and hashes(project) == broken, "damaged evidence caused a write")
+            rejected.append(dict(id=job, stage=row["stage"], rejected=True))
+        require(len(rejected) == 3, "expected two original checks and final regression")
+        save(report / "04-tamper.json", rejected)
         t = call("repair.apply", apply)
         save(report / "05-applied.json", t)
         call("repair.apply", apply, reject=True)

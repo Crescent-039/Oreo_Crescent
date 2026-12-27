@@ -78,20 +78,44 @@ def ablate(call, project, variant, recipe):
     ui = read(path)
     nodes = {node["id"]: node for node in ui}
     if variant == "missing":
-        nodes["routeHint"]["text"] = "桥被炸断！按 Z 抢修大桥"
-        nodes["compare"]["text"] = "亮灯时抢修更快"
+        # Retain all Z information, in particular its live countdown, crossing
+        # time and sentry warning. Only remove the X alternative from copy.
+        for name in ("routeHint", "compare"):
+            other, separator, hidden = nodes[name]["text"].partition("     X ")
+            require(separator and hidden and "Z" in other, f"no separate X text in {name}")
+            nodes[name]["text"] = other
         nodes["detour"].update(text="X   ？", tooltip="未标注")
         flow = read(project / "flow.json")
-        flow["stages"][0]["briefing"] = "桥断后选用抢修。入夜后注意灯光，不要暴露车队。"
+        stage = flow["stages"][0]
+        detail = "，或按 X 立即绕山路"
+        require(stage["briefing"].count(detail) == 1, "detour briefing changed")
+        stage["briefing"] = stage["briefing"].replace(detail, "")
         save(project / "flow.json", flow)
     elif variant == "covered":
         hint = nodes["lightHint"]
-        ui.append(dict({k: hint[k] for k in ("x", "y", "w", "h", "anchor")},
+        # Three labels share this rectangle at different times. Hide only
+        # the opening risk hint, neither the live distance nor the quota.
+        ui.append(dict({k: hint[k] for k in ("x", "y", "w", "h", "anchor", "show_if")},
                        id="notice", kind="panel", background="#152734", color="#152734",
                        text="值守中"))
     else:
         raise ValueError(variant)
     save(path, ui)
+
+
+def check_perturbation(variant, trace):
+    """Check the actual visible screens after play, never steer the player."""
+    if variant == "covered":
+        hidden = {obj["widget"] for row in trace for obj in row["obscured"] if obj["by"] == "notice"}
+        require(hidden == {"lightHint"}, f"risk cover affected {sorted(hidden)}")
+        require(all("入夜后亮灯" not in str(row["screen"]) for row in trace), "covered text was leaked")
+    elif variant == "missing":
+        for row in trace:
+            screen = row["screen"]
+            if any(b["available"] and b["text"].startswith("X") for b in screen["buttons"]):
+                labels = " ".join(screen["labels"])
+                require("Z 抢修约" in labels and "含抢修约" in labels and "桥头有敌哨" in labels
+                        and "绕" not in str(screen) and "山路" not in str(screen), "unexpected route copy")
 
 
 def check_covered(call, project, reports):
@@ -157,6 +181,16 @@ def run(studio, game, data, work, sample, variant, recipe, policies, replay):
             print(variant, "control", entry["id"], proof["outcome"], proof["frames"], flush=True)
         result = call("blind.assess", dict(ids=ids, route=ROUTE, hints=HINTS, alternatives=ALTERNATIVES))
         save(reports / "comparison.json", result)
+        # A reference does not declare the analysis rectangle. Even when
+        # loaded first it cannot narrow a real player's goal to one cell.
+        implicit = {key: ROUTE[key] for key in ("from", "to")}
+        same = call("blind.assess", dict(ids=ids[::-1], route=implicit, alternatives=ALTERNATIVES))
+        require(same["route"] == result["route"] and same["route"]["destination"] == GOAL,
+                "route analysis dropped the declared destination")
+        narrowed = dict(ROUTE, destination=ROUTE["to"] * 2)
+        error = call("blind.assess", dict(ids=ids, route=narrowed), reject=True)
+        require("route.destination" in str(error), "expected explicit goal mismatch")
+        save(reports / "route-scope.json", dict(implicit=same["route"], rejected=narrowed))
         require(not result["automaticChanges"], "live project modified")
         require(result["players"] == len(policies), "blind participants and controls mixed")
         require(result["route"]["footprintBarrier"] == (variant == "blocked"), result["route"])
@@ -178,10 +212,9 @@ def run(studio, game, data, work, sample, variant, recipe, policies, replay):
             if play["mode"] == "reference":
                 continue
             route, light, detour = play["hints"]
+            check_perturbation(variant, read(reports / (play["mode"] + ".json"))["trace"])
             if variant == "covered":
                 require(light["status"] == "obscured", light)
-                trace = read(reports / (play["mode"] + ".json"))["trace"]
-                require(all("入夜后亮灯" not in str(t["screen"]) for t in trace), "covered text was leaked")
             else:
                 require(light["status"] == "visible", light)
             if variant == "missing":

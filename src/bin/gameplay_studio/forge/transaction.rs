@@ -199,12 +199,23 @@ pub(super) fn commit_checked(
     Ok(json!({"revision":next,"undo":key,"files":paths}))
 }
 pub(super) fn undo(ws: &Workspace, p: &Value) -> Result<Value> {
+    undo_with_prepare(ws, field(p, "base")?, field(p, "undo")?, || Ok(()))
+}
+
+/// Publish rollback intent under the writer lock only after validating the
+/// complete candidate and restore set. A rejected preflight must never turn
+/// an existing mix of before/after images into an interrupted write.
+pub(super) fn undo_with_prepare(
+    ws: &Workspace,
+    candidate: &str,
+    key: &str,
+    prepared: impl FnOnce() -> Result<()>,
+) -> Result<Value> {
     let _lock = lock(ws)?;
-    let a = snapshot(ws, field(p, "base")?)?;
-    let key = field(p, "undo")?;
+    let a = snapshot(ws, candidate)?;
     let (dir, j) = recovery::journal(ws, key)?;
     ensure!(
-        j["next"] == a.revision(),
+        j["next"] == candidate,
         "conflict: only undo the matching revision"
     );
     let mut b = a.clone();
@@ -238,7 +249,8 @@ pub(super) fn undo(ws: &Workspace, p: &Value) -> Result<Value> {
     // a restored version need not be a valid release candidate.
     let diagnostic = b.check(ws).err().map(|e| format!("{e:#}"));
     paths.sort_by_key(|k| !k.ends_with("/plugin.toml"));
-    snapshot(ws, field(p, "base")?)?;
+    snapshot(ws, candidate)?;
+    prepared()?;
     write_set(ws, &a, &b, &paths).with_context(|| format!("undo {key}"))?;
     if let Err(err) = snapshot(ws, field(&j, "base")?) {
         rollback(ws, &b, &a, &paths).with_context(|| format!("undo failed, see journal {key}"))?;

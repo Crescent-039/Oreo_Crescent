@@ -84,7 +84,7 @@ pub(super) fn candidate(s: &Service, dir: &Path, t: &Repair) -> Result<(Image, I
 }
 
 fn receipt(s: &Service, t: &Repair, row: &Receipt, rev: &str) -> Result<Value> {
-    let v = jobs::run(s, "status", &json!({"id":row.id}))?;
+    let v = jobs::repair_receipt(s, &t.id, &row.id, &row.digest)?;
     ensure!(
         v["digest"] == row.digest
             && v["base"] == t.base
@@ -315,14 +315,16 @@ pub(super) fn decide(
         "conflict: different repair candidate"
     );
     if op == "rollback" {
+        let key = field(p, "undo")?;
         ensure!(
-            t.phase == Phase::Applied && t.undo.as_deref() == Some(field(p, "undo")?),
+            t.phase == Phase::Applied && t.undo.as_deref() == Some(key),
             "wrong rollback identity"
         );
-        journal(s, t)?;
-        t.phase = Phase::Reverting;
-        board::save(root, t)?;
-        transaction::undo(&s.ws, &json!({"undo":p["undo"],"base":p["candidate"]}))?;
+        transaction::undo_with_prepare(&s.ws, field(p, "candidate")?, key, || {
+            journal(s, t)?;
+            t.phase = Phase::Reverting;
+            board::save(root, t)
+        })?;
         t.phase = Phase::RolledBack;
         return Ok(());
     }

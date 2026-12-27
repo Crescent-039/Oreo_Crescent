@@ -8,7 +8,7 @@
 python -B -m tools.forge_examples.blind --studio D:\Oreo\OreoStudio.exe --game D:\Oreo\Oreo.exe --data D:\GameData --work D:\QA\Blind
 ```
 
-请从仓库根目录执行，指定同次构建的两个程序、完整外部游戏数据和一个新目录。[脚本](../../tools/forge_examples/blind.py)在四个静音副本运行标准关、去掉绕行指引、遮住风险提示、封死目的地。封路版只在交接区外围新增 50 个占地物。生成后逐段核对，保留原有地形、树木、路灯、车队和事件。每个副本分别跑新手、谨慎探索、抢时间，再运行修桥和绕行两条对照路线。默认还会回放第一个策略。可指定 `--variant covered`、`--policy cautious`，或在只需快速检查时用 `--no-replay`。
+请从仓库根目录执行，指定同次构建的两个程序、完整外部游戏数据和一个新目录。[脚本](../../tools/forge_examples/blind.py)在四个静音副本运行标准关、去掉绕行指引、遮住风险提示、封死目的地。缺字版只移除选路前的绕行说明，保留抢修倒计时、全程耗时、敌哨警告和其他按键说明。遮挡版让面板跟随风险提示显隐，复盘时会检查它有没有误挡同一位置后续出现的敌哨距离和交接目标。封路版只在交接区外围新增 50 个占地物。生成后逐段核对，保留原有地形、树木、路灯、车队和事件。每个副本分别跑新手、谨慎探索、抢时间，再运行修桥和绕行两条对照路线。默认还会回放第一个策略。可指定 `--variant covered`、`--policy cautious`，或在只需快速检查时用 `--no-replay`。
 
 工坊「研发验证」里可查看盲测记录并对指定地图发起试玩或复盘。结果保存在项目的工坊输出目录。可以在开发工程的 `Quality.json` 内配置 `blindSurveys`，以地图名为键。值与下例相同，去掉 `id`、`map` 和 `policy`。工坊按所选地图读取采样设置。`quality.plan` 返回这些值，供外部调用方使用。最多配置 12 张地图。此项不允许预置策略、操作序列或答案，不会进入成品或自动改变成品验收等级。对照组和外部参加者通过下列服务接口单独运行。
 
@@ -66,6 +66,8 @@ python -B -m tools.forge_examples.host --studio D:\Oreo\OreoStudio.exe --game D:
 | `coveredSamples`、`hiddenWidgets` | 决策时刻因裁切或遮盖不可读的控件样本与名称。`hints` 另外区分文字缺失、被遮挡、可见与未观测。 |
 
 主持人可用 `blind.control` 提供同包的普通按键或鼠标输入作为对照。`blind.assess` 传 `ids`、可选的 `hints`（`widget` 与 `contains`）和 `route`（`from`、`to`，可加 `destination`）。对照必须使用相同的包、地图、插件、分辨率、种子和时长。`reference` 不计入玩家人数。
+
+`destination` 用 `[左, 上, 右, 下]` 表示含边界的目标区域。各局和 `route` 可以省略该字段，填写时必须一致。评估会从所有记录中取得已声明的区域，`to` 必须在区域内。`wheelSteps` 只计算到 `to` 的步数，封路检查则覆盖整个区域。只要能进入其中任意一格，即使 `to` 被围住，也不会判定封路。仅当所有记录和 `route` 都未声明区域时，才只检查 `to` 一格。
 
 区分路线时另传 `alternatives`。每项由 `name`、`command`、`arg`、`widget` 和 `text` 组成。`command + arg` 指当局实际发出的选路指令，`widget + text` 指此后在画面中验明的独特路线标志。每条对照需在指令后用 `check` 验证可读的非交互标志，例如「大桥已修复    驶向东岸」。多切一次灯不会变成另一条路线。未声明分支、指令冲突、缺少标志或标志被遮挡均不计作已证实的路线。`controlWins` 和 `controlLosses` 统计对照局数，`wonRoutes` 和 `lostRoutes` 按验明的路线去重。只有声明的全部路线都已验证失败，才可能根据静态占地认为道路中断。
 

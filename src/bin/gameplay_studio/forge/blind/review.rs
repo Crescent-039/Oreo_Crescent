@@ -396,6 +396,46 @@ fn classify(
     }
 }
 
+// References often omit analysis filters. A later playback may be the first
+// to declare the goal, so resolve it across the group before searching the map.
+fn include_setup(common: &mut Option<Setup>, setup: &Setup) -> Result<()> {
+    let Some(first) = common else {
+        *common = Some(setup.clone());
+        return Ok(());
+    };
+    ensure!(
+        first.package == setup.package
+            && first.map == setup.map
+            && first.plugin == setup.plugin
+            && first.size == setup.size
+            && first.seed == setup.seed
+            && first.frames == setup.frames,
+        "mismatched package, map, seed, plugin, duration or resolution"
+    );
+    if let Some(goal) = setup.destination {
+        ensure!(
+            first.destination.is_none_or(|prior| prior == goal),
+            "mismatched playback destinations"
+        );
+        first.destination = Some(goal);
+    }
+    Ok(())
+}
+
+fn route_request(path: &Value, setup: &Setup) -> Result<Value> {
+    let mut request = path.clone();
+    if let Some(goal) = setup.destination {
+        let fields = request.as_object_mut().context("expected route object")?;
+        let goal = json!(goal);
+        ensure!(
+            fields.get("destination").is_none_or(|d| *d == goal),
+            "route.destination must match the playback destination"
+        );
+        fields.insert("destination".into(), goal);
+    }
+    Ok(request)
+}
+
 pub(in super::super) fn assess(s: &Service, p: &Value) -> Result<Value> {
     let ids = p["ids"].as_array().context("expected playback ids")?;
     ensure!(
@@ -410,7 +450,7 @@ pub(in super::super) fn assess(s: &Service, p: &Value) -> Result<Value> {
         .unwrap_or_default();
     ensure!(expect.len() <= 24, "too many hints");
     let mut ids_seen = BTreeSet::new();
-    let mut key = None;
+    let mut common = None;
     let mut results = vec![];
     let mut passing = 0;
     let branches = branches::parse(p)?;
@@ -418,36 +458,12 @@ pub(in super::super) fn assess(s: &Service, p: &Value) -> Result<Value> {
     let mut losses = 0;
     let mut proven_wins = BTreeSet::new();
     let mut proven_losses = BTreeSet::new();
-    let mut route = Value::Null;
     for id in ids {
         let id = id.as_str().context("expected playback identifier")?;
         ensure!(ids_seen.insert(id), "duplicate playback");
         let run = read(&s.ws, id)?;
         let setup: Setup = serde_json::from_value(run["setup"].clone())?;
-        let given = (
-            &setup.package,
-            &setup.map,
-            &setup.plugin,
-            setup.size,
-            setup.seed,
-            setup.frames,
-        );
-        let stamp = serde_json::to_vec(&given)?;
-        if let Some(first) = &key {
-            ensure!(
-                first == &stamp,
-                "mismatched package, map, seed, plugin, duration or resolution"
-            );
-        } else {
-            key = Some(stamp);
-            if let Some(path) = p.get("route") {
-                let archive = load(&s.ws, &setup.package)?;
-                let bytes = pack::map_bytes(&archive.image, &setup.map)?;
-                let data = simulation::data_dir(&s.ws, s.data.as_deref())?;
-                route = maps::blind_routes(bytes, &data, path)?;
-                route["mapSha256"] = json!(sha256_hex(bytes));
-            }
-        }
+        include_setup(&mut common, &setup)?;
         let mut item = run["summary"].clone();
         ensure!(
             item["mode"] != "replay",
@@ -483,6 +499,16 @@ pub(in super::super) fn assess(s: &Service, p: &Value) -> Result<Value> {
     }
     let blind = results.iter().filter(|v| v["mode"] != "reference").count();
     ensure!(blind > 0, "no blind playbacks");
+    let mut route = Value::Null;
+    if let Some(path) = p.get("route") {
+        let setup = common.context("missing playback setup")?;
+        let request = route_request(path, &setup)?;
+        let archive = load(&s.ws, &setup.package)?;
+        let bytes = pack::map_bytes(&archive.image, &setup.map)?;
+        let data = simulation::data_dir(&s.ws, s.data.as_deref())?;
+        route = maps::blind_routes(bytes, &data, &request)?;
+        route["mapSha256"] = json!(sha256_hex(bytes));
+    }
     for row in &mut results {
         if row["mode"] != "reference" {
             row["finding"] = json!(classify(
@@ -509,6 +535,51 @@ pub(in super::super) fn assess(s: &Service, p: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn crossing(options: Value) -> Result<Setup> {
+        settings("pack", "project/pass.map", "convoy".into(), &options)
+    }
+
+    #[test]
+    fn route_inherits_the_whole_goal_even_when_references_come_first() -> Result<()> {
+        let reference = crossing(json!({}))?;
+        let player = crossing(json!({"destination":[80,65,88,67],"focus":["TRUCKB"],
+            "start":12,"interval":50}))?;
+        let point = json!({"from":[51,66],"to":[84,66]});
+        let full = json!({"from":[51,66],"to":[84,66],"destination":[80,65,88,67]});
+        for group in [
+            [&reference, &reference, &player, &player, &player],
+            [&player, &player, &player, &reference, &reference],
+        ] {
+            let mut common = None;
+            for setup in group {
+                include_setup(&mut common, setup)?;
+            }
+            let setup = common.unwrap();
+            assert_eq!(route_request(&point, &setup)?, full);
+            assert_eq!(route_request(&full, &setup)?, full);
+        }
+        assert_eq!(route_request(&point, &reference)?, point);
+        assert_eq!(route_request(&full, &reference)?, full);
+        Ok(())
+    }
+
+    #[test]
+    fn conflicting_playback_or_route_goals_are_rejected() -> Result<()> {
+        let player = crossing(json!({"destination":[80,65,88,67]}))?;
+        let single = crossing(json!({"destination":[84,66,84,66]}))?;
+        for (a, b) in [(&player, &single), (&single, &player)] {
+            let mut common = None;
+            include_setup(&mut common, a)?;
+            include_setup(&mut common, &crossing(json!({}))?)?;
+            assert!(include_setup(&mut common, b).is_err());
+            let route = json!({"from":[51,66],"to":[84,66],"destination":b.destination});
+            assert!(route_request(&route, a).is_err());
+        }
+        assert!(route_request(&Value::Null, &player).is_err());
+        Ok(())
+    }
+
     #[test]
     fn unsuccessful_exploration_does_not_prove_a_barrier() {
         assert_eq!(classify(false, false, 0, 3, 0), "undetermined");

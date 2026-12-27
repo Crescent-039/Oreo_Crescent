@@ -1,9 +1,18 @@
 //! Real journal and repair board with a stopped writer at a file boundary.
 use super::*;
 
-#[test]
-fn only_owner_can_reopen_and_finish_partial_writes_in_either_direction() -> Result<()> {
-    for applying in [true, false] {
+struct Fixture {
+    _temp: tempfile::TempDir,
+    ws: Workspace,
+    log: PathBuf,
+    task: Repair,
+    original: Image,
+    edited: Image,
+    paths: Vec<String>,
+}
+
+impl Fixture {
+    fn new() -> Result<Self> {
         let temp = tempfile::tempdir()?;
         let root = temp.path().join("Mods/Recovery");
         create_project(&root)?;
@@ -31,7 +40,7 @@ fn only_owner_can_reopen_and_finish_partial_writes_in_either_direction() -> Resu
             bytes.push(b'\n');
             edited.files.insert(name.clone(), bytes.into());
         }
-        let mut task = Repair {
+        let task = Repair {
             id: "a".repeat(32),
             project: ws.name.clone(),
             request: "fixture".into(),
@@ -68,6 +77,93 @@ fn only_owner_can_reopen_and_finish_partial_writes_in_either_direction() -> Resu
             review: Value::Null,
             undo: None,
         };
+        Ok(Self {
+            _temp: temp,
+            ws,
+            log,
+            task,
+            original,
+            edited,
+            paths,
+        })
+    }
+}
+
+#[test]
+fn rejected_rollback_and_resume_preserve_a_manual_partial_restore() -> Result<()> {
+    let Fixture {
+        _temp,
+        ws,
+        log,
+        mut task,
+        original,
+        edited,
+        paths,
+    } = Fixture::new()?;
+    let applied = transaction::commit_with_journal(&ws, &original, &edited, |_| Ok(()))?;
+    task.undo = Some(field(&applied, "undo")?.to_owned());
+    task.phase = Phase::Applied;
+    board::save(&log, &mut task)?;
+    let request = json!({"agent":"lead","secret":&sha256_hex(b"lead")[..32],"id":task.id,
+        "version":task.version,"candidate":edited.revision(),"undo":task.undo});
+    let mut service = Service::new(ws, None);
+    let rejected = |s: &mut Service, expected: &str| -> Result<()> {
+        let before = Image::read(&s.ws)?;
+        let failure = run(s, "rollback", &request).unwrap_err();
+        assert!(failure.to_string().contains(expected), "{failure:#}");
+        let status = run(s, "status", &json!({"id":task.id}))?;
+        // Use the latest version so stale authorization cannot mask a bad intent.
+        let resume = json!({"agent":"lead","secret":&sha256_hex(b"lead")[..32],
+            "id":task.id,"version":status["version"]});
+        let failure = run(s, "resume", &resume).unwrap_err();
+        assert!(failure.to_string().contains("no interrupted transaction"));
+        assert_eq!(status["phase"], "applied");
+        assert_eq!(status["version"], task.version);
+        assert_eq!(Image::read(&s.ws)?.files, before.files);
+        Ok(())
+    };
+    let first = service.ws.root.join(&paths[0]);
+    fs::write(&first, &original.files[&paths[0]])?;
+    rejected(&mut service, "project content changed")?;
+    assert_eq!(fs::read(&first)?, original.files[&paths[0]].as_ref());
+    assert_eq!(
+        fs::read(service.ws.root.join(&paths[1]))?,
+        edited.files[&paths[1]].as_ref()
+    );
+    fs::write(&first, &edited.files[&paths[0]])?;
+
+    {
+        let _writer = transaction::lock(&service.ws)?;
+        rejected(&mut service, "another Forge write")?;
+    }
+    let backup = transaction::home(&service.ws)?
+        .join("history")
+        .join(field(&applied, "undo")?)
+        .join("before")
+        .join(&paths[1]);
+    fs::write(&backup, b"broken")?;
+    rejected(&mut service, "backup mismatch")?;
+    fs::write(&backup, &original.files[&paths[1]])?;
+
+    let done = run(&mut service, "rollback", &request)?;
+    assert_eq!(done["phase"], "rolled_back");
+    assert_eq!(Image::read(&service.ws)?.files, original.files);
+    Ok(())
+}
+
+#[test]
+fn only_owner_can_reopen_and_finish_partial_writes_in_either_direction() -> Result<()> {
+    for applying in [true, false] {
+        let Fixture {
+            _temp,
+            ws,
+            log,
+            mut task,
+            original,
+            edited,
+            paths,
+        } = Fixture::new()?;
+        let root = ws.root.clone();
         let committed = transaction::commit_with_journal(&ws, &original, &edited, |key| {
             task.undo = Some(key.to_owned());
             board::save(&log, &mut task)?;
@@ -77,19 +173,26 @@ fn only_owner_can_reopen_and_finish_partial_writes_in_either_direction() -> Resu
             }
             Ok(())
         });
-        if applying {
-            assert!(
-                committed
-                    .unwrap_err()
-                    .to_string()
-                    .contains("between replacements")
-            );
+        let interrupted = if applying {
+            committed
         } else {
-            committed?;
-            task.phase = Phase::Reverting;
-            board::save(&log, &mut task)?;
-            fs::write(root.join(&paths[0]), &original.files[&paths[0]])?;
-        }
+            let applied = committed?;
+            let key = field(&applied, "undo")?;
+            transaction::undo_with_prepare(&ws, &edited.revision(), key, || {
+                assert!(transaction::lock(&ws).is_err());
+                assert_eq!(Image::read(&ws)?.files, edited.files);
+                task.phase = Phase::Reverting;
+                board::save(&log, &mut task)?;
+                fs::write(root.join(&paths[0]), &original.files[&paths[0]])?;
+                bail!("stopped between replacements");
+            })
+        };
+        assert!(
+            interrupted
+                .unwrap_err()
+                .to_string()
+                .contains("between replacements")
+        );
         drop(ws);
         let mut service = Service::new(Workspace::open(&root, None, false)?, None);
         let request = |agent: &str| {

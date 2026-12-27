@@ -203,18 +203,43 @@ local function checkPosts()
 end
 
 -- The road bends twice. Bearings in the HUD follow the isometric projection.
+-- Distance follows the remaining route, not the straight line through
+-- the river. Count to the first edge of the handover zone, not to the
+-- parking slot inside it. This estimate never drives orders or scoring.
+local function roadLeft(v)
+    local x,y=lane(v.id)
+    local from=vera.get(v.id,"Cell")
+    local length=0
+    for i=v.next,#v.path-1 do
+        local stop=v.path[i]
+        x,y=stop[1],stop[2]
+        local cell=vera.cell(x,y)
+        length=length+vera.distance(from,cell)
+        from=cell
+    end
+    local entryX=x<80 and 80 or x>88 and 88 or x
+    local entryY=y<65 and 65 or y>67 and 67 or y
+    return (length+vera.distance(from,vera.cell(entryX,entryY))+255)//256
+end
+
 local function signs(open,stuck)
-    local nextSign=0
+    local nextSign,remaining=0,0
     for _,v in ipairs(trucks) do
         if open and not v.outcome and depart then
-            if route==1 then
-                nextSign=lane(v.id)<71 and 1 or 5
-            elseif v.next<=2 then nextSign=v.next+1
-            elseif v.next<=4 then nextSign=4
-            else nextSign=5 end
-            break
+            -- Directions track the first undelivered truck. Distance shows
+            -- how far the entire convoy still has to go, including the rear.
+            if nextSign==0 then
+                if route==1 then
+                    nextSign=lane(v.id)<71 and 1 or 5
+                elseif v.next<=2 then nextSign=v.next+1
+                elseif v.next<=4 then nextSign=4
+                else nextSign=5 end
+            end
+            local left=roadLeft(v)
+            if left>remaining then remaining=left end
         end
     end
+    View.set("roadLeft",remaining)
     -- Keep the dispatcher on the player's sight even if this map is later
     -- played with fog. Only fixed posts enter the distance readout.
     local visible={}
@@ -315,6 +340,7 @@ local function publish()
     View.set("ridgeRoute",flag(not open and route==2))
     View.set("work",work)
     View.set("workMax",m.repairWork)
+    View.set("workRate",illuminated and 2 or 1)
     local perSecond=15*(illuminated and 2 or 1)
     View.set("workSeconds",(m.repairWork-work+perSecond-1)//perSecond)
     View.set("night",flag(open and night()))
@@ -341,6 +367,11 @@ local function publish()
     View.set("stuck",flag(stuck))
     View.set("heldSeconds",stuck and (now-lastProgress)//15 or 0)
     local recent=open and receipt and now<receipt.untilFrame
+    local cooling=recent and stores>0
+    local left=cooling and receipt.untilFrame-now or 0
+    if left>serviceCooldown then left=serviceCooldown end
+    View.set("coolSeconds",(left+14)//15)
+    View.set("showStock",flag(open and not cooling))
     local count,total=0,0
     for i,v in ipairs(trucks) do
         local hp=owned(v.id) and vera.get(v.id,"Health") or 0

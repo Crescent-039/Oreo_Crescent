@@ -42,39 +42,33 @@ impl Gameplay {
         let rect = target.map_or(paint.rect, |(_, h)| h.rect);
         let item = target.map_or(0, |(_, h)| h.item);
         let enabled = !target.map_or(paint.disabled, |(_, h)| h.disabled);
-        let text = if let Some(i) = paint.world {
-            Some(self.world[i].1.as_str())
-        } else {
-            self.shapes[paint.shapes.clone()]
-                .iter()
-                .find_map(|s| match s {
-                    Shape::Text(r, value, ..) if item == 0 || *r == inset(rect, 3) => {
-                        Some(value.as_str())
-                    }
-                    _ => None,
-                })
-        };
-        // Derive public captions from the same text primitive, crop and font
-        // placement as paint_overlay. Treat any later opaque overlap on the
-        // actual text as unreadable; never leak even a partly covered hint.
-        let projected = font.and_then(|font| {
-            self.shapes[paint.shapes.clone()].iter().find_map(|s| {
-                if let Shape::Text([x, y, w, h], source, color, center) = s
-                    && color[3] > 0
-                    && *w > 0
-                    && *h > 0
-                    && Some(source.as_str()) == text
-                {
-                    let label = hud_line(font, source, *w);
-                    let width = font.text_width(&label) as i32;
-                    let height = font.cell_height() as i32;
-                    let dx = if *center { (*w - width).max(0) / 2 } else { 0 };
-                    let dy = (*h - height).max(0) / 2;
-                    Some((label, [x + dx, y + dy, width, height]))
-                } else {
-                    None
+        // Keep the primitive, not just its text. Two cells of the same list
+        // can have identical captions and completely different occlusion.
+        let primitive = self.shapes[paint.shapes.clone()]
+            .iter()
+            .find_map(|s| match s {
+                Shape::Text(r, source, color, center) if item == 0 || *r == inset(rect, 3) => {
+                    Some((*r, source.as_str(), color[3], *center))
                 }
-            })
+                _ => None,
+            });
+        let text = paint
+            .world
+            .map(|i| self.world[i].1.as_str())
+            .or_else(|| primitive.map(|(_, source, _, _)| source));
+        // The public caption follows the crop and placement of paint_overlay.
+        // A world label has no screen-space text primitive to certify here.
+        let projected = font.and_then(|font| {
+            let ([x, y, w, h], source, alpha, center) = primitive?;
+            if paint.world.is_some() || alpha == 0 || w <= 0 || h <= 0 {
+                return None;
+            }
+            let label = hud_line(font, source, w);
+            let width = font.text_width(&label) as i32;
+            let height = font.cell_height() as i32;
+            let dx = if center { (w - width).max(0) / 2 } else { 0 };
+            let dy = (h - height).max(0) / 2;
+            Some((label, [x + dx, y + dy, width, height]))
         });
         let cover = projected
             .as_ref()

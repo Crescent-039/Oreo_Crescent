@@ -67,6 +67,16 @@ def exercise(studio, game, data, work, sample):
         require(call("job.status", job)["state"] in ("queued", "waiting", "working"),
                 "ordinary job operation interrupted an authorized repair")
         call("repair.cancel", dict(executor, **row, reason="not the coordinator"), reject=True)
+        # Reconnect with an existing executable whose digest is deliberately
+        # different. It must not run or orphan the authorized child.
+        with connect(exe, data, project, game=exe) as other:
+            error = other("repair.resume", dict(executor, **row), reject=True)
+            require("runtime changed" in str(error), "expected incompatible runtime")
+        after = call("repair.status", dict(id=running["id"]))
+        require((after["version"], after["job"], after["phase"]) ==
+                (running["version"], running["job"], running["phase"]), "lost coordinator")
+        save(report / "wrong-runtime.json", dict(id=running["id"], job=job["id"],
+                                                phase=after["phase"], rejected=True))
         call("repair.cancel", dict(owner, **row, reason="仅撤销本次试验"))
         require(len(set(pending.values())) == len(pending), "repair keys collided")
     # The submission service is gone. Observe durable state through a new one.

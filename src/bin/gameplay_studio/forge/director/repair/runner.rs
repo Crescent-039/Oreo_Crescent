@@ -235,6 +235,21 @@ fn collect(s: &Service, dir: &Path, t: &mut Repair, stat: &Value, img: &Image) -
     Ok(())
 }
 
+pub(super) fn check_environment(s: &Service, t: &Repair, img: &Image) -> Result<()> {
+    ensure!(
+        board::runtime(s, img)? == t.runtime,
+        "conflict: repair runtime changed"
+    );
+    if t.phase == Phase::Testing && img.files.contains_key(quality::POLICY) {
+        ensure!(
+            quality::goal_baseline(&s.ws, img, None, t.quality_baseline.as_deref())?
+                == t.quality_baseline,
+            "conflict: quality baseline changed"
+        );
+    }
+    Ok(())
+}
+
 fn advance(s: &Service, dir: &Path, root: &Path, t: &mut Repair) -> Result<()> {
     while t.active() {
         if now() >= t.deadline {
@@ -246,17 +261,7 @@ fn advance(s: &Service, dir: &Path, root: &Path, t: &mut Repair) -> Result<()> {
             break;
         }
         let img = transaction::snapshot(&s.ws, &t.base)?;
-        ensure!(
-            board::runtime(s, &img)? == t.runtime,
-            "conflict: repair runtime changed"
-        );
-        if t.phase == Phase::Testing && img.files.contains_key(quality::POLICY) {
-            ensure!(
-                quality::goal_baseline(&s.ws, &img, None, t.quality_baseline.as_deref())?
-                    == t.quality_baseline,
-                "conflict: quality baseline changed"
-            );
-        }
+        check_environment(s, t, &img)?;
         let n = t.runs.len() + usize::from(t.pending().is_none());
         ensure!(n <= 20, "repair attempt limit");
         let payload = recipe(dir, t, n, &img)?;
@@ -309,7 +314,12 @@ pub(super) fn drive(s: &Service, dir: &Path, root: &Path, t: &mut Repair) -> Res
             if error.starts_with("queue full") {
                 t.reason = "Queue full. Resume this same job when a lane is free.".into();
             } else {
-                if t.pending().is_some() {
+                if let Some(row) = t.pending() {
+                    // A local error does not prove a worker has stopped. Keep
+                    // the durable intent so the coordinator can still cancel.
+                    if jobs::repair_in_flight(s, &row.id)? {
+                        return Err(err);
+                    }
                     t.runs.last_mut().unwrap().outcome = kind.into();
                 }
                 t.stop(kind, &error);

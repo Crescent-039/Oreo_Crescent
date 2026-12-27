@@ -81,19 +81,25 @@ pub(super) fn execute(
                 "conflict: only an applied goal can be rolled back"
             );
             g.match_candidate(p)?;
+            let key = field(p, "undo")?;
             ensure!(
-                g.undo.as_deref() == Some(field(p, "undo")?),
+                g.undo.as_deref() == Some(key),
                 "conflict: unrelated undo ID"
             );
-            journal(&s.ws, g)?;
-            transaction::snapshot(&s.ws, g.candidate()?)?;
-            g.phase = Phase::Reverting;
-            record.save(g, "prepare_rollback", json!({"undo":p["undo"]}))?;
-            match transaction::undo(&s.ws, &json!({"base":g.candidate,"undo":g.undo})) {
+            let mut prepared = false;
+            let result = transaction::undo_with_prepare(&s.ws, field(p, "candidate")?, key, || {
+                journal(&s.ws, g)?;
+                g.phase = Phase::Reverting;
+                record.save(g, "prepare_rollback", json!({"undo":key}))?;
+                prepared = true;
+                Ok(())
+            });
+            match result {
                 Ok(report) => {
                     ensure!(report["revision"] == g.base, "unexpected undo revision");
                     g.phase = Phase::RolledBack;
                 }
+                Err(e) if !prepared => return Err(e),
                 Err(e) => {
                     g.diagnostic = json!({"kind":"rollback","error":short(&format!("{e:#}"))});
                     let recovered = recover(&s.ws, g).is_ok();

@@ -10,6 +10,33 @@ fn request(dir: &Path, status: &Value) -> Result<Value> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
+/// Re-open the submitted bytes, not only their copy in the status file.
+/// A missing recipe must invalidate re-sealing just like a missing result.
+pub(in super::super) fn repair_receipt(
+    s: &Service,
+    repair: &str,
+    job: &str,
+    digest: &str,
+) -> Result<Value> {
+    let dir = location(&s.ws, job)?;
+    let status = public(&dir)?;
+    let recipe = request(&dir, &status)?;
+    let next = &recipe["continuation"];
+    ensure!(
+        status["digest"] == digest && next["kind"] == "repair" && next["id"] == repair,
+        "conflict: different repair job"
+    );
+    Ok(status)
+}
+
+pub(in super::super) fn repair_in_flight(s: &Service, job: &str) -> Result<bool> {
+    ensure!(job_id(job), "invalid repair job ID");
+    if !directory(&s.ws)?.join(job).try_exists()? {
+        return Ok(false);
+    }
+    Ok(occupied(&inspect(&location(&s.ws, job)?)))
+}
+
 pub(super) fn retry(dir: &Path, status: &Value) -> Result<Value> {
     ensure!(!active(status), "conflict: original job is still active");
     let mut next = request(dir, status)?;

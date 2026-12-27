@@ -217,6 +217,12 @@ pub(in super::super) fn run(s: &mut Service, op: &str, p: &Value) -> Result<Valu
             }
         }
         "resume" if t.active() => {
+            // An incompatible reconnect must not retire another service's
+            // pending job, even if it completes while we hold the board lock.
+            if t.pending().is_some() && now() < t.deadline {
+                let img = transaction::snapshot(&s.ws, &t.base)?;
+                runner::check_environment(s, &t, &img)?;
+            }
             return runner::drive(s, &dir, &root, &mut t);
         }
         "resume" => evidence::recover(s, &mut t)?,

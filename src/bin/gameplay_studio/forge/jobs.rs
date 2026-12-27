@@ -8,7 +8,7 @@ use std::{
 };
 mod control;
 mod records;
-pub(super) use control::cancel_repair;
+pub(super) use control::{cancel_repair, repair_in_flight, repair_receipt};
 mod worker;
 pub(crate) use worker::{Task, work};
 

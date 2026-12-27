@@ -276,3 +276,46 @@ fn gameplay_studio_observes_clipped_label_under_a_pass_through_panel() {
         false
     );
 }
+
+#[test]
+fn gameplay_studio_locates_each_duplicate_grid_caption_independently() {
+    let mut hud = grid(true, false);
+    hud.observe_controls(true);
+    hud.huds[0].widgets[1].kind = Kind::Panel;
+    hud.huds[0].widgets[1].pass_through = true;
+    let font = crate::render::bit_font::tests::make_test_font(&[], 4);
+    for h in &hud.hits[..2] {
+        hud.shapes
+            .push(Shape::Text(inset(h.rect, 3), "AA".into(), INK, true));
+    }
+    hud.paint.as_mut().unwrap().push(observed::Paint {
+        hud: 0,
+        node: 0,
+        rect: [0, 0, 120, 40],
+        disabled: false,
+        hits: 0..2,
+        shapes: 0..2,
+        world: None,
+    });
+    let right = hud.hits[1].rect;
+    hud.shapes.push(Shape::Fill(right, BASE));
+    hud.paint.as_mut().unwrap().push(observed::Paint {
+        hud: 0,
+        node: 1,
+        rect: right,
+        disabled: false,
+        hits: 2..2,
+        shapes: 2..3,
+        world: None,
+    });
+    for covered in [1, 0] {
+        hud.shapes[2] = Shape::Fill(hud.hits[covered].rect, BASE);
+        let scene = hud.observed_widgets(Some(&font));
+        let hits = &scene["hits"];
+        assert_eq!(hits[covered]["caption"], "AA");
+        assert_eq!(hits[covered]["cover"], "help");
+        assert_eq!(hits[covered]["obscured"], true);
+        assert_eq!(hits[1 - covered]["caption"], "AA");
+        assert_eq!(hits[1 - covered]["obscured"], false);
+    }
+}

@@ -12,12 +12,12 @@ import shutil
 import subprocess
 import time
 
-from .blind import GAME, HINTS, VARIANTS, ablate, save
+from .blind import GAME, HINTS, VARIANTS, ablate, check_perturbation, save
 from .guest import rpc, wait_screen
 from .workflow import ROOT, hashes, prepare, require
 
 
-def play(call, folder, project, visitor, port, map_id, settings):
+def play(call, folder, project, visitor, port, map_id, settings, variant):
     index = call("project.index")
     build = call("pack.build", dict(base=index["revision"]))
     require(build["verified"] and call("pack.verify", dict(id=build["id"]))["verified"],
@@ -57,6 +57,7 @@ def play(call, folder, project, visitor, port, map_id, settings):
     data = dict(id=report["id"])
     trace = call("blind.report", dict(data, trace=True))
     save(folder / "visitor.json", trace)
+    check_perturbation(variant, trace["trace"])
     require(trace["mode"] == "guest" and trace["package"] == build["id"], "wrong visitor record")
     require(all(row["observation"]["simulationTick"] == row["frame"] for row in trace["trace"]),
             "observation did not follow committed ticks")
@@ -113,7 +114,7 @@ def main():
             ablate(call, project, args.variant, ROOT / "examples/forge/Crossing/pass.json")
             current = hashes(project)
             settings = call("quality.plan")["policy"].get("blindSurveys", {}).get(args.map, {})
-            play(call, work, project, visitor, port, args.map, settings)
+            play(call, work, project, visitor, port, args.map, settings, args.variant)
             require(hashes(source) == original and hashes(project) == current, "playtest changed content")
         finally:
             if call is not None:

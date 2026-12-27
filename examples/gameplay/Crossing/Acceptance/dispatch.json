@@ -20,6 +20,8 @@
     "pass.convoy/@layout/detour",
     "pass.convoy/@layout/lamp",
     "pass.convoy/@layout/service",
+    "pass.convoy/@layout/cooling",
+    "pass.convoy/@layout/workHint",
     "pass.convoy/commands/repair",
     "pass.convoy/commands/detour",
     "pass.convoy/commands/lamp",
@@ -48,6 +50,7 @@
     {"frame":75,"op":"check","widget":"detour","command":"detour","enabled":true},
     {"frame":100,"op":"key","widget":"repair","text":"Z   抢修大桥","command":"repair","arg":0,"key":"Z"},
     {"frame":104,"op":"check","widget":"routeHint","visible":false},
+    {"frame":106,"op":"check","widget":"workHint","visible":true},
     {"frame":109,"op":"check","widget":"detour","command":"detour","enabled":false},
     {"frame":114,"op":"check","widget":"repairing","visible":true},
     {"frame":198,"op":"check","widget":"direct","visible":true},
@@ -59,6 +62,10 @@
     {"frame":306,"op":"check","widget":"service","command":"service","enabled":true},
     {"frame":310,"op":"key","widget":"service","text":"V   维修车队","command":"service","arg":0,"key":"V"},
     {"frame":317,"op":"check","widget":"service","command":"service","enabled":false},
+    {"frame":318,"op":"check","widget":"cooling","text":"余 1 包   冷却 4 秒"},
+    {"frame":355,"op":"check","widget":"cooling","text":"余 1 包   冷却 2 秒"},
+    {"frame":360,"op":"check","widget":"cooling","text":"余 1 包   冷却 1 秒"},
+    {"frame":374,"op":"check","widget":"cooling","visible":false},
     {"frame":376,"op":"click","widget":"service","text":"V   维修车队","command":"service","arg":0}
   ],
   "assertions": [
