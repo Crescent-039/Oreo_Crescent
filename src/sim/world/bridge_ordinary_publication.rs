@@ -13,6 +13,9 @@ use crate::sim::world::FrameEffects;
 use crate::sim::world::cell_content::cell_overlay;
 use crate::sim::world::sim_map_services::map_size_diamond;
 
+#[path = "bridge_gameplay.rs"]
+mod gameplay;
+
 impl LivePublication<'_> {
     /// Already-admitted57BAA0/57CCF0 receiver. The area-damage caller owns strength RNG
     /// and detaches the original impact cell only when this driver returns true.

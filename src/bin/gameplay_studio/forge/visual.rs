@@ -27,6 +27,7 @@ const LAYERS: &[(&str, &str)] = &[
     ("glow", "rgba16"),
     ("spill", "rgba16"),
     ("beam", "rgba16"),
+    ("beamPath", "rgba8"),
     ("base", "rgba8"),
     ("lit", "rgba8"),
     ("world", "rgba8"),
@@ -56,6 +57,7 @@ pub(super) fn describe() -> Value {
             "glow":"Blurred tight halo, half-resolution",
             "spill":"Wide spill input, coarse resolution",
             "beam":"GPU line-light response using visible surface, 3D segment and facing. Linear, before material tint, visibility and global bloom.",
+            "beamPath":"Actual Tactical raster vs GPU depth, plus color delta across the line batch. Red is a Z rejection, amber is an impact mask, cyan is foreground and green passed Z. Multiple overlapping outcomes are violet.",
             "lightDelta":"Absolute base vs lit colour difference. Includes active filters.",
             "uiDelta":"Absolute world vs presented composition. Includes overlays, cursor and text.",
             "uiBounds":"Projected gameplay paint and hit rectangles over the final image; excludes the stock sidebar's controls."
@@ -282,6 +284,7 @@ struct Capture {
     frame: u32,
     meta: Value,
     screen: Value,
+    receipt: Value,
 }
 impl Capture {
     fn open(root: &Path, id: &str, frame: u32) -> Result<Self> {
@@ -329,6 +332,9 @@ impl Capture {
             frame,
             meta,
             screen,
+            receipt: json!({"package":report["package"],"compiled":report["compiled"],
+                "stateHash":report["stateHash"],"settings":report["settings"],
+                "map":report["map"],"mapDigest":report["mapDigest"],"seed":report["seed"]}),
         })
     }
     fn native(&self, name: &str) -> Result<DynamicImage> {
@@ -506,6 +512,13 @@ fn linear(bits: u16) -> f32 {
 fn pixel(img: &DynamicImage, layer: &str, x: u32, y: u32) -> Result<Value> {
     let bytes = img.get_pixel(x, y).0;
     Ok(match layer {
+        "beamPath" => {
+            let [paths, gates, delta, mask] = bytes;
+            json!({"laser":paths&1!=0,"bolt":paths&2!=0,"impactMasked":gates&1!=0,
+                "zRejected":gates&2!=0,"zPassed":gates&4!=0,"foreground":gates&8!=0,
+                "impactFeathered":gates&16!=0,"mixed":(gates&15).count_ones()>1,
+                "batchColorDelta":delta,"maxImpactCoverage":mask})
+        }
         "depth" => json!(
             img.as_luma16()
                 .context("expected native 16-bit Z")?
@@ -594,6 +607,17 @@ fn preview(
     let project =
         |f: &dyn Fn(u32, u32) -> [u8; 4]| RgbaImage::from_fn(dims.0, dims.1, |x, y| Rgba(f(x, y)));
     let display = match layer {
+        "beamPath" => project(&|x, y| {
+            let [_, gate, _, _] = img.get_pixel(x, y).0;
+            match gate & 15 {
+                0 => [0, 0, 0, 255],
+                1 => [255, 190, 26, 255],
+                2 => [255, 45, 25, 255],
+                4 => [54, 230, 126, 255],
+                8 => [30, 204, 255, 255],
+                _ => [205, 66, 238, 255],
+            }
+        }),
         "depth" => {
             let z = img.as_luma16().context("invalid Z image")?;
             let (min, max) = if let Some(limits) = common_z {
@@ -671,6 +695,56 @@ fn layer_name(p: &Value) -> Result<&str> {
     }
 }
 
+/// Query a measured visual capture. Display IDs are supplied as strings to
+/// keep all 64 bits. visual.inspect's per-capture owner indices are different.
+pub(super) fn evidence(root: &Path, p: &Value) -> Result<Value> {
+    let trial = field(p, "trial")?;
+    let frame = number(p, "frame", 1, 3600, 1)? as u32;
+    let cap = Capture::open(root, trial, frame)?;
+    ensure!(
+        !cap.meta.is_null(),
+        "no visual telemetry, rerun with visual=true"
+    );
+    let id = p
+        .get("entity")
+        .map(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str()?.parse::<u64>().ok())
+                .map(|n| n.to_string())
+                .context("entity must be an unsigned display ID")
+        })
+        .transpose()?;
+    let point = p
+        .get("point")
+        .map(|v| serde_json::from_value::<[u32; 2]>(v.clone()))
+        .transpose()?;
+    let pixel = if let Some(xy) = point {
+        cap.point(xy)?
+    } else {
+        cap.native("final")?;
+        Value::Null
+    };
+    let owners = cap.meta["owners"]
+        .as_array()
+        .context("missing ownership data")?;
+    let selected = owners
+        .iter()
+        .filter(|v| id.as_ref().is_none_or(|s| v["display"] == *s))
+        .take(256)
+        .collect::<Vec<_>>();
+    let meta = &cap.meta;
+    Ok(
+        json!({"trial":trial,"frame":frame,"clock":meta["clock"],"runtime":meta["runtime"],
+        "compiled":cap.receipt["compiled"],"package":cap.receipt["package"],"receipt":cap.receipt,
+        "hud":meta["hud"],"geometry":meta["geometry"],"lightSources":meta["lightSources"],
+        "lines":meta["lines"],"missing":meta["missing"],"overlaps":meta["overlaps"],
+        "pixel":pixel,"owners":selected,"ownerCount":owners.len(),
+        "limited":id.is_none() && owners.len()>256, "presented":cap.screen,
+        "screenshot":pretty(&cap.dir.join(path_name(frame,"final"))),
+        "basis":meta["basis"],"scope":"Current GPU capture, display IDs are strings. A body owner is not evidence of beam occlusion. Beam light is separate from the tactical line depth gate."}),
+    )
+}
+
 pub(super) fn inspect(root: &Path, p: &Value) -> Result<Value> {
     let trial = field(p, "trial")?;
     let frame = number(p, "frame", 1, 3600, 0)? as u32;
@@ -680,6 +754,7 @@ pub(super) fn inspect(root: &Path, p: &Value) -> Result<Value> {
     let mut result = json!({"trial":trial,"frame":frame,"layer":name,"size":img.dimensions(),"native":cap.meta["layers"][name],
         "geometry":cap.meta["geometry"],"missing":cap.meta["missing"],"hud":cap.meta["hud"],
         "lightSources":cap.meta["lightSources"],"overlaps":cap.meta["overlaps"],
+        "clock":cap.meta["clock"],"lines":cap.meta["lines"],
         "owners":cap.meta["owners"].as_array().map(|v|v.iter().take(256).collect::<Vec<_>>()),
         "ownerCount":cap.meta["owners"].as_array().map(Vec::len),
         "manifest":(!cap.meta.is_null()).then(||pretty(&cap.dir.join(path_name(frame,"meta"))))});

@@ -14,6 +14,11 @@ Oreo Forge 是独立工坊里的一组本地开发接口。一个进程绑定一
 | 保留已有地图，局部绘制、布置树木并派单位试走 | [局部改图与实测](forge-cartography.md) |
 | 查成品画面、遮挡、性能、双端同步和胜负记录 | [成品验收](forge-quality.md) |
 | 拆解任务、隔离改动、重试、独立复核和恢复现场 | [AI 协作](forge-director.md) |
+| 一关走完需求、诊断、修复、首次试玩和成品交付 | [断桥撤离](../../examples/gameplay/Crossing/README.md) |
+| 跨多组安排任务，换人后只重测受影响的要求 | [研发计划](forge-roadmap.md) |
+| 找到实际命中的武器字段、素材、深度遮挡和受光像素 | [运行追踪](forge-provenance.md) |
+| 在副本复现错误，验证候选，再独立复核和撤销 | [修复队列](forge-repair.md) |
+| 用三种策略或独立访客试玩，分析未通关的原因 | [首次试玩](forge-blind.md) |
 | 复现从地图配方到成品战役的一次完整开发 | [守夜电站](../../examples/gameplay/Nightwatch/README.md) |
 
 ## 第一次运行

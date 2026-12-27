@@ -1,0 +1,206 @@
+{
+  "title": "断桥撤离",
+  "goal": "护送三辆补给车，至少两辆抵达东岸。桥断后可抢修或绕行，夜间亮灯会扩大敌方警戒范围。",
+  "milestones": [
+    {
+      "id": "play",
+      "title": "可玩的护送与夜间规则"
+    },
+    {
+      "id": "delivery",
+      "title": "完整引导与进度验证",
+      "after": [
+        "play"
+      ]
+    }
+  ],
+  "groups": [
+    {
+      "id": "convoy",
+      "title": "地图、胜负与教学",
+      "milestone": "play"
+    },
+    {
+      "id": "controls",
+      "title": "四种操作与后果",
+      "milestone": "play",
+      "after": [
+        "convoy"
+      ]
+    },
+    {
+      "id": "release",
+      "title": "战役目标与独立回归",
+      "milestone": "delivery"
+    }
+  ],
+  "requirements": [
+    {
+      "id": "R-MAP",
+      "group": "convoy",
+      "title": "山路外围补植",
+      "target": "Maps/pass.map",
+      "success": "仅在外围空地增加少量景物",
+      "failure": "侵占桥面或截断绕行路线即失败",
+      "boundary": "不得修改行军路线的高度、桥面和通行性",
+      "scenario": "bridge.json",
+      "acceptance": "dispatch.json"
+    },
+    {
+      "id": "R-WIN",
+      "group": "convoy",
+      "title": "胜负判定",
+      "target": "pass.convoy/mission",
+      "success": "三辆补给车中至少两辆抵达",
+      "failure": "仅一辆抵达不能胜利",
+      "boundary": "摧毁、重复抵达与非补给车辆不得重复计数",
+      "scenario": "bridge.json",
+      "acceptance": "dispatch.json",
+      "watch": [
+        "pass.convoy/@simulation"
+      ],
+      "quality": true
+    },
+    {
+      "id": "R-TEACH",
+      "group": "convoy",
+      "title": "教学与实时目标",
+      "target": "pass.convoy/@layout/objective",
+      "success": "屏幕说明总车数和当前最低抵达数",
+      "failure": "目标值与任务数据不一致时不通过",
+      "boundary": "使用实时绑定，不能把两辆写死在控件里",
+      "scenario": "bridge.json",
+      "acceptance": "dispatch.json",
+      "after": [
+        "R-WIN"
+      ]
+    },
+    {
+      "id": "R-NIGHT",
+      "group": "convoy",
+      "title": "夜间警戒提示",
+      "target": "pass.convoy/@layout/lightHint",
+      "success": "亮灯暴露风险在画面中可读",
+      "failure": "遗漏夜间亮灯的风险时不通过",
+      "boundary": "夜间亮灯与熄灯的敌方观测距离不同",
+      "scenario": "bridge.json",
+      "acceptance": "dispatch.json",
+      "watch": [
+        "pass.convoy/@simulation"
+      ]
+    },
+    {
+      "id": "R-CHOICE",
+      "group": "convoy",
+      "title": "断桥时的两条路线",
+      "target": "pass.convoy/@layout/routeHint",
+      "success": "桥断后能看到抢修和绕行选项",
+      "failure": "只出现一条路线时不通过",
+      "boundary": "路线未开放时不误导玩家",
+      "scenario": "bridge.json",
+      "acceptance": "ridge.json",
+      "after": [
+        "R-MAP"
+      ]
+    },
+    {
+      "id": "R-Z",
+      "group": "controls",
+      "title": "抢修说明",
+      "target": "pass.convoy/@layout/repair",
+      "success": "说明原地修桥与开灯后的工时变化",
+      "failure": "说明与命令不符时不通过",
+      "boundary": "未断桥不能提前抢修",
+      "scenario": "bridge.json",
+      "acceptance": "dispatch.json"
+    },
+    {
+      "id": "R-X",
+      "group": "controls",
+      "title": "山路说明",
+      "target": "pass.convoy/@layout/detour",
+      "success": "说明山路绕行与敌哨风险",
+      "failure": "把绕行描述为不受攻击时不通过",
+      "boundary": "路线选择受实际开放状态约束",
+      "scenario": "bridge.json",
+      "acceptance": "ridge.json"
+    },
+    {
+      "id": "R-C",
+      "group": "controls",
+      "title": "探照灯说明",
+      "target": "pass.convoy/@layout/lamp",
+      "success": "说明灯光会改变警戒距离",
+      "failure": "误称开灯无风险时不通过",
+      "boundary": "入夜后才使用夜间警戒值",
+      "scenario": "bridge.json",
+      "acceptance": "dispatch.json",
+      "after": [
+        "R-NIGHT"
+      ]
+    },
+    {
+      "id": "R-V",
+      "group": "controls",
+      "title": "维修说明",
+      "target": "pass.convoy/@layout/service",
+      "success": "明确维修消耗与作用对象",
+      "failure": "忽略维修包消耗时不通过",
+      "boundary": "损毁车辆不能通过维修复活",
+      "scenario": "bridge.json",
+      "acceptance": "dispatch.json"
+    },
+    {
+      "id": "R-NAME",
+      "group": "release",
+      "title": "关卡名称",
+      "target": "pass.convoy/@layout/header",
+      "success": "标题清楚标明断桥撤离",
+      "failure": "标题显示其他关卡时不通过",
+      "boundary": "不得遮住倒计时",
+      "scenario": "bridge.json",
+      "acceptance": "dispatch.json"
+    },
+    {
+      "id": "R-CLOCK",
+      "group": "release",
+      "title": "撤离窗口",
+      "target": "pass.convoy/@layout/clock",
+      "success": "显示剩余秒数",
+      "failure": "倒计时与实际剩余时间不符时不通过",
+      "boundary": "保留全局时间绑定",
+      "scenario": "bridge.json",
+      "acceptance": "dispatch.json"
+    },
+    {
+      "id": "R-PROGRESS",
+      "group": "release",
+      "title": "战役进度目标",
+      "target": "flow.json/pass",
+      "success": "关卡目标与可获得过关奖励的条件一致",
+      "failure": "目标卡与胜负门槛不符时不通过",
+      "boundary": "恢复工程不新增结算或重复发奖励",
+      "scenario": "bridge.json",
+      "acceptance": "dispatch.json",
+      "watch": [
+        "pass.convoy/mission"
+      ],
+      "quality": true
+    },
+    {
+      "id": "R-TEST",
+      "group": "release",
+      "title": "过关门槛独立断言",
+      "target": "Scenarios/quota.json",
+      "success": "独立场景观测实际最低抵达数为二",
+      "failure": "实测最低抵达数偏离二时失败",
+      "boundary": "从真实任务开始帧取值，不改已有测试",
+      "scenario": "quota.json",
+      "acceptance": "dispatch.json",
+      "after": [
+        "R-WIN"
+      ],
+      "quality": true
+    }
+  ]
+}

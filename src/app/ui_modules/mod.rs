@@ -70,6 +70,8 @@ pub(crate) mod field;
 #[cfg(not(target_arch = "wasm32"))]
 mod gameplay;
 #[cfg(not(target_arch = "wasm32"))]
+mod hud_delivery;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use gameplay::developer::InspectorControls;
 pub(crate) mod host;
 pub(crate) mod local;
@@ -295,10 +297,13 @@ struct CallOutput {
 
 impl UiModules {
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn trial_widgets(&self) -> serde_json::Value {
+    pub(crate) fn trial_widgets(
+        &self,
+        font: &crate::render::bit_font::BitFont,
+    ) -> serde_json::Value {
         self.gameplay
             .as_ref()
-            .map(gameplay::Gameplay::trial_widgets)
+            .map(|hud| hud.observed_widgets(Some(font)))
             .unwrap_or_default()
     }
     /// Never serialized by a player session. Called by an explicit offline
@@ -306,7 +311,7 @@ impl UiModules {
     pub(crate) fn visual_hud(&self) -> serde_json::Value {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(hud) = &self.gameplay {
-            return hud.visual_hud();
+            return hud.visual_hud(&self.pictures);
         }
         serde_json::Value::Null
     }
@@ -848,13 +853,50 @@ pub(crate) fn collect_sim_outbox(match_state: &mut MatchState) {
     ui.outbox.sim_events.extend(outbox.sim_events);
 }
 
+pub(super) enum HudPass {
+    Render,
+    #[cfg(not(target_arch = "wasm32"))]
+    DeliverTrialInput,
+}
+
 /// One render frame of the match's client modules (see the module docs,
 /// "Frame order"). Nothing without modules or outside the battlefield.
-pub(crate) fn render_frame(state: &mut AppState) {
+pub(super) fn render_frame(state: &mut AppState, pass: HudPass) {
     if state.match_state.ui_modules.is_none()
         || state.frontend.screen != crate::ui::game_screen::GameScreen::InGame
     {
         return;
+    }
+    match pass {
+        HudPass::Render => {}
+        #[cfg(not(target_arch = "wasm32"))]
+        HudPass::DeliverTrialInput => {
+            if state.external_launch.trial.controls_active() && !catching_up(&state.match_state) {
+                let viewer = viewer(state);
+                let Some(runtime) = state.match_state.sim_runtime.home_runtime() else {
+                    return;
+                };
+                let Some(ui) = &mut state.match_state.ui_modules else {
+                    return;
+                };
+                let view = ClientView {
+                    runtime,
+                    viewer,
+                    local: LocalFacts {
+                        selected: &[],
+                        control_groups: &[],
+                    },
+                    source: Source::Mod,
+                };
+                let mut out = CallOutput::default();
+                // Only drain the input just injected. Invoking HUD callbacks
+                // again would duplicate the frame and shift the command tick.
+                hud_delivery::drain(ui, &view, &mut out, &mut state.external_launch.trial);
+                post_lines(state, out.lines);
+                apply_effects(state, out.effects);
+            }
+            return;
+        }
     }
     // The animations step on the interface's clock, set on every pass so a
     // probe judges the picture by the frames due now (`paint::layers_key`).
@@ -963,22 +1005,12 @@ pub(crate) fn render_frame(state: &mut AppState) {
                 match_state.input.cursor_y as i32,
             ];
             hud.mirror_pause(match_state.debug_pause);
-            hud.observe_controls(state.external_launch.trial.controls_active());
+            hud.observe_controls(
+                state.external_launch.trial.controls_active()
+                    || state.external_launch.trial.visual_active(),
+            );
             hud.update(&view, viewport, at, ms);
-            for bytes in hud.take_packets() {
-                match ui
-                    .local
-                    .send_message(&mut out.effects, &view, Source::Mod, &bytes)
-                {
-                    Ok(vera20k_wasm_ext::Status::Ok) => {
-                        if state.external_launch.trial.controls_active() {
-                            state.external_launch.trial.sent(hud.command_origin(&bytes));
-                        }
-                        log::debug!(target:"gameplay","HUD command submitted")
-                    }
-                    _ => out.lines.push(("Gameplay input refused".to_owned(), false)),
-                }
-            }
+            hud_delivery::drain(ui, &view, &mut out, &mut state.external_launch.trial);
         }
         ui.run_frame(gui, &view, &inputs, &selected, dt, &mut out);
     }

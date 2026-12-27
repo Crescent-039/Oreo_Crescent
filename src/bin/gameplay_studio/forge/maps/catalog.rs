@@ -147,6 +147,27 @@ impl Catalog {
             .is_some_and(|s| s.keys().any(|key| s.read_name(key, 128) == Some(name)))
     }
 
+    /// Positive evidence for an optimistic on-footprint barrier. A lamp,
+    /// gate, unknown type or a synthetic editor footprint cannot prove one.
+    /// Use single-cell foundations only, never a bounding box with notches.
+    pub(super) fn solid_anchor(&self, ini: &IniFile, name: &str) -> bool {
+        let rules = self.rules.section_or_empty(name);
+        let overlay = ini.section_or_empty(name);
+        self.rules.section(name).is_some()
+            && self.foundation(name) == Some([1, 1])
+            && entry(ini, name, "Image").is_none()
+            && [
+                "InvisibleInGame",
+                "Gate",
+                "IsPassable",
+                "BridgeRepairHut",
+                "Wall",
+                "CanBeDrivenOn",
+            ]
+            .into_iter()
+            .all(|flag| !overlay.read_bool(flag, rules.read_bool(flag, false)))
+    }
+
     pub(super) fn naval(&self, name: &str) -> bool {
         self.rules.section_or_empty(name).read_bool("Naval", false)
     }

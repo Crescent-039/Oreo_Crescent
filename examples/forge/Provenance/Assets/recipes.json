@@ -1,0 +1,6 @@
+{
+  "version":1,
+  "recipes":[
+    {"id":"beacon","source":"src/signal.png","plugin":"test.beacon","output":"beacon.dds"}
+  ]
+}

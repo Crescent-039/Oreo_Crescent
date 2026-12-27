@@ -469,6 +469,11 @@ pub(super) fn create(s: &Service, dir: &Path, p: &Value) -> Result<Value> {
         baseline,
         quality_baseline,
         retries: number(p, "retries", 0, 2, 0)?,
+        autonomous: p
+            .get("autonomous")
+            .map(|v| v.as_bool().context("autonomous must be boolean"))
+            .transpose()?
+            .unwrap_or(true),
         quality,
         test_plan,
         tasks: tasks(s, dir, p, &image)?,

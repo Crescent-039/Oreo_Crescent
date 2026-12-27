@@ -238,6 +238,10 @@ end)
 
 自动提供的 HUD 字段包括 `house.active`、`house.score`、`house.teamScore`、`house.team`、`house.hero`、`house.respawn`、`house.resource.energy`、`house.limit.energy`、`global.deadline` 和 `unit.attr.power`。绑定在所属插件内解析。跨插件数据请显式读取公开接口，再用 `View.set` 发布给自己的界面。
 
+### 控制低木桥
+
+在模拟阶段可以读取格子的 `BridgeState` 并执行 `DestroyBridge`、`RepairBridge`。只处理三格宽普通低木桥，指定中线桥身或断口。请先检查返回状态。[《断桥撤离》](../../examples/gameplay/Crossing/README.md#脚本桥梁接口)给出 Lua 调用、WASM 动作号和边界条件。
+
 ## 五、调试与联机
 
 ### 对局里查看问题

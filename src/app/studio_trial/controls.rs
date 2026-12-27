@@ -2,6 +2,8 @@
 //! observes input packets and script assertions independently. Never inject
 //! platform events (or talk to another window) and never call a spell directly.
 use super::Recorder;
+#[path = "blind_driver.rs"]
+mod blind;
 #[path = "../../bin/gameplay_studio/input_plan.rs"]
 mod input_plan;
 use anyhow::{Context, Result, ensure};
@@ -17,6 +19,10 @@ pub(super) struct Driver {
     pub(super) tick: u32,
     size: [u32; 2],
     steps: Vec<Value>,
+    observation: Value,
+    pilot: blind::Pilot,
+    mailbox: Option<blind::Mailbox>,
+    labels: Option<blind::LabelClock>,
 }
 
 impl Driver {
@@ -30,19 +36,44 @@ impl Driver {
             probe["plugin"].is_null() || probe["plugin"] == plan.plugin,
             "player probe plugin mismatch"
         );
+        let labels = plan
+            .inputs
+            .first()
+            .is_some_and(|e| e.turn.is_some())
+            .then(blind::LabelClock::default);
         Ok(Some(Self {
+            labels,
             plan,
             tick: 0,
             size: [0; 2],
             steps: vec![],
+            observation: Value::Null,
+            pilot: blind::Pilot::default(),
+            mailbox: None,
         }))
     }
 
+    pub(super) fn open_player_port(&mut self, dir: &std::path::Path) -> Result<()> {
+        ensure!(
+            self.plan.inputs.iter().all(|e| e
+                .turn
+                .as_ref()
+                .is_some_and(|t| t.policy == "manual" && t.choice.is_none())),
+            "a live blind plan accepts unscripted turns only"
+        );
+        self.mailbox = Some(blind::Mailbox::new(dir));
+        Ok(())
+    }
+
     pub(super) fn due(&self) -> bool {
-        self.steps
-            .last()
-            .and_then(|s| s["frame"].as_u64())
-            .is_some_and(|at| (1..=3).contains(&u64::from(self.tick).saturating_sub(at)))
+        self.labels
+            .as_ref()
+            .is_some_and(|v| v.changed_at(self.tick))
+            || self
+                .steps
+                .last()
+                .and_then(|s| s["frame"].as_u64())
+                .is_some_and(|at| (1..=3).contains(&u64::from(self.tick).saturating_sub(at)))
     }
     pub(super) fn receipt(&self) -> Value {
         let mut steps = self.steps.clone();
@@ -77,7 +108,12 @@ impl Driver {
             entry["passed"] = json!(ok);
             all &= ok;
         }
-        json!({"passed":all,"size":self.size,"steps":steps,"expected":self.plan.inputs.len()})
+        let mut report =
+            json!({"passed":all,"size":self.size,"steps":steps,"expected":self.plan.inputs.len()});
+        if let Some(clock) = &self.labels {
+            report["clock"] = clock.report();
+        }
+        report
     }
 }
 
@@ -125,6 +161,15 @@ impl Recorder {
         let Some(d) = self.0.as_mut().and_then(|run| run.player.as_mut()) else {
             return Vec::new();
         };
+        let mut widgets = Some(widgets);
+        let mut cached = None;
+        if let Some(clock) = &mut d.labels
+            && clock.ready(d.tick)
+        {
+            let hud = widgets.take().and_then(|f| f());
+            clock.sample(d.tick, hud.as_ref(), size);
+            cached = Some(hud);
+        }
         let Some(step) = d
             .plan
             .inputs
@@ -133,6 +178,7 @@ impl Recorder {
         else {
             return Vec::new();
         };
+        let widgets = || cached.unwrap_or_else(|| widgets.and_then(|f| f()));
         let mut row = json!({"frame":step.frame,"observed":d.tick,"op":step.op,"widget":step.widget,
             "expectedCommand":step.command,"sent":[]});
         let mut events = Vec::new();
@@ -141,7 +187,20 @@ impl Recorder {
         } else if d.tick != step.frame {
             row["error"] = json!("missed_input_frame");
         } else {
-            match edge(step, &d.plan.plugin, size, &mut row, widgets) {
+            let input = if let Some(turn) = &step.turn {
+                blind::decide(
+                    &mut d.pilot,
+                    turn,
+                    widgets(),
+                    &d.observation,
+                    size,
+                    &mut row,
+                    d.mailbox.as_mut(),
+                )
+            } else {
+                edge(step, &d.plan.plugin, size, &mut row, widgets)
+            };
+            match input {
                 Ok(v) => events = v,
                 Err(e) => row["error"] = json!(e.to_string()),
             }

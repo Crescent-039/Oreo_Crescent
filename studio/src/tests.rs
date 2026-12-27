@@ -107,7 +107,7 @@ fn desktop_editor() -> Result<()> {
         );
     };
     wait_desk(|v| !v.revision.is_empty());
-    assert_eq!(w.get_work().nav.row_count(), 9);
+    assert_eq!(w.get_work().nav.row_count(), 10);
     // Actual footer, hover, cancel and selection events in a private profile.
     let pref = base.path().join("settings/appearance.txt");
     let theme = w.global::<Theme>();
@@ -175,6 +175,13 @@ fn desktop_editor() -> Result<()> {
         assert!(!w.get_dirty());
     }
     assert_eq!(std::fs::read_to_string(&pref)?.trim(), "mono");
+    mouse(93., 193., true);
+    wait_desk(|v| v.section == "research" && v.tabs.row_count() == 4);
+    for tab in ["traces", "repairs", "blind", "plans"] {
+        w.invoke_desk_click("sub".into(), tab.into());
+        assert!(w.get_work().tabs.iter().any(|t| t.active && t.key == tab));
+        snap(&format!("research-{tab}"))?;
+    }
     w.invoke_desk_click("page".into(), "production".into());
     wait_desk(|v| v.section == "production" && v.tabs.row_count() == 4);
     snap("desk-production")?;
@@ -223,7 +230,7 @@ fn desktop_editor() -> Result<()> {
     assert_eq!(w.get_options().row_count(), 1);
     assert_eq!(w.get_options().row_data(0).unwrap().key, "game/Alpine.map");
     act("cancel", "");
-    mouse(93., 289., true);
+    mouse(93., 337., true);
     wait_desk(|v| v.section == "tests" && v.rows.row_count() == 5);
     snap("workbench-tests")?;
     // Changing section while a request is active must invalidate its details.

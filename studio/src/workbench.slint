@@ -67,7 +67,7 @@ export component Workbench inherits Rectangle {
     private property<length> gap:narrow ? 16px : 23px;
     private property<length> rail:player ? 0px : narrow ? 166px : 192px;
     private property<length> aside:player ? min(440px, self.width * 0.34) : narrow ? 290px : min(388px, self.width * 0.246);
-    private property<length> nav-step: min(root.small ? 45px : 48px,(self.height - root.pad - 190px) / 9);
+    private property<length> nav-step: min(root.small ? 45px : 48px,(self.height - root.pad - 190px) / 10);
     private property<length> pad:small ? 15px : 23px;
     private property<length> header:hero ? (small ? 155px : 198px) : (small ? 76px : 91px);
     private property<length> measure:player ? 17px : home ? (small ? 83px : 102px) : 0px;
@@ -85,10 +85,10 @@ export component Workbench inherits Rectangle {
     if !root.player: Rectangle {x:0px;y:0px;width:root.rail;height:parent.height;background:Theme.paint.rail;
         Kicker {x:25px;y:root.pad;text:"WORKSPACE";}
         for n[i] in root.data.nav: NavButton {
-            x:12px; width:parent.width - 24px;height:min(41px,root.nav-step - 2px);y:root.pad + 35px + i * root.nav-step + (i>=5 ? 21px : 0px);
+            x:12px; width:parent.width - 24px;height:min(41px,root.nav-step - 2px);y:root.pad + 35px + i * root.nav-step + (i>=6 ? 21px : 0px);
             choice:n;select=>{root.act("page",n.key);}
         }
-        Rule {x:23px;y:root.pad + 43px + 5 * root.nav-step;width:parent.width - 46px;}
+        Rule {x:23px;y:root.pad + 43px + 6 * root.nav-step;width:parent.width - 46px;}
         Btn {x:14px;width:parent.width - 28px;y:parent.height - 120px;left:true;glyph:"tree";title:"打开编辑器";tip:"编辑行为树、时间轴、战术界面、玩法参数和源码。草稿切换到工作台后继续保留。";click=>{root.act("editor","");}}
         Btn {x:14px;width:parent.width - 28px;y:parent.height - 80px;left:true;glyph:"help";title:"操作指南";tip:"查看工坊快捷键、任务规则和 AI 接口入口。F1";click=>{root.act("help","");}}
         Mono { x:23px; y:parent.height - 36px; width:parent.width - 42px;height:22px; font-size:12px;text:"REV  " + root.data.revision;color:Theme.paint.dim; }

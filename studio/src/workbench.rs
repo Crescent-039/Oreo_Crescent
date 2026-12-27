@@ -9,6 +9,7 @@ mod play;
 mod player;
 mod production;
 mod reports;
+mod research;
 pub use player::play_campaign;
 mod view;
 use view::*;
@@ -31,6 +32,8 @@ pub(super) struct Desk {
     proof_base: String,
     last_edit: Value,
     note_goal: String,
+    lab_map: String,
+    plan_id: String,
     overview: Value,
     info: Value,
     compare: Value,
@@ -176,6 +179,7 @@ impl Desk {
                 )
             }
             "quality" => ("成品交付验收", self.quality_steps()?),
+            "blind" | "replay" | "capture" => self.research_recipe(kind, arg)?,
             "navigation" => {
                 let policy = &self.data()["control"];
                 ensure!(
@@ -313,6 +317,22 @@ impl Studio {
                         for (k, row) in v.as_object().context("工作台数据格式无效")? {
                             merged[k] = row.clone()
                         }
+                        let stamp = &v["researchStamp"];
+                        if fresh
+                            && q.args["live"] == true
+                            && !stamp.is_null()
+                            && *stamp != self.desk.data()["researchStamp"]
+                        {
+                            self.desk.reload = true;
+                        }
+                        if fresh
+                            && q.args["live"] == false
+                            && q.args["repair"].as_str().is_some_and(|id| {
+                                self.desk.selected.strip_prefix("fix/") == Some(id)
+                            })
+                        {
+                            self.desk.info = v["repairDetail"].clone();
+                        }
                         let during = self.desk.flow()["running"] == true;
                         let active = self.desk.data()["jobs"]["active"].as_u64().unwrap_or(0);
                         let changed = merged != self.desk.overview;
@@ -392,7 +412,10 @@ impl Studio {
                     "pack.menu" => {
                         w.set_feedback("已启动独立战役窗口    ·    使用成品包专属进度".into());
                     }
-                    "job.status" | "catalog.query" | "pack.details" if fresh => {
+                    "job.status" | "catalog.query" | "pack.details" | "research.capture"
+                    | "repair.status" | "blind.report" | "provenance.assets"
+                        if fresh =>
+                    {
                         self.desk.info = v.clone();
                     }
                     "pack.diff" if fresh => {
@@ -444,6 +467,19 @@ impl Studio {
         {
             let d = &self.desk;
             let mut args = json!({"section":d.page,"slot":d.slot,"live":!d.reload && d.busy()});
+            if d.page == "research" || d.page == "home" {
+                args["plan"] = json!(d.plan_id);
+                if d.page == "research" {
+                    args["tab"] = json!(d.research_tab());
+                    if let Some(id) = d.selected.strip_prefix("fix/") {
+                        args["repair"] = json!(id);
+                    }
+                }
+                // Plan verification can hash gigabytes of game data. Poll
+                // cheap invalidation hints, jobs and campaign progress first.
+                args["idle"] = json!(!d.busy());
+                args["live"] = json!(!d.reload);
+            }
             if d.page == "production" {
                 args["tab"] = json!(d.production_section());
             }
@@ -485,6 +521,9 @@ impl Studio {
                     | "acceptance.suite"
                     | "pack.inputs"
                     | "pack.play"
+                    | "blind.run"
+                    | "blind.replay"
+                    | "provenance.capture"
                     | "test.parity"
                     | "quality.run"
             )

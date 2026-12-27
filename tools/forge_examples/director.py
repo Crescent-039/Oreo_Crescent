@@ -107,7 +107,7 @@ def field(title, target, path, value, **kwargs):
 def fault_scenarios(call, project, initial, owner, worker, reviewer, base, baseline):
     request = dict(owner, reviewer=reviewer["agent"], base=base, baseline=baseline,
                    goal="定位资源消耗异常", criteria=["第 20 帧应保留 70 点电量"],
-                   retries=1, requirements=[dict(title="检查电弧扣费", target=ARC)])
+                   autonomous=False, retries=1, requirements=[dict(title="检查电弧扣费", target=ARC)])
     for invalid in (
         dict(reviewer=owner["agent"]), dict(retries=3), dict(criteria=[]),
         dict(baseline=FALSE_DIGEST), dict(requirements=[dict(title="循环", target=ARC, after=["t1"])]),

@@ -1129,6 +1129,7 @@ pub(crate) fn render_game(
                 presentation.in_game_options.detail_level != 0
             }
         },
+        state.external_launch.trial.visual().map(|v| &mut v.lines),
     );
     let tactical_lines = terrain.prepare_surface_lines(
         gpu.device(),

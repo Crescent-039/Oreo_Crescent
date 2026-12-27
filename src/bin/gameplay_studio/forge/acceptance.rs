@@ -42,6 +42,10 @@ impl Case {
         );
         let c: Self = serde_json::from_value(spec.clone())?;
         ensure!(
+            c.inputs.iter().all(|v| v.turn.is_none()),
+            "blind decisions cannot replace acceptance assertions"
+        );
+        ensure!(
             c.version == 1
                 && (1..=200).contains(&c.goal.trim().chars().count())
                 && !c.goal.chars().any(char::is_control),

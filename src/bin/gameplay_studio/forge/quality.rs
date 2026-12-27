@@ -25,6 +25,43 @@ pub(super) fn validate(raw: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Keep post-play criteria in the editor, isolated from the playable archive.
+pub(super) fn surveys(img: &Image) -> Result<Value> {
+    let Some(raw) = img.files.get(POLICY) else {
+        return Ok(json!({}));
+    };
+    let profile = Profile::parse(serde_json::from_str(&normalized(raw)?)?)?;
+    Ok(json!(profile.blind_surveys))
+}
+
+/// Run the package QA readback without persisting a new quality policy.
+/// This endpoint does not create or certify a quality receipt.
+pub(super) fn capture(ws: &mut Workspace, archive: &Package, p: &Value) -> Result<Value> {
+    let frame = number(p, "frame", 1, 3598, 1)? as u32;
+    let seed = number(p, "seed", 1, i32::MAX as u64, 1592590337)? as u32;
+    let map = field(p, "map")?;
+    pack::map_bytes(&archive.image, map)?;
+    let player: Option<Script> = p
+        .get("player")
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose()?;
+    if let Some(plan) = player.as_ref() {
+        plan.validate(frame + 1)?;
+    }
+    let shot = profile::Shot {
+        id: "probe".to_owned(),
+        map: map.to_owned(),
+        frame,
+        seed,
+        player,
+        regions: vec![],
+    };
+    let mut evidence = checks::shot(ws, archive, &shot, None)?;
+    evidence["package"] = archive.descriptor["id"].clone();
+    evidence["compiled"] = json!(true);
+    Ok(evidence)
+}
+
 fn describe() -> Value {
     json!({"version":1,"file":POLICY,"sample":profile::example("sample/breakwater.map"),
         "limits":"1..8 shots with 1..12 regions each, 1..6 workloads with 1..5 repeats, up to 12 complete journeys and 8 navigation suites.",
@@ -37,6 +74,7 @@ fn describe() -> Value {
         "budgets":"Each repetition must pass. Timing is in ms. Memory in MiB. A null reading cannot satisfy a limit. GPU local and nonlocal are sampled WDDM charges, not board capacity.",
         "maxIncreasePercent":"Optional per-benchmark limits for max metrics, e.g. {maxTickP99Ms:20}. Requires 3..5 complete runs in each report with the same seed, map, timing and input script. Compare medians against a positive baseline. Missing or mismatched evidence cannot pass.",
         "requireSameLogic":"Compare scenario inventory, map, seed, observations, final hash and trace. No prior suite or missing evidence fails this gate.",
+        "blindSurveys":"Optional map to observation settings (seed, frames, size, start, interval, markers, focus, destination). Separate from authored journeys. No commands or grading.",
         "journeys":"id, map, seed?, frames, outcome (won, lost, draw), minEndFrame?, maxEndFrame? (inclusive final report frames), player? using the compiled player protocol. A frame limit alone never proves completion.",
         "navigation":"Each entry is a map.playability request with map, checks, seed?, verifyReplay?.",
         "network":"requireNetwork=true runs the package twice on loopback. OREO_STUDIO_PAIR_ROOT must point to the dedicated local test installations at process startup. No caller-supplied network hosts.",
@@ -293,13 +331,19 @@ pub(super) fn current(s: &Service, receipt: &str, image: &Image) -> Result<Value
     records::current(&s.ws, receipt, image)
 }
 
+/// Check the identity of an archived receipt without claiming that an older
+/// revision is current. Publication still goes through current().
+pub(super) fn archived(ws: &Workspace, key: &str) -> Result<Value> {
+    records::read(ws, key)
+}
+
 pub(super) fn dispatch(s: &mut Service, op: &str, p: &Value) -> Result<Value> {
     match op {
         "describe" => Ok(describe()),
         "plan" => plan(s),
         "run" => run(s, p),
         "list" => records::list(&s.ws, p),
-        "report" => records::read(&s.ws, field(p, "receipt")?),
+        "report" => archived(&s.ws, field(p, "receipt")?),
         "compare" => records::compare(&s.ws, p),
         "check" => current(s, field(p, "receipt")?, &Image::read(&s.ws)?),
         "seal" => release::seal(s, p),

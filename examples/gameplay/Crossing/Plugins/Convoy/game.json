@@ -1,0 +1,135 @@
+{
+  "mode": {
+    "id": "pass",
+    "victory": "script",
+    "vision": "revealed",
+    "heroOnly": true,
+    "followCamera": true,
+    "baseBuilding": false,
+    "production": false,
+    "harvest": false
+  },
+  "mission": {
+    "required": 2,
+    "seconds": 110,
+    "nightAt": 60,
+    "lampRange": 12,
+    "darkRange": 4,
+    "sunsetRange": 6,
+    "repairWork": 180,
+    "cruise": 21500
+  },
+  "standalone": {
+    "stores": 2
+  },
+  "attributes": {
+    "required": {
+      "scope": "unit",
+      "min": 0,
+      "max": 3,
+      "initial": 0
+    },
+    "arrived": {
+      "scope": "unit",
+      "min": 0,
+      "max": 3,
+      "initial": 0
+    },
+    "lost": {
+      "scope": "unit",
+      "min": 0,
+      "max": 3,
+      "initial": 0
+    },
+    "alive": {
+      "scope": "unit",
+      "min": 0,
+      "max": 3,
+      "initial": 0
+    },
+    "route": {
+      "scope": "unit",
+      "min": 0,
+      "max": 2,
+      "initial": 0
+    },
+    "lampOn": {
+      "scope": "unit",
+      "min": 0,
+      "max": 1,
+      "initial": 0
+    },
+    "ambient": {
+      "scope": "unit",
+      "min": 0,
+      "max": 150,
+      "initial": 0
+    },
+    "detected": {
+      "scope": "unit",
+      "min": 0,
+      "max": 3,
+      "initial": 0
+    },
+    "range": {
+      "scope": "unit",
+      "min": 0,
+      "max": 40,
+      "initial": 0
+    },
+    "bridge": {
+      "scope": "unit",
+      "min": 0,
+      "max": 2,
+      "initial": 0
+    },
+    "scout": {
+      "scope": "unit",
+      "min": 0,
+      "max": 2,
+      "initial": 0
+    },
+    "drive": {
+      "scope": "unit",
+      "min": 1,
+      "max": 30000,
+      "initial": 10000
+    },
+    "stores": {
+      "scope": "unit",
+      "min": 0,
+      "max": 2000000,
+      "initial": 0
+    },
+    "contactFrame": {
+      "scope": "unit",
+      "min": 0,
+      "max": 2000000,
+      "initial": 0
+    },
+    "contactDistance": {
+      "scope": "unit",
+      "min": 0,
+      "max": 2000000,
+      "initial": 0
+    },
+    "contactReason": {
+      "scope": "unit",
+      "min": 0,
+      "max": 2000000,
+      "initial": 0
+    },
+    "contactTarget": {
+      "scope": "unit",
+      "min": 0,
+      "max": 2000000,
+      "initial": 0
+    }
+  },
+  "statBindings": {
+    "drive": "SpeedMultiplier"
+  },
+  "files": [
+    "light.png"
+  ]
+}

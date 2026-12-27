@@ -15,6 +15,8 @@ pub(crate) struct Script {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Edge {
     pub frame: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<Turn>,
     pub op: String,
     pub widget: Option<String>,
     pub item: Option<i32>,
@@ -29,6 +31,15 @@ pub(crate) struct Edge {
     pub visible: Option<bool>,
     pub text: Option<String>,
     pub min_selected: Option<u32>,
+}
+
+/// Decisions are restricted to buttons in the rendered HUD. There is
+/// deliberately no widget name, game command, input point or script payload.
+#[derive(Deserialize, Serialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Turn {
+    pub policy: String,
+    pub choice: Option<u16>,
 }
 
 impl Script {
@@ -56,6 +67,41 @@ impl Script {
             );
             last = n;
             let op = e.op.as_str();
+            ensure!(
+                e.turn.is_some() == self.inputs[0].turn.is_some(),
+                "blind and scripted inputs cannot be mixed"
+            );
+            if let Some(turn) = &e.turn {
+                ensure!(
+                    op == "turn"
+                        && matches!(
+                            turn.policy.as_str(),
+                            "novice" | "cautious" | "rush" | "manual"
+                        )
+                        && self.inputs[0]
+                            .turn
+                            .as_ref()
+                            .is_some_and(|v| v.policy == turn.policy)
+                        && turn
+                            .choice
+                            .is_none_or(|n| turn.policy == "manual" && (1..=48).contains(&n))
+                        && e.widget.is_none()
+                        && e.key.is_none()
+                        && e.command.is_none()
+                        && e.item.is_none()
+                        && e.button.is_none()
+                        && e.point.is_none()
+                        && e.to.is_none()
+                        && e.to_item.is_none()
+                        && e.arg.is_none()
+                        && e.enabled.is_none()
+                        && e.visible.is_none()
+                        && e.text.is_none()
+                        && e.min_selected.is_none(),
+                    "a blind decision can only choose one displayed button"
+                );
+                continue;
+            }
             let mouse = matches!(op, "click" | "drag" | "move");
             let named = e.widget.is_some();
             ensure!(

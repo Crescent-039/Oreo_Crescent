@@ -263,6 +263,7 @@ pub(super) const PROBES: &[&str] = &[
     "asset.inspect",
     "asset.diagnose",
     "asset.audit",
+    "provenance.assets",
     "visual.asset",
 ];
 pub(super) fn probe(s: &mut Service, p: &Value) -> Result<Value> {

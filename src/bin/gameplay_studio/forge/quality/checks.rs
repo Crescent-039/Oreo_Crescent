@@ -145,12 +145,23 @@ pub(super) fn shot(
         case.player.as_ref(),
         preview::Measurement::Capture(frame),
     )?;
-    ensure!(
-        result["ok"] == true,
-        "rendered package failed: {} {}",
-        result["report"],
-        result["script_errors"]
-    );
+    if result["ok"] != true {
+        let failed = result["probe"]["player"]["steps"]
+            .as_array()
+            .and_then(|steps| steps.iter().find(|step| step["passed"] != true))
+            .map(|v| json!({"frame":v["frame"],"op":v["op"],"widget":v["widget"],
+                "error":v["error"],"sent":v["sent"]}));
+        bail!(
+            "rendered package failed: {} {}, loaded={} HUD={} disabled={} inputs={} firstFailure={}",
+            result["report"],
+            result["script_errors"],
+            result["plugins_loaded"],
+            result["hud_loaded"],
+            result["probe"]["disabled"],
+            result["inputsPassed"],
+            json!(failed)
+        );
+    }
     let hash = field(&result["probe"]["captureHashes"], &frame.to_string())
         .context("no simulation hash for requested frame")?;
     let file = format!("frame-{frame:04}.png");
@@ -172,13 +183,15 @@ pub(super) fn shot(
     capture["file"] = json!(pretty(&dir.join(&file)));
     let scenario = json!({"map":case.map,"seed":case.seed,"frame":frame,"player":case.player});
     let settings = sha256_hex(&serde_json::to_vec(&scenario)?);
+    let map_digest = sha256_hex(pack::map_bytes(&archive.image, &case.map)?);
     let report = json!({"protocol":1,"trial":trial,"settings":scenario,"package":archive.descriptor["id"],
+        "map":case.map,"seed":case.seed,"mapDigest":map_digest,
         "compiled":true,"captures":[capture],"stateHash":hash});
     let raw = serde_json::to_vec_pretty(&report)?;
     put_file(dir, Path::new("report.json"), &raw)?;
     let mut review = json!({"trial":trial,"frame":frame,"reportSha256":sha256_hex(&raw),"stateHash":hash,
         "sha256":capture["sha256"],"screenshot":capture["file"],"map":case.map,"seed":case.seed,
-        "mapDigest":sha256_hex(pack::map_bytes(&archive.image,&case.map)?),"settings":settings,
+        "mapDigest":map_digest,"settings":settings,
         "size":[capture["width"],capture["height"]],"owners":capture["visual"]["owners"],
         "layers":capture["visual"]["layers"],"missing":capture["visual"]["missing"]});
     let _ = artifacts.keep();

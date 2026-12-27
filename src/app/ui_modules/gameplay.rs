@@ -101,6 +101,7 @@ pub(super) struct Gameplay {
     pub shapes: Vec<Shape>,
     pub world: Vec<(u64, String, Color, i32, i32)>,
     pub art: Vec<String>,
+    pub(super) submitted: Option<std::collections::BTreeSet<String>>,
     pub revision: u64,
     hits: Vec<Hit>,
     paint: Option<Vec<observed::Paint>>,
@@ -489,6 +490,7 @@ fn action_button(
     bg: Color,
     hovered: bool,
     pressed: bool,
+    icon: &str,
 ) {
     let (rim, fill, ink) = if h.disabled {
         (RIM, [21, 32, 40, 255], DIM)
@@ -504,7 +506,22 @@ fn action_button(
     if !h.disabled {
         out.push(Shape::Fill([x + 1, y + height - 3, w - 2, 2], accent));
     }
-    label(out, inset(h.rect, 3), text, ink, true);
+    let mut caption = inset(h.rect, 3);
+    if !icon.is_empty() {
+        let side = (height - 10)
+            .min(if text.is_empty() { w - 8 } else { w / 3 })
+            .min(24);
+        if side > 0 {
+            let left = if text.is_empty() { (w - side) / 2 } else { 6 };
+            out.push(Shape::Image(
+                [x + left, y + (height - side) / 2, side, side],
+                icon.to_owned(),
+            ));
+            caption[0] += side + 5;
+            caption[2] -= side + 5;
+        }
+    }
+    label(out, caption, text, ink, true);
 }
 
 impl Gameplay {
@@ -686,6 +703,7 @@ impl Gameplay {
                             bg,
                             inside(rect, at),
                             held(&hit),
+                            &w.image,
                         );
                         self.hits.push(hit);
                     }
@@ -719,6 +737,7 @@ impl Gameplay {
                                 bg,
                                 inside(hit.rect, at),
                                 held(&hit),
+                                "",
                             );
                             self.hits.push(hit.clone());
                         }
@@ -816,8 +835,29 @@ impl Gameplay {
 }
 
 impl Gameplay {
-    pub(super) fn visual_hud(&self) -> serde_json::Value {
+    pub(super) fn visual_hud(
+        &self,
+        pictures: &crate::render::ui_pictures::UiPictures,
+    ) -> serde_json::Value {
         use serde_json::json;
+        // The paint range, not a rectangle or a filename search, assigns
+        // this submission to the originating plugin and widget.
+        let mut images = Vec::new();
+        for node in self.paint.iter().flatten() {
+            let hud = &self.huds[node.hud];
+            let w = &hud.widgets[node.node];
+            for shape in &self.shapes[node.shapes.clone()] {
+                if let Shape::Image(rect, name) = shape {
+                    let source = pictures.uploaded(name);
+                    let submitted = self.submitted.as_ref().map(|set| set.contains(name));
+                    images.push(
+                        json!({"plugin":hud.id,"widget":w.id,"file":name,"rect":rect,
+                        "resolved":source.map(|(path,_)|path),"sha256":source.map(|(_,hash)|hash),
+                        "submitted":submitted,"size":pictures.size(name)}),
+                    );
+                }
+            }
+        }
         let hits = self
             .hits
             .iter()
@@ -833,7 +873,7 @@ impl Gameplay {
             })
             .collect::<Vec<_>>();
         // Include the evaluated layout for labels, bars and images too.
-        // Pixel labels themselves and filesystem image names stay private.
+        // Pixel labels and absolute filesystem paths stay private.
         let paint = self
             .shapes
             .iter()
@@ -848,7 +888,8 @@ impl Gameplay {
             })
             .collect::<Vec<_>>();
         json!({
-            "canvas":self.canvas, "hits":hits, "paint":paint,
+            "canvas":self.canvas, "hits":hits, "paint":paint, "images":images,
+            "imageProbe":self.paint.is_some() && self.submitted.is_some(),
             "truncated":self.hits.len()>2048 || self.shapes.len()>4096,
             "basis":"gameplay paint and interaction rectangles in logical UI pixels, in draw order"
         })

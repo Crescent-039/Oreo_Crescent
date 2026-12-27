@@ -14,7 +14,85 @@ use crate::render::{
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-fn describe(state: &SimHost, id: u64, index: u32, layer: usize) -> Value {
+/// Query only the immutable catalog and the live asset resolver for bodies
+/// encountered in this capture. A resolver hash is not an upload receipt.
+struct Models<'a> {
+    assets: Option<&'a crate::assets::asset_manager::AssetManager>,
+    files: BTreeMap<String, Value>,
+    remaining: usize,
+}
+
+impl Models<'_> {
+    fn source(&mut self, file: &str) -> Value {
+        if let Some(row) = self.files.get(file) {
+            return row.clone();
+        }
+        let mut result = json!({"file":file});
+        if let Some(assets) = self.assets
+            && let Some((bytes, origin)) = assets.get_with_source_ref(file)
+        {
+            result["origin"] = json!(origin.rsplit(['/', '\\']).next().unwrap_or(""));
+            result["bytes"] = json!(bytes.len());
+            result["modSupplies"] = json!(assets.mod_supplies(file));
+            if bytes.len() <= self.remaining {
+                self.remaining -= bytes.len();
+                result["sha256"] = json!(crate::util::sha256::sha256_hex(bytes));
+            } else {
+                result["digestLimited"] = json!(true);
+            }
+        }
+        self.files.insert(file.to_owned(), result.clone());
+        result
+    }
+
+    fn read(
+        &mut self,
+        runtime: &crate::sim::runtime::SimRuntime,
+        object: &crate::app::presentation::frame::ObjectRecord,
+    ) -> Value {
+        let sim = &runtime.simulation;
+        let rules = &runtime.resources.rules;
+        let names = sim.interner();
+        let id = crate::app::presentation::instances::drawn_model_id(
+            object,
+            names,
+            Some(rules),
+            sim.session().binary_frame(),
+            object.seen.observer,
+        );
+        let mut result = json!({"modelType":id,"catalog":null});
+        if rules
+            .object(names.resolve(object.type_ref()))
+            .is_some_and(|ty| ty.water_image().is_some())
+        {
+            // A water hook can change the selection again after dispatch.
+            result["unknown"] = json!("water-image");
+            return result;
+        }
+        let Some(model) = rules.loaded_voxel_model(&id) else {
+            result["unknown"] = json!("no-bound-model");
+            return result;
+        };
+        if let Some(declared) = model.declared_model() {
+            result["catalog"] = json!("glb");
+            result["section"] = json!(declared.section);
+            result["modelSize"] = json!(declared.decl.size);
+            result["resolvedAtProbe"] = self.source(&declared.decl.file);
+        } else if let Some(body) = model.main() {
+            let (vxl, hva) = body.identity();
+            result["catalog"] = json!("vxl");
+            result["resolvedAtProbe"] = self.source(&format!("{vxl}.VXL"));
+            if let Some(name) = hva {
+                result["animation"] = self.source(&format!("{name}.HVA"));
+            }
+        } else {
+            result["unknown"] = json!("no-bound-body");
+        }
+        result
+    }
+}
+
+fn describe(state: &SimHost, id: u64, index: u32, layer: usize, models: &mut Models<'_>) -> Value {
     // Preserve all 64 bits in consumers built on JSON.parse.
     let mut info = json!({"index":index,"display":id.to_string(),"layer":layer});
     let Some(runtime) = state.presentation() else {
@@ -26,6 +104,15 @@ fn describe(state: &SimHost, id: u64, index: u32, layer: usize) -> Value {
         info["owner"] = json!(sim.interner().resolve(object.owner()));
         info["kind"] = json!(format!("{:?}", object.category()));
         info["cell"] = json!([object.position.rx(), object.position.ry()]);
+        use crate::map::entities::EntityCategory;
+        if index <= 256
+            && matches!(
+                object.category(),
+                EntityCategory::Unit | EntityCategory::Aircraft
+            )
+        {
+            info["material"] = models.read(runtime, object);
+        }
     } else if let Some(terrain) = sim.terrain_objects().get(id) {
         info["type"] = json!(sim.interner().resolve(terrain.type_ref()));
         info["kind"] = json!("terrain");
@@ -44,6 +131,7 @@ pub(super) fn capture(
     state: &SimHost,
     p: &MatchPresentationState,
     poses: &VxlPoseFrameCache,
+    assets: Option<&crate::assets::asset_manager::AssetManager>,
     encoder: &mut wgpu::CommandEncoder,
     depth: &wgpu::TextureView,
     viewport: [u32; 4],
@@ -55,6 +143,12 @@ pub(super) fn capture(
         .as_ref()
         .map_or(batch.default_zshape_bind_group(), |z| &z.bind_group);
     let mut indices = BTreeMap::new();
+    let mut models = Models {
+        assets,
+        files: BTreeMap::new(),
+        remaining: 64 << 20,
+    };
+    let model_page = p.sprite_atlas.as_ref().and_then(|a| a.model_page());
     let mut pieces = Vec::new();
     let underlay = [
         (2, &layers[2].static_tree_runs),
@@ -108,7 +202,7 @@ pub(super) fn capture(
                 let id = pass.owners[index as usize];
                 let (owner, body) = *indices.entry(id).or_insert_with(|| {
                     let slot = probe.owners.len() as u32 + 1;
-                    let details = describe(state, id, slot, layer);
+                    let details = describe(state, id, slot, layer, &mut models);
                     let body = details["cell"].is_array();
                     probe.owners.push(details);
                     (slot, body)
@@ -118,6 +212,16 @@ pub(super) fn capture(
                 }
                 let shadow =
                     mask || pass.instances[index as usize].draw_state.fx_flags & FX_SHADOW != 0;
+                if !shadow && owner <= 256 {
+                    let channel = match run.target {
+                        ObjectTexture::UnitAtlasPage(_) | ObjectTexture::UnitPosePage(_) => {
+                            "voxelPage"
+                        }
+                        ObjectTexture::ShpPage(page) if Some(page) == model_page => "modelPage",
+                        _ => "spritePage",
+                    };
+                    probe.owners[(owner - 1) as usize][channel] = json!(true);
+                }
                 pieces.push(Piece {
                     index,
                     owner,

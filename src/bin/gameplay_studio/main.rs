@@ -342,7 +342,7 @@ fn run() -> anyhow::Result<Option<serde_json::Value>> {
     }
     let mut result = match op {
         "--flow-worker" => project::forge::flow::worker(&workspace)?,
-        "--job-worker" => project::forge::jobs::work(&workspace, data_dir)?,
+        "--job-worker" => project::forge::jobs::work(workspace, data_dir)?,
         "--suite" => {
             let draft = input.map(|v| input_bytes(v, 16 << 20)).transpose()?;
             workspace.run_suite(draft.as_deref())?

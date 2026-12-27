@@ -8,6 +8,8 @@ use std::{collections::BTreeMap, fs::File, io::Write, path::Path};
 
 use crate::render::{frame_readback::PendingTextureReadback as Copy, screenshot::READBACK_TIMEOUT};
 
+mod lighting;
+
 struct Layer {
     name: &'static str,
     source: &'static str,
@@ -24,9 +26,13 @@ pub(crate) struct Visual {
     layers: Vec<Layer>,
     error: Option<String>,
     pub geometry: Value,
+    pub clock: Value,
+    pub runtime: Value,
+    pub lines: crate::render::visual_probe::LineTrace,
     pub owners: Vec<Value>,
     pub hud: Value,
     pub sources: Value,
+    lights: lighting::Lights,
     pub receivers: bool,
 }
 
@@ -124,6 +130,9 @@ impl Visual {
         let mut total = 0usize;
         let mut output = BTreeMap::new();
         let mut visible = None;
+        let mut line_depth = Vec::new();
+        let mut line_before = Vec::new();
+        let mut line_report = Value::Null;
         let mut overlaps = Value::Null;
         for layer in self.layers {
             let [width, height] = layer.size;
@@ -132,6 +141,27 @@ impl Visual {
                 .readback
                 .finish(device, submission.clone(), READBACK_TIMEOUT)?;
             let (format, encoding) = match name {
+                "lineDepth" => {
+                    line_depth = data;
+                    continue;
+                }
+                "linesBefore" => {
+                    line_before = data;
+                    continue;
+                }
+                "beamPath" => {
+                    let origin = serde_json::from_value(self.geometry["origin"].clone())?;
+                    line_report = self.lines.resolve(
+                        layer.size,
+                        origin,
+                        &self.owners,
+                        visible.as_deref(),
+                        &line_depth,
+                        &line_before,
+                        &mut data,
+                    )?;
+                    (Pixel::Rgba8, "rgba8")
+                }
                 "depth" => {
                     let mut z = 0;
                     for i in (0..data.len()).step_by(4) {
@@ -152,9 +182,9 @@ impl Visual {
                         visible = Some(data.clone());
                     }
                     if name == "bodies"
-                        && let Some(top) = visible.take()
+                        && let Some(top) = visible.as_ref()
                     {
-                        overlaps = overlap_pairs(width, &top, &data)?;
+                        overlaps = overlap_pairs(width, top, &data)?;
                     }
                     (Pixel::Rgb8, "rgb8")
                 }
@@ -200,8 +230,9 @@ impl Visual {
             .collect::<Vec<_>>();
         let report = json!({
             "version":1,"frame":tick,"geometry":self.geometry,"owners":self.owners,"hud":self.hud,
+            "clock":self.clock,"runtime":self.runtime,"lines":line_report,
             "layers":output,"missing":missing,"lightSources":self.sources,"overlaps":overlaps,
-            "basis":"GPU Display replay in draw order against settled tactical Z. Excludes line effects, UI and terrain edits.",
+            "basis":"GPU Display ownership is measured against settled tactical Z. Tactical line stores, light response and HUD submissions have independent evidence.",
         });
         let bytes = serde_json::to_vec(&report)?;
         ensure!(bytes.len() <= 4 << 20, "visual manifest over 4 MiB");

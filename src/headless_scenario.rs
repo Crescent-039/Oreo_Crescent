@@ -19,6 +19,8 @@
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod radiation_test_evidence;
+mod rule_observation;
+pub use rule_observation::RuleObservation;
 
 use std::path::Path;
 
@@ -526,6 +528,28 @@ pub fn load_with_mod_folder(
     load_mod_fixture(retail_dir, map_file_name, seed, session, mod_dir, None)
 }
 
+/// Identical to `load_with_mod_folder`, with source and rule pass receipts
+/// retained outside gameplay state. Intended only for offline diagnostics.
+pub fn load_with_mod_folder_observed(
+    retail_dir: &Path,
+    map_file_name: &str,
+    seed: u32,
+    session: SkirmishLaunchSession,
+    mod_dir: &Path,
+    evidence: &mut RuleObservation,
+) -> Result<HeadlessScenario, String> {
+    *evidence = RuleObservation::default();
+    load_mod_observed(
+        retail_dir,
+        map_file_name,
+        seed,
+        session,
+        mod_dir,
+        None,
+        Some(evidence),
+    )
+}
+
 // Tests of the SDK dispatch path can inject a fixture explicitly. File
 // discovery stays identical to the desktop loader, which accepts only Lua.
 pub(crate) fn load_mod_fixture(
@@ -536,13 +560,33 @@ pub(crate) fn load_mod_fixture(
     mod_dir: &Path,
     module: Option<&[u8]>,
 ) -> Result<HeadlessScenario, String> {
+    load_mod_observed(
+        retail_dir,
+        map_file_name,
+        seed,
+        session,
+        mod_dir,
+        module,
+        None,
+    )
+}
+
+fn load_mod_observed(
+    retail_dir: &Path,
+    map_file_name: &str,
+    seed: u32,
+    session: SkirmishLaunchSession,
+    mod_dir: &Path,
+    module: Option<&[u8]>,
+    observation: Option<&mut RuleObservation>,
+) -> Result<HeadlessScenario, String> {
     let launch = crate::sim::scenario_bootstrap::MatchLaunchDescriptor::from_resolved(session)
         .map_err(|error| format!("resolve Battle launch: {error}"))?;
     let mut assets =
         AssetManager::with_mod(retail_dir, Some(mod_dir), MediaArchiveMode::STOCK_DIGITAL)
             .and_then(|assets| assets.with_ini_roots(&Default::default()))
             .map_err(|error| format!("open retail MIX archives with the mod: {error}"))?;
-    load_with_inputs(
+    load_with_observation(
         retail_dir,
         map_file_name,
         seed,
@@ -553,6 +597,7 @@ pub(crate) fn load_mod_fixture(
         None,
         module,
         None,
+        observation,
     )
     .map_err(|error| error.to_string())
 }
@@ -597,6 +642,35 @@ fn load_with_inputs(
     mod_module: Option<&[u8]>,
     recorded_tiberium: Option<TiberiumFlags>,
 ) -> Result<HeadlessScenario, HeadlessLoadError> {
+    load_with_observation(
+        retail_dir,
+        map_file_name,
+        seed,
+        launch,
+        assets,
+        game_mode,
+        accepted_native_id_prefix,
+        process_rules,
+        mod_module,
+        recorded_tiberium,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn load_with_observation(
+    retail_dir: &Path,
+    map_file_name: &str,
+    seed: u32,
+    launch: HeadlessLaunch<'_>,
+    assets: &mut AssetManager,
+    game_mode: crate::sim::scenario_session::ScenarioGameMode,
+    accepted_native_id_prefix: Option<u32>,
+    process_rules: Option<&mut crate::rules::process_owner::NativeRulesProcessOwner>,
+    mod_module: Option<&[u8]>,
+    recorded_tiberium: Option<TiberiumFlags>,
+    mut observation: Option<&mut RuleObservation>,
+) -> Result<HeadlessScenario, HeadlessLoadError> {
     let (slot_launch, campaign, manifest, campaign_speed, logical_map) = match launch {
         HeadlessLaunch::Slots(launch) => (Some(launch), None, None, None, None),
         HeadlessLaunch::Campaign {
@@ -634,12 +708,16 @@ fn load_with_inputs(
     let native_rules_owner = if let Some(owner) = process_rules {
         owner
     } else {
-        let owner = crate::rules::retail_sources::load_startup_rules(
-            &assets,
-            std::sync::Arc::clone(audio_definitions.sounds()),
-            std::sync::Arc::clone(audio_definitions.eva()),
-        )
-        .ok_or_else(|| "load native startup rules".to_string())?;
+        let sounds = std::sync::Arc::clone(audio_definitions.sounds());
+        let eva = std::sync::Arc::clone(audio_definitions.eva());
+        let owner = if let Some(evidence) = observation.as_deref_mut() {
+            let sources = crate::rules::retail_sources::RetailRulesSources::select(assets)?;
+            evidence.startup(assets, &sources);
+            sources.into_owner(sounds, eva)?
+        } else {
+            crate::rules::retail_sources::load_startup_rules(assets, sounds, eva)
+                .ok_or_else(|| "load native startup rules".to_string())?
+        };
         cold_rules_owner = owner;
         &mut cold_rules_owner
     };
@@ -704,6 +782,17 @@ fn load_with_inputs(
     )
     .map_err(|error| format!("Wasm extension module: {error}"))?;
     ext_modules.set_automation_allowed(native_rules_owner.personal_rules().automation_allowed());
+    let mut hook;
+    let listener: &mut dyn crate::rules::native_processing::ExtRulesHook =
+        if let Some(evidence) = observation.as_deref_mut() {
+            hook = rule_observation::RecordingHook {
+                modules: &mut ext_modules,
+                evidence,
+            };
+            &mut hook
+        } else {
+            &mut ext_modules
+        };
     let (scenario_rules, _) = native_rules_owner
         .load_scenario_with_ext_rules(
             rules_prefix,
@@ -712,11 +801,20 @@ fn load_with_inputs(
                 &crate::rules::ini_parser::IniFile,
                 fn(crate::rules::ruleset::RuleSet),
             )>,
-            &mut ext_modules,
+            listener,
         )
         .map_err(|error| format!("load native scenario rules: {error}"))?;
     let (mut rules, processed_rules_ini, art_ini, native_rules_receipt) =
         scenario_rules.into_parts();
+    if let Some(evidence) = observation {
+        evidence.finish(
+            assets,
+            slot_launch.map(|launch| launch.session().mode.override_file.as_str()),
+            mod_module,
+            &processed_rules_ini,
+            &art_ini,
+        );
+    }
     // The game's later readers (ARTMD, the asset closures) follow the way its
     // Rules were read (`ares_switch::ares_way`).
     let _ares_way = crate::rules::ares_switch::read_ares_way(rules.reads_ares_way());

@@ -234,6 +234,10 @@ pub(crate) fn build(state: &mut AppState) {
     let Some(ui) = ui_modules.as_mut() else {
         return;
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    let observe = state.external_launch.trial.visual_active();
+    #[cfg(not(target_arch = "wasm32"))]
+    ui.pictures.observe_uploads(observe);
     // The pictures named since the last frame: a picture file as the file
     // shows it, any other as the side's sidebar draws its own.
     let source = match_presentation.sidebar_chrome.as_ref().and_then(|set| {
@@ -307,12 +311,22 @@ pub(crate) fn build(state: &mut AppState) {
         );
         #[cfg(not(target_arch = "wasm32"))]
         if layer == ModuleLayer::Overlay
-            && let Some(hud) = ui.gameplay.as_ref()
+            && let Some(hud) = ui.gameplay.as_mut()
         {
+            let submitted = &mut hud.submitted;
+            if observe {
+                submitted.get_or_insert_with(Default::default).clear();
+            } else {
+                *submitted = None;
+            }
             ui.huds
                 .of(layer)
                 .paint_overlay(&parts, tint, camera, font, &hud.shapes, |name| {
-                    picture(name, None, None).map(|p| (p.entry, p.sheet))
+                    let value = picture(name, None, None)?;
+                    if let Some(set) = submitted.as_mut() {
+                        set.insert(name.to_owned());
+                    }
+                    Some((value.entry, value.sheet))
                 });
             continue;
         }

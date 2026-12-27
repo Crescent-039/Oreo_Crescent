@@ -47,6 +47,19 @@ struct ReceiverHealthHost<'world, 'input, 'effects> {
 }
 
 impl ReceiverHealthHost<'_, '_, '_> {
+    fn observe_write(&mut self) {
+        if self.effects.observing_events()
+            && let Some(target) = self.world.substrate.entities.get(self.event.target_id)
+        {
+            self.effects
+                .observe_damage(crate::sim::world::ObservedDamage::Written {
+                    target: self.event.target_id,
+                    health: target.health.current(),
+                    overkill_percent: self.overkill,
+                });
+        }
+    }
+
     /// A module `TakeDamage` occurrence of `damage` on this receiver: the
     /// source, the warhead and the subject's position.
     fn take_damage_event(&self, damage: i32) -> crate::sim::ext_modules::ModuleEvent {
@@ -147,7 +160,8 @@ impl super::object_health::ObjectHealthHost for ReceiverHealthHost<'_, '_, '_> {
         if !self.execute_world_callbacks {
             return damage;
         }
-        let damage = if self.world.trigger_runtime.module_decides(EVENT_TAKE_DAMAGE) {
+        let before_scripts = damage;
+        let script_answer = if self.world.trigger_runtime.module_decides(EVENT_TAKE_DAMAGE) {
             let event = self.take_damage_event(damage);
             let ask = crate::sim::ext_modules::DecideAsk::new(event, i64::from(damage), |answer| {
                 Some(answer.clamp(0, i64::from(i32::MAX)))
@@ -156,15 +170,15 @@ impl super::object_health::ObjectHealthHost for ReceiverHealthHost<'_, '_, '_> {
                 .decide(self.rules, ask)
                 .answer
                 .and_then(|answer| i32::try_from(answer).ok())
-                .unwrap_or(damage)
         } else {
-            damage
+            None
         };
+        let damage = script_answer.unwrap_or(damage);
         // Armor, distance, native caps and scripted TakeDamage are now
         // resolved. Spend a PREVENT charge only for an actual lethal hit.
-        if self.rules.kratos_ae_enabled() && damage > 0 {
+        let before_cap = if self.rules.kratos_ae_enabled() && damage > 0 {
             let world = &mut *self.world;
-            return world
+            world
                 .ext_modules
                 .kratos_mut()
                 .kratos_incoming(
@@ -184,9 +198,20 @@ impl super::object_health::ObjectHealthHost for ReceiverHealthHost<'_, '_, '_> {
                     damage,
                     crate::sim::kratos::DamageStage::AtHealthWrite,
                 )
-                .unwrap_or(damage);
+                .unwrap_or(damage)
+        } else {
+            damage
+        };
+        if self.effects.observing_events() {
+            self.effects
+                .observe_damage(crate::sim::world::ObservedDamage::Decided {
+                    target: self.event.target_id,
+                    before_scripts,
+                    script_answer,
+                    before_cap,
+                });
         }
-        damage
+        before_cap
     }
 
     /// Wasm module `TakeDamage` (RFC 0001 appendix 4.3): after the Strength
@@ -198,6 +223,7 @@ impl super::object_health::ObjectHealthHost for ReceiverHealthHost<'_, '_, '_> {
         if !self.execute_world_callbacks {
             return;
         }
+        self.observe_write();
         if self.world.trigger_runtime.module_listens(EVENT_TAKE_DAMAGE) {
             let event = self.take_damage_event(damage);
             self.world
@@ -230,6 +256,9 @@ impl super::object_health::ObjectHealthHost for ReceiverHealthHost<'_, '_, '_> {
 
     fn invoke(&mut self, callback: super::object_health::HealthCallback) {
         use super::object_health::HealthCallback;
+        if callback == HealthCallback::Changed && self.execute_world_callbacks {
+            self.observe_write();
+        }
         let id = self.event.target_id;
         let context = UninitContext::new(self.rules).with_effects(&mut self.effects);
         match callback {

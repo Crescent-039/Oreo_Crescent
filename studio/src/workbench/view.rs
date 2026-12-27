@@ -70,6 +70,11 @@ pub(super) fn method_label(id: &str) -> &str {
         "pack.verify" => "包完整性",
         "pack.inputs" => "成品包操作",
         "quality.run" => "交付验收",
+        "provenance.capture" => "成品画面追踪",
+        "repair.check" => "复现与修复检查",
+        "blind.run" => "盲测试玩",
+        "blind.control" => "已知路线对照",
+        "blind.replay" => "逐步回放",
         "map.playability" => "地图实战",
         "pack.play" => "成品包实机检查",
         "acceptance.run" => "玩家操作",
@@ -250,6 +255,12 @@ impl Desk {
                 "查看项目版本、已运行的验收、最近任务和下一步操作。",
             ),
             (
+                "research",
+                "研发验证",
+                "search",
+                "按要求检查进度，追到游戏使用的资源，查看修复队列与首次玩家的回放。",
+            ),
+            (
                 "jobs",
                 "后台任务",
                 "list",
@@ -320,11 +331,13 @@ impl Desk {
             "builds" | "diff" => self.builds_page(&mut p),
             "handoff" => self.notes_page(&mut p),
             "production" => self.production_page(&mut p),
+            "research" => self.research_page(&mut p),
             _ => self.home_page(&mut p, project),
         }
         let source = match self.page.as_str() {
             "jobs" => "jobs",
             "catalog" => "content",
+            "research" => "lab",
             "play" => "flow",
             "builds" | "diff" => "packs",
             "handoff" => "notes",

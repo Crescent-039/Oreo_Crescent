@@ -2020,6 +2020,7 @@ const READABLE: &[&str] = &[
     "Passable.Float",
     "Passable.Amphibious",
     "Passable.FloatBeach",
+    "BridgeState",
 ];
 
 /// Appendix 7.2's modifiable properties: `PROPERTIES` from the first to the

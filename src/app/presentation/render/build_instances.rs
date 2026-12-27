@@ -244,7 +244,7 @@ pub(super) fn build_world_instances(
     sh: f32,
     bracket_palette: Option<[u16; 2]>,
     cursor: &crate::app::input::cursor::CursorTargets,
-    visual: Option<&mut crate::app::studio_trial::Visual>,
+    mut visual: Option<&mut crate::app::studio_trial::Visual>,
 ) -> WorldInstances {
     let breakup = config.game_config().is_none_or(|c| c.graphics.vxl_breakup);
     let hover = cursor.hover;
@@ -1107,7 +1107,7 @@ pub(super) fn build_world_instances(
         crate::app::input::commands::preferred_local_owner_name(match_state),
         &mut planned_objects,
         !qgr_emitters.is_empty(),
-        visual.is_some(),
+        visual.as_deref_mut(),
     );
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     if let Some(probe) = visual {

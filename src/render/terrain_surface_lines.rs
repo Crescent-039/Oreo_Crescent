@@ -875,7 +875,7 @@ impl TerrainDrawRenderer {
         high_detail: impl FnMut(crate::render::laser::LaserDrawColor) -> bool,
     ) -> SurfaceLineBatch {
         self.prepare_impact_lines(&[], &[], device, queue, lasers, draws, segments,
-            post_trail_draws, radials, viewport, high_detail)
+            post_trail_draws, radials, viewport, high_detail, None)
     }
 
     pub(crate) fn prepare_impact_lines(
@@ -891,6 +891,7 @@ impl TerrainDrawRenderer {
         radials: &[crate::render::radial_indicator::RadialIndicatorDraw],
         viewport: SurfaceLineViewport,
         mut high_detail: impl FnMut(crate::render::laser::LaserDrawColor) -> bool,
+        mut trace: Option<&mut crate::render::visual_probe::LineTrace>,
     ) -> SurfaceLineBatch {
         let start = self.surface_lines.active;
         self.surface_lines.work.clear();
@@ -980,10 +981,14 @@ impl TerrainDrawRenderer {
                 gpu.upload(device, queue, viewport.zoom, size);
             }
         };
-        let beam = |gpu: &mut SurfaceLineGpu, line, foreground, mask: Option<&crate::render::impact::ImpactMask>| {
-            raster_line(line, viewport, size, foreground, &mut |operations| {
-                // Laser and bolt stores are single-pixel Add/Replace operations.
-                // Their unused destination weight holds the explosion coverage.
+        // Select the observer once per beam. Ordinary play has no per-pixel
+        // probe branch. Use the actual raster and mask, never a second walk.
+        let beam = |gpu: &mut SurfaceLineGpu,
+                    line,
+                    foreground,
+                    mask: Option<&crate::render::impact::ImpactMask>,
+                    trace: Option<&mut crate::render::visual_probe::LineTrace>| {
+            let mut paint = |operations: &[([i32; 2], Operation)]| {
                 if let Some(mask) = mask
                     && let [(point, op)] = operations
                     && matches!(op.mode, 1 | 2)
@@ -992,19 +997,36 @@ impl TerrainDrawRenderer {
                     if coverage < 255 {
                         store(gpu, &[(*point, Operation { destination_weight: coverage, ..*op })]);
                     }
+                    coverage
                 } else {
                     store(gpu, operations);
+                    0
                 }
-            });
+            };
+            if let Some(probe) = trace {
+                raster_line(line, viewport, size, foreground, &mut |ops| {
+                    let coverage = paint(ops);
+                    for &(point, op) in ops {
+                        probe.pixel(point, op.z, coverage);
+                    }
+                });
+            } else {
+                raster_line(line, viewport, size, foreground, &mut |ops| {
+                    paint(ops);
+                });
+            }
         };
         for laser in lasers {
             if laser.duration > 0 {
                 let mask = crate::render::impact::nearest(masks, laser.to);
                 let detailed = high_detail(laser.color);
+                if let Some(probe) = trace.as_deref_mut() {
+                    probe.laser(laser, viewport);
+                }
                 if laser.tracking && detailed
                     && matches!(laser.color, crate::render::laser::LaserDrawColor::Explicit { .. })
                 {
-                    laser.tracking_pixels(viewport, |point, rgb| {
+                    let mut paint = |point, rgb| {
                         let coverage = mask.map_or(0, |m| m.at(point));
                         if coverage < 255 {
                             store(&mut self.surface_lines, &[(point, Operation {
@@ -1016,19 +1038,29 @@ impl TerrainDrawRenderer {
                                 ..Default::default()
                             })]);
                         }
-                    });
+                        coverage
+                    };
+                    if let Some(probe) = trace.as_deref_mut() {
+                        laser.tracking_pixels(viewport, |point, rgb| {
+                            probe.pixel(point, FOREGROUND_LINE_Z, paint(point, rgb));
+                        });
+                    } else {
+                        laser.tracking_pixels(viewport, |point, rgb| { paint(point, rgb); });
+                    }
                     continue;
                 }
                 laser.lines(viewport.camera, detailed, |line| {
-                    beam(&mut self.surface_lines, line, true, mask);
+                    beam(&mut self.surface_lines, line, true, mask, trace.as_deref_mut());
                 });
             }
         }
         for (index, draw) in draws.enumerate() {
-            if let (SurfaceDraw::Line(line), Some(&to)) = (draw, bolt_targets.get(index))
-                && let Some(mask) = crate::render::impact::nearest(masks, to)
-            {
-                beam(&mut self.surface_lines, line, false, Some(mask));
+            if let (SurfaceDraw::Line(line), Some(&to)) = (draw, bolt_targets.get(index)) {
+                let mask = crate::render::impact::nearest(masks, to);
+                if let Some(probe) = trace.as_deref_mut() {
+                    probe.bolt(line, viewport);
+                }
+                beam(&mut self.surface_lines, line, false, mask, trace.as_deref_mut());
             } else {
                 prepare_draw(&mut self.surface_lines, draw);
             }

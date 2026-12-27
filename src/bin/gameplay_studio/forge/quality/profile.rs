@@ -13,6 +13,10 @@ pub(super) struct Profile {
     pub benchmarks: Vec<Bench>,
     #[serde(default)]
     pub journeys: Vec<Journey>,
+    /// Optional non-gating observation settings for the workbench. The
+    /// archived blind trace carries its own settings for repeatability.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub blind_surveys: BTreeMap<String, Value>,
     #[serde(default)]
     pub require_network: bool,
     #[serde(default)]
@@ -146,6 +150,16 @@ impl Profile {
                 && profile.navigation.len() <= 8,
             "quality requires v1, 1..8 shots, 1..6 benchmarks, up to 12 journeys and 8 navigation suites"
         );
+        ensure!(profile.blind_surveys.len() <= 12, "too many blind surveys");
+        let mut seen = BTreeSet::new();
+        for (map, options) in &profile.blind_surveys {
+            valid_map(map)?;
+            ensure!(
+                seen.insert(map.to_ascii_lowercase()),
+                "duplicate survey map"
+            );
+            blind::validate_survey(map, options)?;
+        }
         if let Some(k) = &profile.baseline {
             pack::valid_id(k)?;
         }

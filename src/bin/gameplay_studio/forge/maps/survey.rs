@@ -386,6 +386,80 @@ impl Grid {
         out
     }
 
+    /// Contrast our normal conservative wheel graph with an intentionally
+    /// optimistic eight-neighbour search. Ignore slopes, water and ground
+    /// cover, but not permanent building footprints. Only the latter failing
+    /// can prove that static buildings alone separate these endpoints.
+    pub(super) fn connectivity(
+        &self,
+        from: Point,
+        to: Point,
+        destination: Option<[u16; 4]>,
+        map: &MapFile,
+        stock: &Catalog,
+    ) -> Result<Value> {
+        let (root, end) = (self.index(from)?, self.index(to)?);
+        ensure!(
+            root != end
+                && [root, end]
+                    .iter()
+                    .all(|&i| self.cells[i].inside && self.cells[i].item != Some(Item::Building)),
+            "check distinct, unoccupied endpoints"
+        );
+        let [left, top, right, bottom] = destination.unwrap_or([to[0], to[1], to[0], to[1]]);
+        ensure!(
+            left <= to[0]
+                && to[0] <= right
+                && top <= to[1]
+                && to[1] <= bottom
+                && right < 1024
+                && bottom < 1024,
+            "invalid route destination"
+        );
+        let mut solids = vec![false; self.cells.len()];
+        for e in &map.entities {
+            if e.category == EntityCategory::Structure
+                && e.owner == "Neutral"
+                && stock.solid_anchor(&map.ini, &e.type_id)
+                && let Ok(k) = self.index([e.cell_x, e.cell_y])
+            {
+                solids[k] = true;
+            }
+        }
+        let mut visited = vec![false; self.cells.len()];
+        let dist = self.search(root, &visited, Some(end), false).dist[end];
+        let mut q = VecDeque::from([root]);
+        visited[root] = true;
+        let mut entry = None;
+        while let Some(i) = q.pop_front() {
+            let p = [(i % self.side) as u16, (i / self.side) as u16];
+            if (left..=right).contains(&p[0]) && (top..=bottom).contains(&p[1]) {
+                entry = Some(p);
+                break;
+            }
+            let (x, y) = ((i % self.side) as i32, (i / self.side) as i32);
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let (a, b) = (x + dx, y + dy);
+                    if a < 0 || b < 0 || a >= self.side as i32 || b >= self.side as i32 {
+                        continue;
+                    }
+                    let j = b as usize * self.side + a as usize;
+                    if !visited[j] && self.cells[j].inside && !solids[j] {
+                        visited[j] = true;
+                        q.push_back(j);
+                    }
+                }
+            }
+        }
+        Ok(
+            json!({"from":from,"to":to,"wheelSteps":(dist!=u32::MAX).then_some(dist),
+            "optimistic":entry.is_some(),"footprintBarrier":entry.is_none(),"entry":entry,
+            "destination":[left,top,right,bottom],"solidAnchors":solids.iter().filter(|s|**s).count(),
+            "scope":"Wheel steps target one cell. Barrier search targets the whole rectangle, ignoring all but fixed neutral, visible 1x1 stock structures. Assumes no demolition, relocation or rule changes. A static route does not prove a playable win."}),
+        )
+    }
+
     fn routes(&self, start: usize, end: usize, first: &Search, limit: u8) -> Vec<u32> {
         let mut lengths = Vec::new();
         if first.dist[end] == u32::MAX {

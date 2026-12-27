@@ -84,8 +84,9 @@ mod unit_repair_seek;
 pub(crate) use frame_channel::FrameChannel;
 pub(crate) use frame_effects::client_world;
 pub use frame_effects::{
-    ClientWorld, FrameClient, FrameEffects, LocalPlanningBoundary, NetworkCommandBoundary,
-    NetworkCommandError, ObservedEvent, OutcomeWaitBoundary, SoundBoundary, TacticalRadarBoundary,
+    ClientWorld, FrameClient, FrameEffects, FrameObserver, LocalPlanningBoundary,
+    NetworkCommandBoundary, NetworkCommandError, ObservedDamage, ObservedDetonation,
+    ObservedEvent, OutcomeWaitBoundary, ReceivedDamage, SoundBoundary, TacticalRadarBoundary,
 };
 pub use network_commands::{
     NetworkCommandQueues, NetworkInterruption, NetworkQueueContext, NetworkQueueError,

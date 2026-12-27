@@ -32,6 +32,9 @@ pub(crate) use receiver_radiation::foot_radiation_globally_possible;
 
 #[path = "receiver_death.rs"]
 mod receiver_death;
+
+#[path = "receiver_observation.rs"]
+mod observation;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::map::resolved_terrain::SharedCellDummy;
 use crate::sim::anim_class::EffectAnims;
@@ -1276,6 +1279,7 @@ fn commit_entity(
     } = frame;
     let mut caller_damage =
         super::receiver_call::ReceiverDamage::new(event.damage, event.damage_writeback);
+    let entry_packet = event.damage;
     'receiver: {
         #[cfg(feature = "debug-tools")]
         let Some(debug_event) = debug_damage_event(
@@ -1599,7 +1603,7 @@ fn commit_entity(
         let incoming = shield_receipt
             .as_ref()
             .map_or(event.damage, |receipt| receipt.remaining);
-        let decided_incoming = super::damage_incoming::damage_incoming_ask(
+        let incoming_answer = super::damage_incoming::damage_incoming_ask(
             &world.substrate.entities,
             &world.interner,
             &world.house_alliances,
@@ -1631,12 +1635,12 @@ fn commit_entity(
                     target_id,
                     attacker_id,
                     event.warhead_ref,
-                    decided_incoming.unwrap_or(incoming),
+                    incoming_answer.unwrap_or(incoming),
                     crate::sim::kratos::DamageStage::Incoming,
                 )
-                .or(decided_incoming)
+                .or(incoming_answer)
         } else {
-            decided_incoming
+            incoming_answer
         };
         if let Some(decided) = decided_incoming {
             caller_damage.write(&mut world.voxel_type_damage, rules, decided);
@@ -1794,6 +1798,20 @@ fn commit_entity(
                 .get(target_id)
                 .map_or(0, |e| e.health.current())
         });
+        if run.effects().observing_events() {
+            let input = observation::Inputs {
+                entities: &world.substrate.entities,
+                names: &world.interner,
+                session: &world.session,
+                entry_packet,
+                shield_remainder: shield_receipt.as_ref().map(|receipt| receipt.remaining),
+                incoming_answer,
+                post_shield_input,
+                unkillable_clamp,
+                receiver_input,
+            };
+            observation::received(run.effects(), rules, event, receiver_outcome.as_ref(), input);
+        }
         let Some(receiver_health::ReceiverHealthCommit {
             overkill,
             building_entry_frame,
@@ -3769,6 +3787,11 @@ fn emit_detonation_receivers<'r>(
     pings: &mut Vec<UnderAttackEvent>,
 ) -> (Option<AreaDamageContinuation<'r>>, bool) {
     let (impact_rx, impact_ry, ..) = projectile_impact_cell(detonation.impact);
+
+    if run.effects().observing_events() {
+        let cell = [impact_rx, impact_ry];
+        observation::detonated(&world.interner, run.effects(), rules, detonation, cell);
+    }
 
     // Named location: `BulletClass::Detonate @ 0x004690b0`. Radiation is
     // outside and before the exclusive special-effect chain.

@@ -350,6 +350,24 @@ pub(super) fn analyze_with_data(bytes: &[u8], data: Option<&Path>) -> Result<Val
     analyze_source(bytes, data)
 }
 
+/// Independent of the playtester. Check the exact packaged map, never a
+/// mutable copy of the author's project or a guest-provided override.
+pub(super) fn blind_routes(bytes: &[u8], data: &Path, source: &Value) -> Result<Value> {
+    ensure!(bytes.len() <= MAX_BYTES, "oversized map");
+    let map = MapFile::from_bytes(bytes).map_err(|e| anyhow!("map: {e}"))?;
+    let stock = Catalog::open(data, &map.header.theater.to_ascii_uppercase())?;
+    let grid = survey::Grid::from_map(&map, Some(&stock))?;
+    object(source, "from to destination?")?;
+    let from: Point = serde_json::from_value(source["from"].clone())?;
+    let to: Point = serde_json::from_value(source["to"].clone())?;
+    let dest: Option<[u16; 4]> = source
+        .get("destination")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()?;
+    grid.connectivity(from, to, dest, &map, &stock)
+}
+
 fn analyze_source(bytes: &[u8], data: Option<&Path>) -> Result<Value> {
     ensure!(bytes.len() <= MAX_BYTES, "map exceeds 8 MiB");
     let map = MapFile::from_bytes(bytes).map_err(|e| anyhow!("loading map: {e}"))?;

@@ -14,6 +14,7 @@ impl Task {
     pub(crate) fn check_cancel(&self) -> Result<()> {
         if let Some(ctx) = &self.0 {
             ensure!(!ctx.path.join("cancel").try_exists()?, "job cancelled");
+            check_deadline(&ctx.status)?;
         }
         Ok(())
     }
@@ -49,7 +50,14 @@ fn execute_step(
     s.ws.task = Task::default();
     answer
 }
-fn enter(ws: &Workspace, dir: &Path, rendered: bool) -> Result<File> {
+fn check_deadline(status: &Value) -> Result<()> {
+    if let Some(limit) = status["deadline"].as_u64() {
+        ensure!(now() < limit, "repair deadline exceeded");
+    }
+    Ok(())
+}
+
+fn enter(ws: &Workspace, dir: &Path, rendered: bool, status: &Value) -> Result<File> {
     let pool = transaction::folder(&ws.output()?, "ForgeLanes")?;
     let slots: &[&str] = if rendered {
         &["graphics.lock"]
@@ -58,6 +66,7 @@ fn enter(ws: &Workspace, dir: &Path, rendered: bool) -> Result<File> {
     };
     let start = Instant::now();
     loop {
+        check_deadline(status)?;
         ensure!(!dir.join("cancel").try_exists()?, "job cancelled");
         for name in slots {
             if let Some(guard) = acquire(&pool, name)? {
@@ -80,7 +89,10 @@ fn execute(
     status: &mut Value,
 ) -> Result<bool> {
     let rendered = validate(request)?;
-    let _guard = enter(ws, path, rendered)?;
+    if let Some(deadline) = request["continuation"].get("deadline") {
+        status["deadline"] = deadline.clone();
+    }
+    let _guard = enter(ws, path, rendered, status)?;
     status["state"] = json!("working");
     status["started"] = json!(now());
     status["method"] = json!("project.index");
@@ -104,6 +116,7 @@ fn execute(
         .iter()
         .enumerate()
     {
+        check_deadline(status)?;
         ensure!(!path.join("cancel").try_exists()?, "job cancelled");
         let method = field(step, "method")?;
         let mut params = step.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -115,12 +128,24 @@ fn execute(
         }
         if matches!(
             method,
-            "pack.verify" | "pack.play" | "pack.diff" | "pack.inputs" | "quality.run"
+            "pack.verify"
+                | "pack.play"
+                | "pack.diff"
+                | "pack.inputs"
+                | "quality.run"
+                | "blind.run"
+                | "blind.control"
         ) && params["id"] == "$build"
         {
             params["id"] = previous_package
                 .clone()
                 .context("no successful earlier pack.build")?;
+        }
+        if matches!(method, "repair.check" | "provenance.capture") && params["package"] == "$build"
+        {
+            params["package"] = previous_package
+                .clone()
+                .context("no previous repair build")?;
         }
         status["progress"] = Value::Null;
         status["index"] = json!(i);
@@ -148,6 +173,7 @@ fn execute(
                 json!({"ok":false,"method":method,"error":format!("{e:#}"),"data":catalog::failure(&e)}),
             ),
         };
+        check_deadline(status)?;
         let raw = serde_json::to_vec(&answer)?;
         bytes_used = bytes_used
             .checked_add(raw.len())
@@ -176,6 +202,8 @@ fn execute(
         };
         let package = match method {
             "pack.build" => result["id"].as_str(),
+            "blind.run" | "blind.control" => params["id"].as_str(),
+            "provenance.capture" => params["package"].as_str(),
             "pack.inputs" | "pack.play" | "pack.verify" => params["id"].as_str(),
             _ => None,
         };
@@ -199,7 +227,7 @@ fn execute(
     Ok(ok)
 }
 
-pub(crate) fn work(ws: &Workspace, data: Option<PathBuf>) -> Result<Value> {
+pub(crate) fn work(ws: Workspace, data: Option<PathBuf>) -> Result<Value> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Ticket {
@@ -210,7 +238,7 @@ pub(crate) fn work(ws: &Workspace, data: Option<PathBuf>) -> Result<Value> {
     std::io::stdin().take(1025).read_to_end(&mut raw)?;
     ensure!(raw.len() <= 1024, "invalid worker input");
     let ticket: Ticket = serde_json::from_slice(&raw)?;
-    let path = location(ws, &ticket.id)?;
+    let path = location(&ws, &ticket.id)?;
     let _owner = acquire(&path, "owner.lock")?.context("job already owned")?;
     let mut status = read_json(&path.join("status.json"), 1 << 20)?;
     ensure!(
@@ -222,11 +250,13 @@ pub(crate) fn work(ws: &Workspace, data: Option<PathBuf>) -> Result<Value> {
     status["state"] = json!("waiting");
     status["worker"] = json!(std::process::id());
     atomic(&path, "status.json", &status)?;
+    let mut next = Value::Null;
     let answer = (|| {
         let body = read_bounded(&path.join("request.json"), MAX_RESULT)?;
         ensure!(sha256_hex(&body) == ticket.digest, "job recipe changed");
         let request: Value = serde_json::from_slice(&body)?;
-        execute(ws, data, &path, &request, &mut status)
+        next = request["continuation"].clone();
+        execute(&ws, data.clone(), &path, &request, &mut status)
     })();
     let state = if path.join("cancel").try_exists()? {
         "cancelled"
@@ -244,10 +274,34 @@ pub(crate) fn work(ws: &Workspace, data: Option<PathBuf>) -> Result<Value> {
     status["ok"] = json!(state == "passed");
     status["ended"] = json!(now());
     status["current"] = json!(
-        content::Image::read(ws)
+        content::Image::read(&ws)
             .ok()
             .is_some_and(|img| img.revision() == status["base"])
     );
     atomic(&path, "status.json", &status)?;
+    // All owner, game and worker-lane locks are released before the next
+    // recipe can be enqueued. Preserve the durable terminal receipt even if
+    // the coordinator was interrupted; resume replays exactly this receipt.
+    drop(_owner);
+    if !next.is_null() {
+        let mut service = Service::new(ws, data);
+        let result = match next["kind"].as_str() {
+            Some("repair") => director::repair::finish(&service, &next, &ticket.id),
+            Some("director") => director::run(
+                &mut service,
+                "poll",
+                &json!({"id":next["id"],"job":ticket.id}),
+            )
+            .map(|_| ()),
+            _ => bail!("unknown continuation"),
+        };
+        if let Err(err) = result {
+            atomic(
+                &path,
+                "continuation-error.json",
+                &json!({"error":format!("{err:#}").chars().take(512).collect::<String>()}),
+            )?;
+        }
+    }
     Ok(status)
 }

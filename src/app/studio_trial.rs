@@ -3,6 +3,8 @@
 //! harness publishes measurements; missing frames never count as success.
 #[cfg(not(target_arch = "wasm32"))]
 mod controls;
+#[cfg(not(target_arch = "wasm32"))]
+mod events;
 mod visual;
 use anyhow::{Context, Result, ensure};
 #[cfg(not(target_arch = "wasm32"))]
@@ -20,6 +22,8 @@ pub(super) struct Recorder(Option<Run>);
 struct Run {
     #[cfg(not(target_arch = "wasm32"))]
     player: Option<controls::Driver>,
+    #[cfg(not(target_arch = "wasm32"))]
+    events: events::Evidence,
     dir: PathBuf,
     output: File,
     // The app's normal Main stream is shared with asynchronous audio and UI.
@@ -80,8 +84,20 @@ impl Recorder {
             !visual || (1..=4).contains(&captures.len()),
             "expected 1..4 visual frames"
         );
+        let mut player = controls::Driver::parse(&data, end as u32)?;
+        if data["blind"] == true {
+            ensure!(
+                prefix.is_none() && !visual && !package && captures.is_empty(),
+                "blind and authored diagnostic captures are separate"
+            );
+            player
+                .as_mut()
+                .context("expected blind driver")?
+                .open_player_port(&dir)?;
+        }
         self.0 = Some(Run {
-            player: controls::Driver::parse(&data, end as u32)?,
+            player,
+            events: Default::default(),
             visual,
             pending: None,
             visual_remaining: 128 << 20,
@@ -99,6 +115,13 @@ impl Recorder {
         Ok(())
     }
 
+    /// Start tracking resolved image bytes at the first atlas upload, before
+    /// the first scheduled GPU frame. Never enabled in an ordinary session.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn visual_active(&self) -> bool {
+        self.0.as_ref().is_some_and(|run| run.visual)
+    }
+
     /// Active only during rendering of one requested diagnostic frame.
     pub(super) fn visual(&mut self) -> Option<&mut Visual> {
         self.0.as_mut()?.pending.as_deref_mut()
@@ -113,6 +136,15 @@ impl Recorder {
         if let Some(run) = self.0.as_mut()
             && let Some(probe) = run.pending.take()
         {
+            #[cfg(not(target_arch = "wasm32"))]
+            let probe = {
+                let mut probe = probe;
+                // Input dispatch runs after observe and before presentation.
+                if let Some(player) = run.player.as_ref() {
+                    probe.runtime["inputs"] = events::controls(&player.receipt());
+                }
+                probe
+            };
             probe.finish(
                 &run.dir,
                 tick,
@@ -157,11 +189,17 @@ impl Recorder {
             return Ok(None);
         };
         run.pending = None;
-        let Some(view) = runtime.and_then(|rt| rt.simulation.ext_modules().gameplay_view()) else {
+        let Some(rt) = runtime else { return Ok(None) };
+        let sim = &rt.simulation;
+        let Some(view) = sim.ext_modules().gameplay_view() else {
             return Ok(None);
         };
+        // External progress was polled before the pass. It may be one frame
+        // behind this committed world, depending on intervening redraws.
+        // Authored probes own their timeline. Inputs, replay and packaged
+        // captures without a probe instead follow the committed tick.
         let tick = match &run.prefix {
-            None => frame,
+            None => u32::try_from(sim.session().tick()).context("trial tick overflow")?,
             Some(prefix) => view
                 .get(0, &format!("{prefix}frame"))
                 .and_then(|n| u32::try_from(n).ok())
@@ -170,6 +208,9 @@ impl Recorder {
         let wanted = run.captures.contains(&tick).then_some(tick);
         if let Some(player) = &mut run.player {
             player.tick = tick;
+            if player.turn_due(tick) {
+                player.record_units(sim, tick);
+            }
         }
         if run.visual && wanted.is_some() {
             run.pending = Some(Box::default());
@@ -201,7 +242,6 @@ impl Recorder {
         if disabled > run.failed {
             log::error!(target:"gameplay","Gameplay plugin suspended at frame {frame}: {faults:?}");
         }
-        let sim = &runtime.context("missing observed simulation")?.simulation;
         let rng = sim.rng_views();
         let mut data = serde_json::json!({"protocol":1,"tick":tick,"engineFrame":frame,"samples":samples,
             "scenarioCursor":[rng.scenario.index_a,rng.scenario.index_b],"binaryFrame":sim.session().binary_frame(),
@@ -217,6 +257,27 @@ impl Recorder {
         }
         if let Some(player) = &run.player {
             data["player"] = player.receipt();
+        }
+        if let Some(frame_probe) = run.pending.as_deref_mut() {
+            let hash = run
+                .hashes
+                .get(&tick)
+                .cloned()
+                .unwrap_or_else(|| format!("{:016x}", sim.state_hash()));
+            frame_probe.runtime = run.events.report();
+            frame_probe.clock = serde_json::json!({
+                "capture": tick, "basis": if run.package {"simulation-tick"} else {"scenario-probe"},
+                "externalProgress": frame, "simulationTick":sim.session().tick(),
+                "binaryFrame":sim.session().binary_frame(), "visit":frame_probe.runtime["lastVisit"],
+                "stateHash":hash, "rulesHash":format!("{:016x}",rt.resources.rules.source_ini_hash())
+            });
+            frame_probe.runtime["published"] =
+                serde_json::json!(view.fields(0).take(256).collect::<BTreeMap<_, _>>());
+            frame_probe.runtime["publishedLimited"] =
+                serde_json::json!(view.fields(0).nth(256).is_some());
+            frame_probe.runtime["sdkNewestFirst"] = data["trace"].clone();
+            frame_probe.runtime["traceWrites"] = serde_json::json!(view.trace_writes());
+            frame_probe.runtime["inputs"] = serde_json::json!([]);
         }
         let bytes = serde_json::to_vec(&data)?;
         ensure!(bytes.len() <= 1 << 20, "trial observation exceeded 1 MiB");

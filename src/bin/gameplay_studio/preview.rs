@@ -17,6 +17,7 @@ const PROFILE: &str = "[Intro]\nPlay=no\n[Audio]\nSoundVolume=0\nVoiceVolume=0\n
 pub(super) enum Measurement {
     Capture(u32),
     Performance(u32),
+    Blind,
 }
 
 pub(super) struct Preview {
@@ -26,10 +27,27 @@ pub(super) struct Preview {
     map: String,
     expected: Option<u32>,
     plugins: Vec<String>,
+    live: bool,
+}
+
+impl Preview {
+    pub(super) fn blind_mailbox(&self) -> Result<&Path> {
+        ensure!(
+            self.live && self.expected.is_some(),
+            "not a private player run"
+        );
+        Ok(self.folder.as_ref().context("lost private session")?.path())
+    }
 }
 
 impl Drop for Preview {
     fn drop(&mut self) {
+        // A private blind player has no window or other controller. Disconnect
+        // only this owned child when its host disappears.
+        if self.live && self.expected.is_some() && matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
         if !matches!(self.child.try_wait(), Ok(Some(_)))
             && let Some(dir) = self.folder.take()
         {
@@ -379,6 +397,32 @@ impl Workspace {
         )
     }
 
+    pub(super) fn launch_blind(
+        &mut self,
+        package: &forge::Package,
+        map: &str,
+        frames: u32,
+        seed: u32,
+        script: &Script,
+    ) -> Result<()> {
+        self.ready_to_launch()?;
+        let tmp = self.offline_folder(forge::package_map(&package.image, map)?)?;
+        package
+            .image
+            .stage(&tmp.path().join("Mods").join(&self.name))?;
+        self.launch_folder(
+            tmp,
+            map,
+            Some(frames),
+            None,
+            Some(seed),
+            Some(script),
+            package.names.clone(),
+            false,
+            Some(Measurement::Blind),
+        )?;
+        Ok(())
+    }
     pub(super) fn play_compiled(
         &mut self,
         id: &str,
@@ -528,6 +572,7 @@ impl Workspace {
                 .env("OREO_STUDIO_CAMPAIGN", "1")
                 .env_remove("VERA20K_SPAWN_LEAVE_AT_FRAME");
         }
+        let live = matches!(measurement, Some(Measurement::Blind));
         if let Some(count) = frames {
             ensure!((1..=3600).contains(&count), "--frames 取值 1 到 3600");
             let mut probe = json!({"protocol":1,"frames":plan.map_or(count,|p|p.frames),"visual":plan.is_some_and(|p|p.visual),
@@ -542,6 +587,13 @@ impl Workspace {
                     probe["package"] = json!(true);
                     probe["captures"] = json!([frame]);
                     probe["visual"] = json!(true);
+                }
+                Some(Measurement::Blind) => {
+                    ensure!(
+                        player.is_some() && plan.is_none() && !campaign,
+                        "interactive blind play is private to a compiled match"
+                    );
+                    probe["blind"] = json!(true);
                 }
                 Some(Measurement::Performance(warmup)) => {
                     ensure!(
@@ -569,6 +621,7 @@ impl Workspace {
             map: id.to_owned(),
             expected: frames,
             plugins,
+            live,
         });
         Ok(json!({"started":true,"spawn":true,"map":id}))
     }
@@ -613,7 +666,7 @@ impl Workspace {
             .take(10)
             .map(|v| v.chars().take(512).collect::<String>())
             .collect();
-        let probe: Value = read_bounded(&dir.join("studio-result.json"), 1 << 20)
+        let probe: Value = read_bounded(&dir.join("studio-result.json"), 2 << 20)
             .ok()
             .and_then(|v| serde_json::from_slice(&v).ok())
             .unwrap_or_default();

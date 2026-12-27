@@ -4,6 +4,7 @@
 use super::*;
 mod menu;
 mod production;
+mod research;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 
 pub(crate) struct Desktop {
@@ -151,6 +152,9 @@ fn summary(s: &mut Service, p: &Value) -> Result<Value> {
                 .collect::<Vec<_>>();
             out["scenarios"] = json!(scenarios);
             out["maps"] = json!(maps);
+            if matches!(p["section"].as_str(), Some("home" | "research")) {
+                research::index(&image, &mut out);
+            }
             if p["section"] == "play" && !image.files.contains_key("flow.json") {
                 // Keep the quick list small even with thousands of installed maps.
                 // The full inventory remains in the searchable F5 picker.
@@ -228,6 +232,23 @@ fn summary(s: &mut Service, p: &Value) -> Result<Value> {
             }
             collect("content", "catalog.query", args)
         }
+        if matches!(section, "research" | "home") {
+            response["lab"] = research::summary(s, p);
+            if let Some(id) = p["repair"].as_str() {
+                response["repairDetail"] = s
+                    .call("repair.status", &json!({"id":id}))
+                    .unwrap_or_else(|e| json!({"error":format!("{e:#}")}));
+            }
+        }
+    }
+    if matches!(section, "research" | "home") {
+        if let Ok(stamp) = research::stamp(s, p, &response) {
+            if !stamp.is_null() {
+                response["researchStamp"] = stamp;
+            }
+        } else {
+            response["researchStamp"] = json!("unavailable");
+        }
     }
     Ok(response)
 }
@@ -280,6 +301,8 @@ fn request(s: &mut Service, p: &Value) -> Result<Value> {
     }
     match method {
         "overview" => summary(s, args),
+        "research.capture" => research::capture(s, args),
+        "repair.status" | "blind.report" | "provenance.assets" => s.call(method, args),
         "production.map" => production::inspect_map(s, args),
         "production.asset" => production::inspect_asset(s, args),
         "production.build" => production::build(s, args),

@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "id": "crossing",
+  "season": 1,
+  "title": "断桥撤离",
+  "subtitle": "最后一班渡船将在夜里离港。带着三车药品和燃料，穿过河谷，把补给送到东岸。",
+  "plugin": "pass.convoy",
+  "menu": {"start":"出发","tutorial":"接管车队","retry":"重新出发","replay":"再次护送"},
+  "difficulties": [
+    {"id":"standard","title":"标准","description":"随车携带 2 份维修包。敌哨发现车灯后会出动拦截。"},
+    {"id":"reserve","title":"增援","description":"额外携带 2 份维修包，方便熟悉路线。","stats":{"stores":2}}
+  ],
+  "stages": [
+    {
+      "id":"pass",
+      "title":"河谷夜航",
+      "map":"project/pass.map",
+      "objective":"110 秒内把 3 辆补给车中的至少 2 辆送到东岸补给站。",
+      "briefing":"车队自动前进，巡逻车不计入。桥断后按 Z 抢修走近路，或按 X 立即绕山路。按 C 切灯，亮灯修桥快，夜里也易暴露。按 V 用 1 包修所有在途伤车，每车最多恢复 120 耐久，冷却 4 秒。",
+      "tutorial":true,
+      "reward":1,
+      "stats":{"stores":2}
+    }
+  ],
+  "items":[
+    {"id":"toolbox","title":"随车工具箱","kind":"upgrade","description":"首次护送成功后可领取。以后每次出发多带 1 份维修包。","cost":1,"requires":["pass"],"stats":{"stores":1}}
+  ]
+}

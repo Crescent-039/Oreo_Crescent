@@ -11,14 +11,14 @@ pub(super) fn update(
     local_owner: Option<String>,
     planned_objects: &mut PlannedObjects,
     sprites_glow: bool,
-    observe: bool,
+    mut probe: Option<&mut crate::app::studio_trial::Visual>,
 ) -> bool {
     let have_sources = sprites_glow
         || !presentation.lasers.is_empty()
         || !presentation.electric_bolts.is_empty()
         || !presentation.radiation_beams.is_empty();
     if let Some(effects) = renderer.reshade.as_mut().filter(|effects| {
-        effects.live_lighting() || (have_sources && effects.indexed_bloom_enabled()) || observe
+        effects.live_lighting() || (have_sources && effects.indexed_bloom_enabled()) || probe.is_some()
     }) && effects.live_mut().ensure_loaded(&renderer.gpu)
     {
         // The built-in glow only needs receivers. The optional sun filter owns
@@ -136,17 +136,22 @@ pub(super) fn update(
                     let lift = crate::util::native_x87::adjust_for_z_standard(coord.z) as f32;
                     let age = anim.runtime().current_frame.max(0) as f32;
                     let power = peak * ((age + 1.) / 4.).min(1.) * (-age / 13.).exp();
-                    grid.insert(
-                        [x, y - 12., lift + 12., power],
-                        [x - 245., y - 195., x + 245., y + 155.],
-                    );
+                    let record = [x, y - 12., lift + 12., power];
+                    grid.insert(record, [x - 245., y - 195., x + 245., y + 155.]);
+                    if let Some(view) = probe.as_deref_mut() {
+                        view.observe_explosion(id, name, age as i32, record);
+                    }
                 }
             }
         }
         if sun {
             planned_objects.replace_embedded_shadows(&active);
         }
-        effects.live_mut().update(&renderer.gpu, grid, tick);
+        effects.live_mut().update(&renderer.gpu, grid, tick, |records| {
+            if let Some(view) = probe {
+                view.submitted_lights(records);
+            }
+        });
         true
     } else {
         false

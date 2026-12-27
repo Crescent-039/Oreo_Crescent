@@ -3,7 +3,7 @@
 //! A partially written or externally edited tree is never rolled forward here.
 use super::*;
 
-fn journal(ws: &Workspace, g: &Goal) -> Result<()> {
+pub(super) fn journal(ws: &Workspace, g: &Goal) -> Result<()> {
     let key = g.undo.as_deref().context("missing director undo ID")?;
     ensure!(hex(key, 64), "invalid journal identity");
     let root = transaction::home(ws)?;

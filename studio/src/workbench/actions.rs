@@ -58,6 +58,7 @@ impl Studio {
         let d = &self.desk;
         let (title, v) = match key {
             "production" => ("检查与交接明细", &d.info),
+            "research" => ("验证记录", d.research_detail()),
             "policy" => ("交付验收计划", &d.data()["control"]),
             "object" => ("字段类型、引用与限制", &d.info),
             "delta" => ("版本差异", &d.compare),
@@ -92,6 +93,9 @@ impl Studio {
         if d.page == "production" {
             return d.production_select(w, id);
         }
+        if d.page == "research" {
+            return d.research_select(w, id);
+        }
         d.select(id, w);
         match d.page.as_str() {
             "jobs" => d.call("job.status", json!({"id":id}))?,
@@ -109,6 +113,7 @@ impl Studio {
                 return self.desk_action(w, op, "");
             }
             "prod" => return self.production_action(w, arg),
+            "research" => return self.research_action(w, arg),
             "section" => return self.desk_action(w, "page", arg),
             "more" => {
                 let d = &mut self.desk;
@@ -270,6 +275,14 @@ impl Studio {
                     json!({"base":self.desk.base(),"goal":self.desk.note_goal,
                     "next":text.trim(),"author":"Studio"}),
                 )?;
+            }
+            "desk-frame" => {
+                let frame = text
+                    .trim()
+                    .parse::<u32>()
+                    .context("请输入帧号，范围为 1 到 3598。")?;
+                ensure!((1..=3598).contains(&frame), "请输入 1 到 3598 内的帧号。");
+                self.desk_submit("capture", &frame.to_string())?;
             }
             "prod-apply" | "prod-undo" | "prod-region" => self.production_confirm(id, text)?,
             "job-stop" => self

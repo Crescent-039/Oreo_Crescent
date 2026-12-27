@@ -13,7 +13,7 @@ pub(crate) use worker::{Task, work};
 const MAX_STEPS: usize = 64;
 const MAX_ACTIVE: usize = 12;
 const MAX_RESULT: usize = 16 << 20;
-const JOB_ARGS: &str = "base steps label? key? edits? candidate? keepGoing?";
+const JOB_ARGS: &str = "base steps label? key? edits? candidate? keepGoing? continuation?";
 const HEADLESS: &[&str] = &[
     "project.index",
     "project.check",
@@ -43,6 +43,11 @@ const HEADLESS: &[&str] = &[
     "acceptance.list",
 ];
 const GRAPHICS: &[&str] = &[
+    "repair.check",
+    "provenance.capture",
+    "blind.run",
+    "blind.control",
+    "blind.replay",
     "acceptance.suite",
     "acceptance.run",
     "test.parity",
@@ -159,6 +164,18 @@ fn validate(p: &Value) -> Result<bool> {
         p.get("keepGoing").is_none_or(Value::is_boolean),
         "keepGoing must be boolean"
     );
+    if let Some(next) = p.get("continuation") {
+        // Only trusted coordinators add this field; job.submit does not
+        // expose it. No callback URL, code, credential or arbitrary method.
+        object(next, "kind id deadline?")?;
+        ensure!(
+            job_id(field(next, "id")?) && matches!(field(next, "kind")?, "repair" | "director"),
+            "invalid continuation"
+        );
+        if next["kind"] == "repair" {
+            ensure!(next["deadline"].is_u64(), "missing repair deadline");
+        }
+    }
     let steps = p["steps"].as_array().context("steps must be an array")?;
     ensure!(
         (1..=MAX_STEPS).contains(&steps.len()),
@@ -296,6 +313,9 @@ fn list_from(dir: &Path) -> Result<Vec<Value>> {
             let grade = grades
                 .entry(method.to_owned())
                 .or_insert_with(|| json!({"ok":true,"count":0}));
+            if method == "provenance.capture" && receipt["ok"] == true {
+                grade["latestCapture"] = receipt["index"].clone();
+            }
             if receipt["ok"] != true {
                 grade["ok"] = json!(false);
             }
@@ -447,6 +467,10 @@ pub(super) fn run(s: &Service, op: &str, p: &Value) -> Result<Value> {
                     let bytes = read_bounded(&dir.join("request.json"), MAX_RESULT)?;
                     ensure!(sha256_hex(&bytes) == status["digest"], "recipe changed");
                     let mut next: Value = serde_json::from_slice(&bytes)?;
+                    ensure!(
+                        next.get("continuation").is_none(),
+                        "use the owning coordinator to resume this job"
+                    );
                     next.as_object_mut()
                         .context("invalid recipe")?
                         .remove("key");

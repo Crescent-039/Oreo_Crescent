@@ -1039,6 +1039,7 @@ pub(super) fn dispatch_draw_passes(
             &match_state.sim_runtime,
             &match_state.match_presentation,
             &pose_cache,
+            process_assets.manager(),
             encoder,
             &world_depth,
             tactical,
@@ -1196,8 +1197,19 @@ pub(super) fn dispatch_draw_passes(
                 let emitting = !data.qgr_emitters.is_empty();
                 let [sprites, masks, spatial, halo] =
                     crate::render::reshade_qgr::Emitter::visual_counts(data.qgr_emitters);
+                let live_grid = std::mem::take(&mut probe.sources);
+                let parameters = effects.wgsl_parameters().iter()
+                    .map(|v| (v.id.as_str(), v.value))
+                    .collect::<std::collections::BTreeMap<_, _>>();
+                let tuning = effects.tuning();
                 probe.sources = serde_json::json!({
                     "sprites":sprites,"occluders":masks,"spatialSegments":spatial,"haloSegments":halo,
+                    "liveGrid":live_grid,
+                    "filter":{"customPipeline":effects.enabled(Stage::Custom),
+                        "libraryName":effects.active_wgsl(),"parameters":parameters,
+                        "liveLighting":effects.live_lighting(),"usesElevation":effects.custom_uses_elevation(),
+                        "usesWater":effects.custom_uses_water(),"indexedBloom":effects.indexed_bloom_enabled(),
+                        "bloom":tuning.bloom,"laser":tuning.laser,"vxlSurface":tuning.vxl_surface}
                 });
                 if effects.needs_model_surfaces(emitting) {
                     probe.sample(device, encoder, "surface", effects.visual_normals());
@@ -1340,9 +1352,17 @@ pub(super) fn dispatch_draw_passes(
     // radial indicators6D467F edit the destination and
     // samples the same native Z authority as bridge/object rendering. End the
     // attachment pass while the ordered RGB565 stores execute, then load it.
+    if let Some(probe) = visual.as_deref_mut().filter(|p| p.lines.has_paths()) {
+        let device = renderer.gpu.device();
+        probe.words(device, encoder, "lineDepth", "Tactical native Z", world_depth.texture());
+        probe.scene(device, encoder, "linesBefore", view.texture());
+    }
     renderer
         .terrain_draw_renderer
         .draw_surface_lines(encoder, view, &[data.surface_effects]);
+    if let Some(probe) = visual.as_deref_mut().filter(|p| p.lines.has_paths()) {
+        probe.scene(renderer.gpu.device(), encoder, "beamPath", view.texture());
+    }
     let mut pass = begin_main_load_pass(encoder, view, &world_depth);
     pass.set_scissor_rect(tac_x, tac_y, tac_w, tac_h);
 
