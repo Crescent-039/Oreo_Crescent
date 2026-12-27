@@ -261,6 +261,8 @@ pub(crate) fn still_frame<R>(
 pub(crate) struct DrawLimits {
     /// The shortest time from this draw to the next one of a changed picture.
     picture: Duration,
+    /// Battle interpolation needs a nonzero work budget even for uncapped draws.
+    battle_motion: Option<Duration>,
     /// How long pointer motion alone may wait for a draw. `None` while the
     /// frame itself holds the cursor, so motion changes the picture.
     pointer: Option<Duration>,
@@ -293,23 +295,39 @@ pub(crate) fn draw_limits<R>(
         settings,
         saved_games,
     );
-    let picture_interval = if page == ScreenPage::Battlefield && !platform.capture.running() {
-        screen_picture_interval(
-            settings,
-            crate::app::input::camera::scrolling(&match_state.input),
-            platform.frame_pacer.draw_work(),
-            || platform.window.current_monitor()?.refresh_rate_millihertz(),
-        )
-    } else {
-        PICTURE_INTERVAL
-    };
-    page_limits(
+    let battle = page == ScreenPage::Battlefield && !platform.capture.running();
+    let mut limits = page_limits(
         page,
         status_step,
         platform.hardware_cursor.on_cursor_plane(),
         super::network_match::game_frame_ms(platform, match_state),
-        picture_interval,
-    )
+        PICTURE_INTERVAL,
+    );
+    if battle {
+        let interval = battle_interval(settings.frame_limit().fps());
+        // Refresh estimates inform interpolation only. They must not throttle a selected
+        // rate to the old 16 ms fallback, or turn uncapped mode into a monitor cap.
+        limits.battle_motion = Some(if interval.is_zero() {
+            screen_picture_interval(
+                settings,
+                crate::app::input::camera::scrolling(&match_state.input),
+                platform.frame_pacer.draw_work(),
+                || platform.window.current_monitor()?.refresh_rate_millihertz(),
+            )
+        } else {
+            interval
+        });
+        limits.picture = interval;
+    }
+    limits
+}
+
+fn battle_interval(fps: u16) -> Duration {
+    if fps == 0 {
+        Duration::ZERO
+    } else {
+        Duration::from_nanos(1_000_000_000_u64.div_ceil(u64::from(fps)))
+    }
 }
 
 fn page_limits(
@@ -341,7 +359,7 @@ fn page_limits(
         }
         _ => MENU_INTERVAL,
     });
-    DrawLimits { picture, pointer }
+    DrawLimits { picture, pointer, battle_motion: None }
 }
 
 fn is_menu(page: ScreenPage) -> bool {
@@ -605,8 +623,11 @@ impl RedrawGate {
         });
     }
 
-    /// Input draws at once, and so does pointer motion past its limit.
+    /// Input can bypass the menu throttle, but never a player-selected battle cap.
     fn input_draw_due(&self, now: Instant) -> bool {
+        if self.last_draw.is_some_and(|last| last.limits.battle_motion.is_some() && now < last.picture_due) {
+            return false;
+        }
         self.input_since_present
             || (self.pointer_since_present
                 && self.last_draw.is_none_or(|last| {
@@ -622,7 +643,7 @@ impl RedrawGate {
 
     pub(crate) fn picture_interval(&self) -> Duration {
         self.last_draw
-            .map_or(PICTURE_INTERVAL, |draw| draw.limits.picture)
+            .map_or(PICTURE_INTERVAL, |draw| draw.limits.battle_motion.unwrap_or(draw.limits.picture))
     }
 
     pub(crate) fn next_pass(&self, now: Instant) -> NextPass {
@@ -689,6 +710,10 @@ impl RedrawGate {
         let Some(last) = self.last_draw else {
             return service;
         };
+        // A still frame can need a motion probe before the next service bucket.
+        if last.limits.battle_motion.is_some() && last.picture_due > now && last.picture_due < service {
+            service = *self.next_probe.insert(last.picture_due);
+        }
         let pointer = last
             .limits
             .pointer
@@ -708,6 +733,7 @@ mod tests {
     use crate::ui::main_menu_dialogs::options::LauncherCheckboxId;
 
     const LIMITS: DrawLimits = DrawLimits {
+        battle_motion: None,
         picture: Duration::from_millis(16),
         pointer: Some(Duration::from_millis(64)),
     };
@@ -883,6 +909,30 @@ mod tests {
     }
 
     #[test]
+    fn frame_limit_controls_redraws_even_under_input() {
+        let start = Instant::now();
+        for fps in [60, 90, 120, 144, 165, 240, 0] {
+            let interval = battle_interval(fps);
+            assert_eq!(interval.is_zero(), fps == 0);
+            if fps > 0 {
+                assert!((interval * u32::from(fps)).abs_diff(Duration::from_secs(1)) < Duration::from_micros(1));
+            }
+            let mut gate = RedrawGate::default();
+            let limits = DrawLimits { picture: interval, battle_motion: Some(PICTURE_INTERVAL), ..LIMITS };
+            gate.record_presented(None, start, limits);
+            gate.note_input();
+            assert_eq!(gate.hold_requested_draw(start), fps != 0);
+            if fps != 0 {
+                assert_eq!(gate.next_pass(start), NextPass::Probe);
+                assert_eq!(gate.probe_verdict(None, start, false), ProbeVerdict::DrawWaits);
+                assert!(gate.probe_wake(start, None) <= start + interval);
+                assert!(gate.probe_due(start + interval));
+            }
+            assert_eq!(gate.next_pass(start + interval), NextPass::Draw);
+        }
+    }
+
+    #[test]
     fn menus_battles_and_loads_have_their_own_limits() {
         let limits = |page, status_step, os_cursor| {
             page_limits(page, status_step, os_cursor, Some(48.0), PICTURE_INTERVAL)
@@ -890,6 +940,7 @@ mod tests {
         assert_eq!(
             limits(ScreenPage::MainMenu, false, true),
             DrawLimits {
+                battle_motion: None,
                 picture: MENU_INTERVAL,
                 pointer: Some(MENU_INTERVAL),
             }
@@ -902,6 +953,7 @@ mod tests {
         assert_eq!(
             limits(ScreenPage::Battlefield, false, true),
             DrawLimits {
+                battle_motion: None,
                 picture: PICTURE_INTERVAL,
                 pointer: Some(Duration::from_millis(64)),
             }

@@ -552,6 +552,32 @@ impl Antialiasing {
     }
 }
 
+/// Battlefield render rate only. Zero lets the presenter run without a software ceiling.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct FrameLimit(u16);
+
+impl FrameLimit {
+    pub(crate) const CHOICES: [Self; 7] = [
+        Self(60), Self(90), Self(120), Self(144), Self(165), Self(240), Self(0),
+    ];
+
+    pub(crate) fn from_ini_value(value: i32) -> Self {
+        Self::CHOICES.into_iter().find(|v| i32::from(v.0) == value).unwrap_or_default()
+    }
+
+    pub(crate) fn fps(self) -> u16 {
+        self.0
+    }
+
+    fn label(&self) -> String {
+        if self.0 == 0 {
+            crate::i18n::tr("VERA:Unlimited")
+        } else {
+            format!("{} FPS", self.0)
+        }
+    }
+}
+
 impl ColorVisionMode {
     /// The list's rows, top to bottom; the first is the default.
     const ALL: [Self; 5] = [
@@ -671,6 +697,7 @@ impl DisplayTarget {
 /// `OptionsDialogState::shell_list`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LauncherComboId {
+    FrameLimit,
     Antialiasing,
     /// HD art, Off or On (`[VERA] HdArt=`).
     HdLook,
@@ -970,6 +997,7 @@ pub(crate) const ROWS: &[Row] = {
     use LauncherTrackbarId as Slider;
     &[
         row!(Enhancements, List(Antialiasing), "Antialiasing"),
+        row!(Enhancements, List(FrameLimit), "FrameLimit"),
         row!(
             Gameplay,
             Slider(Difficulty),
@@ -1160,6 +1188,7 @@ impl Category {
 pub(crate) enum LauncherOptionsEvent {
     ZoomSelected(Zoom),
     ColorVisionModeSelected(ColorVisionMode),
+    FrameLimitSelected(FrameLimit),
     AntialiasingSelected(Antialiasing),
     /// The HD art list's pick, applied to the next frame.
     HdLookSelected(HdLook),
@@ -1219,6 +1248,7 @@ pub(crate) struct LauncherOptionsValues {
     pub(crate) positions: [u8; LauncherTrackbarId::COUNT],
     /// The Graphics API list's choice; it applies from the next start.
     pub(crate) color_vision: ColorVisionMode,
+    pub(crate) frame_limit: FrameLimit,
     pub(crate) antialiasing: Antialiasing,
     /// Whether HD art is on.
     pub(crate) hd_look: HdLook,
@@ -1250,6 +1280,7 @@ impl Default for LauncherOptionsValues {
                 ((DEFAULT_BATTLEFIELD_ZOOM_PERCENT - ZOOM_MIN_PERCENT) / BATTLEFIELD_ZOOM_STEP) as u8,
             ],
             color_vision: ColorVisionMode::default(),
+            frame_limit: FrameLimit::default(),
             antialiasing: Default::default(),
             hd_look: HdLook::default(),
             hd_look_available: false,
@@ -1591,6 +1622,7 @@ impl OptionsDialogState {
         match &event {
             E::ZoomSelected(zoom) => self.zoom = *zoom,
             E::ColorVisionModeSelected(mode) => v.color_vision = *mode,
+            E::FrameLimitSelected(limit) => v.frame_limit = *limit,
             E::AntialiasingSelected(mode) => v.antialiasing = *mode,
             E::HdLookSelected(look) => v.hd_look = *look,
             E::DisplaySelected(display) if *display == self.display => return,

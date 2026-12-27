@@ -324,7 +324,7 @@ fn page_rows(
                 // The chrome atlas keys combo faces on their pixel size:
                 // 180 is the retail resolution list's face.
                 let at = dlu_rect(ROW_X, top, 0, 0);
-                let face = RectPx::new(at.x, at.y + 16, OPTIONS_COMBO_W, COMBO_FACE_H);
+                let face = RectPx::new(at.x, at.y + 17, OPTIONS_COMBO_W, COMBO_FACE_H);
                 out.push((control, px(face)));
                 top += LIST_PITCH;
             }
@@ -544,16 +544,23 @@ impl LauncherOptionsLayout {
             rect.w = rect.w.min(208);
             rect
         });
+        // Leave room for the rate picker below the switches on small network layouts.
+        let compact = ff_group && height < 560;
         let mut right_row = first_row;
         for setting in display {
             page_rows(&mut controls, &[setting], right_row, |rect| px(rect.translate(210, 0)));
-            right_row += IN_GAME_DISPLAY_PITCH;
+            right_row += if compact { 31 } else { IN_GAME_DISPLAY_PITCH };
         }
-        page_rows(&mut controls, &right_checks, right_row, |rect| {
-            let mut rect = px(rect.translate(210, 0));
-            rect.w = rect.w.min((width - 180 - rect.x).max(0));
-            rect
-        });
+        for setting in right_checks {
+            page_rows(&mut controls, &[setting], right_row, |rect| {
+                let mut rect = px(rect.translate(210, 0));
+                rect.w = rect.w.min((width - 180 - rect.x).max(0));
+                rect
+            });
+            right_row += if compact { 12 } else { BOX_PITCH };
+        }
+        page_rows(&mut controls, &[Setting::List(LauncherComboId::FrameLimit)], right_row,
+            |rect| px(rect.translate(210, 0)));
         if keyboard {
             let rect = dlu_rect(ROW_X, left_end + 1, 83, 15).translate(-32, 0);
             controls.push((Control::Button(LauncherButton::InGameKeyboard), px(rect)));
@@ -844,6 +851,12 @@ impl OptionsDialogState {
         use LauncherOptionsEvent as E;
         let v = &self.values;
         match combo {
+            LauncherComboId::FrameLimit => LauncherList::new(
+                super::FrameLimit::CHOICES.to_vec(),
+                &v.frame_limit,
+                super::FrameLimit::label,
+                E::FrameLimitSelected,
+            ),
             LauncherComboId::Antialiasing => LauncherList::new(
                 crate::ui::main_menu_dialogs::options::Antialiasing::choices(),
                 &v.antialiasing,
@@ -1013,6 +1026,10 @@ impl OptionsDialogState {
                         // enough to clear the footer. Extra installed languages
                         // can use the window above the panel as well.
                         Some(body) => node.with(Prop::PopupBottom, Value::Int(body.y + body.h)),
+                        None if combo == LauncherComboId::FrameLimit => node.with(
+                            Prop::PopupFlipBelow,
+                            Value::Int(layout.status_help.y),
+                        ),
                         None => node,
                     }
                 }
@@ -1417,6 +1434,32 @@ mod tests {
     }
 
     #[test]
+    fn frame_limit_picker_works_from_enhancements_and_battle() {
+        for size in [(640, 480), (1920, 1080)] {
+            for layout in [
+                LauncherOptionsLayout::responsive(size.0, size.1, Category::Enhancements),
+                LauncherOptionsLayout::in_game(size, false, true, false, (800, 600)),
+                LauncherOptionsLayout::in_game(size, true, false, false, (800, 600)),
+            ] {
+                let mut dialog = state();
+                dialog.select_category(layout.category);
+                let face = layout.combo_rect(LauncherComboId::FrameLimit).unwrap();
+                for (i, fps) in [60, 90, 120, 144, 165, 240, 0].into_iter().enumerate() {
+                    dialog.shell_mouse_down(face.x + 3, face.y + 3, &layout);
+                    let popup = dialog.shell_popup(&layout).unwrap_or_else(|| {
+                        panic!("rate picker did not open: {size:?} {:?} {face:?} {fps}", layout.category)
+                    });
+                    assert_eq!(popup.combo, LauncherComboId::FrameLimit);
+                    let row = popup.row_rect(i);
+                    assert!(row.y >= 0 && row.y + row.h <= size.1, "{size:?}: {row:?}");
+                    dialog.shell_mouse_down(row.x + 3, row.y + row.h / 2, &layout);
+                    assert_eq!(dialog.values.frame_limit.fps(), fps);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn enhancements_antialiasing_menu_selects_smaa_and_fxaa() {
         use crate::ui::main_menu_dialogs::options::Antialiasing;
 
@@ -1579,7 +1622,7 @@ mod tests {
         use LauncherCheckboxId as Check;
         use LauncherComboId as Combo;
         for (id, _) in combos(layout) {
-            assert!(matches!(id, Combo::Antialiasing | Combo::HdLook | Combo::Language));
+            assert!(matches!(id, Combo::FrameLimit | Combo::Antialiasing | Combo::HdLook | Combo::Language));
         }
         for id in [
             Check::FullScreen,

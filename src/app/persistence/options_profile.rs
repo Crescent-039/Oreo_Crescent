@@ -373,6 +373,8 @@ pub(crate) struct RetailOptionsProfile {
     /// final frame pass reads it live, and the simulation never sees it.
     color_vision: crate::ui::main_menu_dialogs::options::ColorVisionMode,
     antialiasing: crate::ui::main_menu_dialogs::options::Antialiasing,
+    frame_limit: crate::ui::main_menu_dialogs::options::FrameLimit,
+    frame_limit_edited: bool,
     /// `[VERA] HdArt=`: HD art (`render::hd_switch`), the HD art over the
     /// wheel-zoomed world, off by default; the Options list and the HD art key
     /// (Page Up) set it. Client presentation only: the frame reads it live,
@@ -547,6 +549,8 @@ impl Default for RetailOptionsProfile {
             custom_end_game_movie: false,
             health_bars: crate::ui::main_menu_dialogs::options::HealthBarMode::Vanilla,
             color_vision: crate::ui::main_menu_dialogs::options::ColorVisionMode::Off,
+            frame_limit: Default::default(),
+            frame_limit_edited: false,
             antialiasing: Default::default(),
             hd_art_on: false,
             chat_translation: Default::default(),
@@ -578,7 +582,7 @@ pub(crate) struct FormattedProfileSections {
     pub(crate) audio: [(&'static str, String); 7],
     pub(crate) network: [(&'static str, String); 4],
     /// VERA's own section, written after the native ones.
-    pub(crate) vera: [(&'static str, String); 54],
+    pub(crate) vera: [(&'static str, String); 55],
 }
 
 impl RetailOptionsLoad {
@@ -827,6 +831,9 @@ impl RetailOptionsProfile {
                 vera.read_bool("SmoothOnlineMenus", self.smooth_online_menus);
             self.wide_main_menu = vera.read_bool("WideMainMenu", self.wide_main_menu);
             self.skirmish_panel_map = vera.read_bool("SkirmishPanelMap", self.skirmish_panel_map);
+            self.frame_limit = crate::ui::main_menu_dialogs::options::FrameLimit::from_ini_value(
+                vera.read_int("FrameLimit", 0),
+            );
             self.vsync = vera.read_bool("VSync", self.vsync);
             self.high_refresh_rate_in_battle =
                 vera.read_bool("HighRefreshRateInBattle", self.high_refresh_rate_in_battle);
@@ -1077,6 +1084,7 @@ impl RetailOptionsProfile {
                     "SkirmishPanelMap",
                     format_bool(self.skirmish_panel_map).to_string(),
                 ),
+                ("FrameLimit", self.frame_limit.fps().to_string()),
                 ("VSync", format_bool(self.vsync).to_string()),
                 (
                     "HighRefreshRateInBattle",
@@ -1178,6 +1186,9 @@ impl RetailOptionsProfile {
             .vera
             .into_iter()
             .filter(|(key, _)| {
+                if *key == "FrameLimit" && self.client_owns_launch_preferences && !self.frame_limit_edited {
+                    return false;
+                }
                 if matches!(*key, "FullScreen" | "VSync") {
                     return false;
                 }
@@ -1492,6 +1503,15 @@ impl RetailOptionsProfile {
     pub(crate) fn skirmish_panel_map(&self) -> bool {
         self.skirmish_panel_map
     }
+    pub(crate) fn frame_limit(&self) -> crate::ui::main_menu_dialogs::options::FrameLimit {
+        self.frame_limit
+    }
+
+    pub(crate) fn choose_frame_limit(&mut self, limit: crate::ui::main_menu_dialogs::options::FrameLimit) {
+        self.frame_limit = limit;
+        self.frame_limit_edited = true;
+    }
+
     pub(crate) fn vsync(&self) -> bool {
         self.vsync
     }
@@ -2817,6 +2837,36 @@ ScoreVolume=0.3\nIsScoreShuffle=yes\nSoundLatency=4\nInGameMusic=no\n[VERA]\nZoo
                 expected,
                 "HealthBars={value} survives the profile writer"
             );
+        }
+    }
+
+    #[test]
+    fn frame_limit_keeps_newer_client_choice_until_edited_in_game() {
+        let startup = RetailStartupOptions::default();
+        let mut profile = load_snapshot(&startup, b"[VERA]\nFrameLimit=60\n").retained_profile;
+        profile.leave_launch_preferences_to_client();
+        let newer = b"[VERA]\nFrameLimit=165\n";
+        let saved = profile.transform_settings(newer);
+        assert_eq!(load_snapshot(&startup, &saved).retained_profile.frame_limit().fps(), 165);
+        profile.choose_frame_limit(crate::ui::main_menu_dialogs::options::FrameLimit::from_ini_value(144));
+        let saved = profile.transform_settings(&saved);
+        assert_eq!(load_snapshot(&startup, &saved).retained_profile.frame_limit().fps(), 144);
+    }
+
+    #[test]
+    fn frame_limit_round_trips_without_changing_game_speed() {
+        let startup = RetailStartupOptions::default();
+        for fps in [60, 90, 120, 144, 165, 240, 0, -1, 61, 99999] {
+            let input = format!("[Options]\nGameSpeed=4\n[VERA]\nVSync=no\nFrameLimit={fps}\n");
+            let mut profile = load_snapshot(&startup, input.as_bytes()).retained_profile;
+            profile.apply_display_defaults();
+            let expected = match fps { 60 | 90 | 120 | 144 | 165 | 240 => fps, _ => 0 };
+            assert_eq!(i32::from(profile.frame_limit.fps()), expected);
+            let saved = profile.transform_settings(input.as_bytes());
+            let restored = load_snapshot(&startup, &saved).retained_profile;
+            assert_eq!(restored.frame_limit, profile.frame_limit);
+            assert!(!restored.vsync);
+            assert_eq!(restored.game_speed, 4);
         }
     }
 
