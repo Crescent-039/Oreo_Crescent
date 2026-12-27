@@ -60,7 +60,7 @@ impl Desk {
                     "info",
                     issue,
                 );
-            } else if !self.lab_maps().is_empty() {
+            } else if self.lab().is_object() && !self.lab_maps().is_empty() {
                 p.row(
                     self,
                     "goto/research/blind",

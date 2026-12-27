@@ -64,6 +64,7 @@ impl Desk {
                     "计划已移除，请刷新。"
                 );
                 self.plan_id = id.to_owned();
+                self.overview["lab"] = Value::Null;
                 self.select("", w);
                 self.reload = true;
                 w.invoke_desk_first();
@@ -168,6 +169,26 @@ impl Desk {
             "RESEARCH    /    PLAYTEST",
             "在已保存的项目中核对需求与实机证据。",
         );
+        if self.lab()["error"].is_string()
+            || (self.lab().is_null() && self.data()["indexError"].is_string())
+        {
+            p.list(
+                "验证记录",
+                "暂时无法读取记录",
+                "请检查右侧的错误信息后重新读取。",
+            );
+            return;
+        }
+        if self.lab().is_null() {
+            p.list(
+                "验证记录",
+                "正在读取验证记录",
+                "核对完成后将自动显示当前页的结果。",
+            );
+            p.panel("读取进度", "WORKSPACE", "正在核对", "可以随时切换页面");
+            p.body("工坊正在读取已保存的工程和验证记录。核对成品及游戏数据可能需要几秒。");
+            return;
+        }
         if matches!(tab, "blind" | "traces") {
             if self.lab_maps().len() > 1 {
                 p.button(
@@ -231,5 +252,58 @@ impl Studio {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod loading_tests {
+    use super::*;
+    use slint::Model;
+
+    #[test]
+    fn navigation_never_relabels_a_previous_tabs_rows() {
+        let mut d = Desk::new();
+        d.set_location("research", "repairs");
+        d.overview = json!({"lab":{"items":[{"id":"repair-only"}]},"jobs":{"total":6}});
+        let current = d.page_view(&Value::Null).finish();
+        assert_eq!(current.rows.row_count(), 1);
+        for (from, to) in [
+            ("repairs", "blind"),
+            ("blind", "plans"),
+            ("plans", "traces"),
+        ] {
+            assert_eq!(d.research_tab(), from);
+            d.overview["lab"] = json!({"items":[{"id":"old"}]});
+            d.set_location("research", to);
+            let loading = d.page_view(&Value::Null).finish();
+            assert_eq!(loading.rows.row_count(), 0);
+            assert_eq!(loading.buttons.row_count(), 0);
+            assert_eq!(loading.empty, "正在读取验证记录");
+            assert_eq!(loading.tabs.row_count(), 4);
+            assert_eq!(d.data()["jobs"]["total"], 6);
+        }
+    }
+
+    #[test]
+    fn an_empty_plan_requires_a_successful_read() {
+        let mut d = Desk::new();
+        d.set_location("research", "");
+        let view = |d: &Desk| d.page_view(&Value::Null).finish();
+        assert_eq!(view(&d).empty, "正在读取验证记录");
+        for failed in [
+            json!({"indexError":"offline"}),
+            json!({"lab":{"error":"offline"}}),
+        ] {
+            d.overview = failed;
+            let problem = view(&d);
+            assert_eq!(problem.empty, "暂时无法读取记录");
+            assert!(problem.body.contains("offline"));
+            assert_eq!(problem.actions.row_data(0).unwrap().key, "refresh");
+        }
+        d.overview = json!({"lab":{"items":[]}});
+        assert_eq!(view(&d).empty, "尚未创建项目计划");
+        d.overview["lab"] = json!({"error":"plans"});
+        d.set_location("home", "");
+        assert!(d.lab().is_null());
     }
 }

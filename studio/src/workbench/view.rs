@@ -347,9 +347,10 @@ impl Desk {
             return p;
         }
         if let Some(err) = self.overview[source]["error"].as_str().or_else(|| {
-            self.overview["indexError"]
-                .as_str()
-                .filter(|_| matches!(self.page.as_str(), "home" | "tests" | "catalog"))
+            self.overview["indexError"].as_str().filter(|_| {
+                matches!(self.page.as_str(), "home" | "tests" | "catalog")
+                    || (self.page == "research" && self.overview["lab"].is_null())
+            })
         }) {
             p.actions.clear();
             p.facts.clear();

@@ -57,7 +57,14 @@ impl Desk {
             ..Default::default()
         }
     }
-    fn navigate(&mut self, page: &str, sub: &str, w: &Editor) {
+    fn set_location(&mut self, page: &str, sub: &str) {
+        // Plans, repairs and blind runs share an "items" key with incompatible
+        // schemas. Never let a new page act on the previous tab's snapshot.
+        if (self.page != page || self.sub != sub)
+            && let Some(data) = self.overview.as_object_mut()
+        {
+            data.remove("lab");
+        }
         if self.page != page {
             self.manual_refresh = false;
             self.search.clear();
@@ -66,6 +73,9 @@ impl Desk {
         }
         self.page = page.into();
         self.sub = sub.into();
+    }
+    fn navigate(&mut self, page: &str, sub: &str, w: &Editor) {
+        self.set_location(page, sub);
         self.select("", w);
         self.reload = true;
         w.invoke_desk_first();
