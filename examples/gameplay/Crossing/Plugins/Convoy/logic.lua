@@ -140,14 +140,15 @@ local function drive(v)
     end
 end
 
-local function headlight(v)
-    if not illuminated then return end
-    local x,y=lane(v.id)
-    local goal=v.path[v.next]
-    local dx,dy=1,0
-    if goal and goal[2]<y-2 then dx,dy=0,-1
-    elseif goal and goal[2]>y+2 then dx,dy=0,1 end
-    if now%2==0 then vera.light(vera.cell(x+dx*2,y+dy*2),"medium") end
+-- One steady pool tied to the displayed cab. Detection and repair continue
+-- to use the simulation's lamp switch, even when the vehicle is off screen.
+local litVehicle
+local function headlight(leader)
+    local vehicle=illuminated and leader and leader.id or nil
+    if vehicle~=litVehicle then
+        Mode.headlight(us,vehicle)
+        litVehicle=vehicle
+    end
 end
 
 -- The two watch posts acquire by the current game light level and actual
@@ -520,7 +521,7 @@ function on_frame(t)
         follow=camera
         Mode.hero(us,follow)
     end
-    if leader then headlight(leader) end
+    headlight(leader)
     checkPosts()
     publish()
     if arrived+lost==3 or t>=m.seconds*15 then

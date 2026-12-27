@@ -276,6 +276,7 @@ mod tests {
             ("Events.on", 2usize),
             ("Mode.join", 1),
             ("Mode.hero", 2),
+            ("Mode.headlight", 1),
             ("Mode.finish", 0),
             ("Entity.add", 2),
             ("Tags.add", 2),

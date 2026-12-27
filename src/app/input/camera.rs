@@ -2472,6 +2472,18 @@ pub(crate) fn center_camera_on_lepton_point(
     let world = crate::util::lepton::absolute_leptons_to_screen(lepton_x, lepton_y, lepton_z);
     let sw = renderer.render_width(screen) as f32;
     let sh = renderer.render_height(screen) as f32;
+    center_camera_on_world_point(platform, renderer, screen, match_state, settings, world);
+    clamp_camera_to_playable_area(platform, renderer, match_state, settings, sw, sh);
+}
+
+fn center_camera_on_world_point(
+    platform: &PlatformState,
+    renderer: &RendererState,
+    screen: &GameScreen,
+    match_state: &mut MatchState,
+    settings: &RetailOptionsProfile,
+    world: (f32, f32),
+) {
     let (tactical_w, tactical_h) = tactical_centring_size(
         platform,
         renderer,
@@ -2486,7 +2498,54 @@ pub(crate) fn center_camera_on_lepton_point(
         match_state.input.zoom_level,
     );
     set_camera_position(&mut match_state.input, (cx, cy));
-    clamp_camera_to_playable_area(platform, renderer, match_state, settings, sw, sh);
+}
+
+/// The mode may follow a unit without selecting it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FollowTarget {
+    Player(u64),
+    Mode(u64),
+}
+
+/// Follow in the same picture as the vehicle, after the surface wait and
+/// UnitMotion::begin_draw. The caller clamps once before publishing the view.
+pub(crate) fn align_follow_camera(
+    platform: &PlatformState,
+    renderer: &RendererState,
+    screen: &GameScreen,
+    match_state: &mut MatchState,
+    settings: &RetailOptionsProfile,
+    follow: Option<FollowTarget>,
+) {
+    let (id, scripted) = match follow {
+        Some(FollowTarget::Player(id)) => (id, false),
+        Some(FollowTarget::Mode(id)) => (id, true),
+        None => return,
+    };
+    let Some(entity) = match_state
+        .sim_runtime
+        .frame()
+        .and_then(|frame| frame.object(id))
+    else {
+        return;
+    };
+    if entity.in_limbo() || (!scripted && !entity.selection.is_selected()) {
+        return;
+    }
+    let anchor = match_state
+        .match_presentation
+        .unit_motion
+        .follow_anchor(entity);
+    let world = match anchor {
+        Some(point) => point,
+        None if scripted => {
+            let p = entity.hud.location;
+            crate::util::lepton::absolute_leptons_to_screen(p.x, p.y, p.z)
+        }
+        // Ordinary Follow still owns its confirmed endpoint in update_follow_camera.
+        None => return,
+    };
+    center_camera_on_world_point(platform, renderer, screen, match_state, settings, world);
 }
 
 /// Home7315A0: use the shared SetView6D6070 owner, then clear the Follow

@@ -412,6 +412,19 @@ pub(crate) fn render_game(
         poses: zooms_in || surface,
     };
     state.renderer.unit_frame.set_hd_switches(hd);
+    let player = state.match_state.input.follow_target;
+    let follow = match state.match_state.ui_modules.as_mut() {
+        Some(ui) => ui.picture_follow(player),
+        None => player.map(crate::app::input::camera::FollowTarget::Player),
+    };
+    crate::app::input::camera::align_follow_camera(
+        &state.platform,
+        &state.renderer,
+        &state.frontend.screen,
+        &mut state.match_state,
+        &state.settings,
+        follow,
+    );
     crate::app::input::camera::clamp_camera_to_playable_area(
         &state.platform,
         &state.renderer,

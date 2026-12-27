@@ -89,6 +89,7 @@ use vera20k_wasm_ext::{ClientEvent, ClientModule, Fault, Limits};
 pub(crate) use vera20k_wasm_ext::client::Source;
 
 use crate::app::AppState;
+use crate::app::input::camera::FollowTarget;
 use crate::app::match_runtime::state::MatchState;
 use crate::rules::ini_parser::IniFile;
 use crate::sim::ext_modules::{ClientOutbox, MapUi, WasmPolicy};
@@ -275,6 +276,12 @@ pub(crate) struct UiModules {
     /// What the simulation's frames since the last render frame sent the
     /// clients ([`collect_sim_outbox`]).
     outbox: ClientOutbox,
+    /// Local mode camera request. A lent tick has a presentation frame, but
+    /// its copy of the world has no gameplay view. Keep the id, not a pose.
+    follow_target: Option<u64>,
+    /// An explicit HUD camera move takes precedence for this picture only.
+    camera_moved: bool,
+    pub(crate) headlight: Option<u64>,
     /// The last render frame, for `dt`.
     last_render: Option<Instant>,
     /// When the modules were made: the start of the interface's clock, by
@@ -296,6 +303,17 @@ struct CallOutput {
 }
 
 impl UiModules {
+    /// Give explicit moves priority over both the mode and ordinary Follow.
+    /// Keep the mode target across a lent tick without a new gameplay view.
+    pub(crate) fn picture_follow(&mut self, manual: Option<u64>) -> Option<FollowTarget> {
+        if std::mem::take(&mut self.camera_moved) {
+            return None;
+        }
+        self.follow_target
+            .map(FollowTarget::Mode)
+            .or_else(|| manual.map(FollowTarget::Player))
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn trial_widgets(
         &self,
@@ -385,6 +403,9 @@ impl UiModules {
             local: LocalState::new(),
             started: false,
             outbox: ClientOutbox::default(),
+            follow_target: None,
+            camera_moved: false,
+            headlight: None,
             last_render: None,
             epoch: Instant::now(),
             consumed_buttons: 0,
@@ -915,35 +936,35 @@ pub(super) fn render_frame(state: &mut AppState, pass: HudPass) {
         if let Some(ui) = state.match_state.ui_modules.as_mut() {
             ui.started = false;
             ui.outbox = ClientOutbox::default();
+            ui.follow_target = None;
+            ui.headlight = None;
             ui.last_render = None;
         }
         return;
     }
     let viewer = viewer(state);
     #[cfg(not(target_arch = "wasm32"))]
-    if !viewer.spectator
-        && !state.match_state.match_diagnostics.is_replay_playback()
-        && let Some(runtime) = state.match_state.sim_runtime.home_runtime()
-        && let sim = &runtime.simulation
-        && let Some(id) = sim
-            .ext_modules()
-            .gameplay_view()
-            .and_then(|v| v.get(viewer.house, "@follow"))
-            .filter(|v| *v > 0)
-        && let Some(entity) = sim.entities().get(id as u64)
-        && !entity.lifecycle.in_limbo()
-    {
-        let (x, y, z) = crate::app::input::camera::entity_lepton_coord(sim, entity);
-        crate::app::input::camera::center_camera_on_lepton_point(
-            &state.platform,
-            &state.renderer,
-            &state.frontend.screen,
-            &mut state.match_state,
-            &state.settings,
-            x,
-            y,
-            z,
-        );
+    if let Some(ui) = state.match_state.ui_modules.as_mut() {
+        if viewer.spectator || state.match_state.match_diagnostics.is_replay_playback() {
+            ui.follow_target = None;
+            ui.headlight = None;
+        } else if let Some(runtime) = state.match_state.sim_runtime.home_runtime() {
+            let sim = &runtime.simulation;
+            let targets = sim.ext_modules().gameplay_view();
+            let target = |key: &str| {
+                targets
+                    .and_then(|v| v.get(viewer.house, key))
+                    .filter(|id| *id > 0)
+                    .map(|id| id as u64)
+                    .filter(|&id| {
+                        sim.entities()
+                            .get(id)
+                            .is_some_and(|e| !e.lifecycle.in_limbo())
+                    })
+            };
+            ui.follow_target = target("@follow");
+            ui.headlight = target("@headlight");
+        }
     }
     let inputs = local_inputs(state);
     let rules = crate::app::shell_rules::active_rules(
@@ -1419,6 +1440,22 @@ pub(crate) fn rebind_game_keys(match_state: &mut MatchState) {
 #[cfg(all(test, tests_app))]
 mod tests {
     use super::*;
+    #[test]
+    fn explicit_camera_move_wins_once_over_player_and_mode_follow() {
+        let mut ui = UiModules::new(MapUi::default());
+        let player = Some(7);
+        ui.camera_moved = true;
+        assert_eq!(ui.picture_follow(player), None);
+        assert_eq!(ui.picture_follow(player), Some(FollowTarget::Player(7)));
+
+        ui.follow_target = Some(12);
+        ui.camera_moved = true;
+        assert_eq!(ui.picture_follow(player), None);
+        assert_eq!(ui.picture_follow(player), Some(FollowTarget::Mode(12)));
+        ui.follow_target = None;
+        assert_eq!(ui.picture_follow(None), None);
+    }
+
     #[test]
     fn map_layout_sections_are_veraui_and_its_parts() {
         assert!(is_map_layout_section("VeraUI"));

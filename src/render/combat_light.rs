@@ -13,7 +13,7 @@ use wgpu::util::DeviceExt;
 /// (F06); the app runtime that ages and drains lights produces these.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CombatLightDrawRecord {
-    pub coord: crate::sim::projectile::ProjectileCoord,
+    pub center: [i32; 2],
     pub surface_index: i32,
     pub flags: u32,
 }
@@ -360,7 +360,7 @@ impl CombatLightRenderer {
             self.prepared_indices
                 .push(Some(self.instances.len() as u32));
             let instance = PassLight {
-                center: project_combat_light_anchor(record.coord),
+                center: record.center,
                 surface_index: record.surface_index as u32,
                 flags: record.flags,
                 earlier: [0; 2],
@@ -565,7 +565,9 @@ fn light_copy_bounds(center: [i32; 2], camera: &CameraUniform, target: [u32; 2])
 /// division, so both axes truncate toward zero before camera and presentation
 /// scaling. VERA's common world-row bias remains after that native projection
 /// so this direct-surface primitive aligns with the rest of the tactical scene.
-fn project_combat_light_anchor(coord: crate::sim::projectile::ProjectileCoord) -> [i32; 2] {
+pub(crate) fn project_combat_light_anchor(
+    coord: crate::sim::projectile::ProjectileCoord,
+) -> [i32; 2] {
     let (planar_x, planar_y) =
         crate::render::tactical_compat::project_native_planar(coord.x, coord.y);
     [

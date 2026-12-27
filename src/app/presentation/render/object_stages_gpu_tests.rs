@@ -18,7 +18,6 @@ use crate::render::tactical_draw_plan::{
 };
 use crate::render::terrain_draw::{TerrainDrawRenderer, TerrainPiece};
 use crate::render::terrain_draw_gpu_tests::{Gpu, GpuFrameTimer, camera, clear, sprite};
-use crate::sim::projectile::ProjectileCoord;
 
 use super::draw_plan_lowering::ObjectTexture;
 
@@ -339,10 +338,8 @@ fn overlapping_bodies_and_shadows_share_passes_with_strict_order_pixels() {
 /// One light record whose quad centre projects to `center` under a zero
 /// camera: `project_combat_light_anchor` adds 15 rows to the planar point.
 fn light_at(center: [i32; 2], surface_index: i32) -> CombatLightDrawRecord {
-    let difference = center[0] * 256 / 30;
-    let sum = (center[1] - 15) * 256 / 15;
     CombatLightDrawRecord {
-        coord: ProjectileCoord::new((sum + difference) / 2, (sum - difference) / 2, 0),
+        center,
         surface_index,
         flags: 1,
     }

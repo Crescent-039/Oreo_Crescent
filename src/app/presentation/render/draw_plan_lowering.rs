@@ -162,6 +162,8 @@ impl Extend<ObjectPieceInstance> for PieceSink<'_> {
 pub(crate) struct PlannedObjects {
     pub(crate) collect_shatter_poses: bool,
     pub(crate) collect_visual_owners: bool,
+    /// Optional local lamp, admitted and sorted with its visible vehicle.
+    pub(crate) headlight: Option<(u64, crate::render::combat_light::CombatLightDrawRecord)>,
     pub(crate) shatter_poses: Vec<(
         u64,
         crate::app::presentation::instances::model_shatter::Pose,
@@ -726,6 +728,7 @@ impl NativeDisplayOrder {
 /// their slot.
 pub(crate) fn lower_object_instances(plan: PlannedObjects) -> [ObjectLayerPass; 5] {
     let track_owners = plan.collect_visual_owners;
+    let headlight = plan.headlight;
     let (entries, sprites) = plan.into_parts();
     // Side tables of the frame's Display parents, keyed by parent id. They
     // are only filled and then read by key in plan order, never walked, so
@@ -1126,6 +1129,14 @@ pub(crate) fn lower_object_instances(plan: PlannedObjects) -> [ObjectLayerPass; 
                     // Unit73B0B0 refuses the body to a tethered Unit; its
                     // building's redraw draws it.
                     if !refused {
+                        // A headlamp lights the road beneath this vehicle. Keep
+                        // its own VXL and later occluders out of the light pass.
+                        if let Some((id, light)) = headlight
+                            && id == owner
+                            && !span.range().is_empty()
+                        {
+                            push_combat_light(lowered, light);
+                        }
                         for index in span.range() {
                             let run = push_object_piece(lowered, owner, &sprites.pieces[index]);
                             if sprites.before_base.contains(&index) {
