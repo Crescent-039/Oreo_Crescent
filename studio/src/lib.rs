@@ -437,7 +437,7 @@ impl Studio {
             match id.as_str() {
                 "ok" => {}
                 "note-goal" | "note-next" | "job-stop" | "prod-apply" | "prod-undo"
-                | "prod-region" | "desk-frame" => return self.desk_confirm(w, &id, v),
+                | "prod-region" | "terrain-value" | "desk-frame" => return self.desk_confirm(w, &id, v),
                 "quit" => {
                     self.pending.clear();
                     w.hide()?;

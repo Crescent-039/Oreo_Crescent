@@ -144,6 +144,14 @@ pub(in super::super) fn revise(
     p: &Value,
     automatic: bool,
 ) -> Result<Value> {
+    preview(ws, data, p, if automatic { "decorate" } else { "patch" })
+}
+
+pub(in super::super) fn restyle(ws: &Workspace, data: Option<&Path>, p: &Value) -> Result<Value> {
+    preview(ws, data, p, "surface")
+}
+
+fn preview(ws: &Workspace, data: Option<&Path>, p: &Value, operation: &str) -> Result<Value> {
     let image = content::Image::read(ws)?;
     let base = image.revision();
     if p.get("base").is_some() {
@@ -183,7 +191,6 @@ pub(in super::super) fn revise(
     for key in ["map", "spec", "name", "expected", "base", "includeBase64"] {
         fields.remove(key);
     }
-    let operation = if automatic { "decorate" } else { "patch" };
     let expected = p
         .get("expected")
         .map(|_| field(p, "expected"))
@@ -320,12 +327,18 @@ fn produce(
     opts: &Value,
 ) -> Result<Product> {
     match mode {
+        "surface" => object(opts, "surface constraints?")?,
         "patch" => object(opts, "region changes seed? constraints?")?,
         "decorate" => object(opts, "region seed? style? count? spacing? constraints?")?,
         _ => bail!("unrecognized map operation"),
     }
-    let region: Region = serde_json::from_value(opts["region"].clone()).context("region")?;
-    region.validate()?;
+    let region = if mode == "surface" {
+        None
+    } else {
+        let area: Region = serde_json::from_value(opts["region"].clone()).context("region")?;
+        area.validate()?;
+        Some(area)
+    };
     let seed = number(
         opts,
         "seed",
@@ -361,6 +374,24 @@ fn produce(
     );
     let stock = data.map(|d| Catalog::open(d, &theater)).transpose()?;
     let stock = stock.as_ref();
+    let Some(region) = region else {
+        let surface: Option<Surface> =
+            serde_json::from_value(opts["surface"].clone()).context("surface")?;
+        let output = physical::Source::parse(&bytes)?.surface(surface.as_ref())?;
+        let decoded = MapFile::from_bytes(&output).context("read resurfaced map")?;
+        ensure!(
+            Surface::parse(&decoded.ini).map_err(|e| anyhow!("surface: {e}"))? == surface,
+            "surface readback mismatch"
+        );
+        let mut report = inspect(&decoded, stock, &limits, &output)?;
+        report["operation"] = json!("surface");
+        report["changes"] = json!({"cells":0,"layers":["OreoTerrain"]});
+        return Ok(Product {
+            bytes: output,
+            report,
+            source_sha,
+        });
+    };
     let grid = survey::Grid::from_map(&original, stock)?;
     let protected = reserved(&original, &starts)?;
     let occupied = objects(&original, stock)?;

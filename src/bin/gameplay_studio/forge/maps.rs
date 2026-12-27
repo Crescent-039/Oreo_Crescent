@@ -24,7 +24,9 @@ pub(super) use briefing::briefing;
 mod catalog;
 mod layout;
 mod revision;
-pub(super) use revision::{generate_edit, revise};
+pub(super) use revision::{generate_edit, restyle, revise};
+mod search;
+pub(super) use search::search;
 mod survey;
 mod terrain;
 #[cfg(test)]
@@ -255,12 +257,16 @@ fn compile(spec: &Value, data: Option<&Path>) -> Result<(Vec<u8>, Value)> {
     let s = recipe(spec)?;
     let theater = rmg::emit::theater_name(s.theater as i32);
     let stock = data.map(|path| Catalog::open(path, theater)).transpose()?;
-    let mut map = initial(&s, stock.as_ref())?;
-    layout::populate(&mut map, &s, stock.as_ref())?;
+    compile_with_stock(s, stock.as_ref())
+}
+
+fn compile_with_stock(s: Recipe, stock: Option<&Catalog>) -> Result<(Vec<u8>, Value)> {
+    let mut map = initial(&s, stock)?;
+    layout::populate(&mut map, &s, stock)?;
     let scenery = if let Some(form) = &s.landform {
         Some(revision::populate_scenery(
             &mut map,
-            stock.as_ref().context("landform requires --data")?,
+            stock.context("landform requires --data")?,
             &s,
             form,
         )?)
@@ -268,7 +274,7 @@ fn compile(spec: &Value, data: Option<&Path>) -> Result<(Vec<u8>, Value)> {
         None
     };
 
-    let base = survey::Grid::from_map(&map, stock.as_ref())?;
+    let base = survey::Grid::from_map(&map, stock)?;
     let starts = start_list(&map, s.players)?;
     let (preview, header) = base.preview(&starts, false)?;
     let text = multiplayer_map_text(
@@ -322,7 +328,7 @@ fn compile(spec: &Value, data: Option<&Path>) -> Result<(Vec<u8>, Value)> {
     );
     layout::check_placements(&map, &decoded)?;
     base.check_tiles(&decoded)?;
-    let mut report = inspect(&decoded, stock.as_ref(), &s.constraints, &bytes)?;
+    let mut report = inspect(&decoded, stock, &s.constraints, &bytes)?;
     ensure!(
         report["ok"] == true,
         "map constraints failed: {}",

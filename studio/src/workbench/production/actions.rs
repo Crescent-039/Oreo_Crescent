@@ -27,6 +27,9 @@ fn region(text: &str) -> Result<[u32; 6]> {
 impl Desk {
     pub(in super::super) fn production_select(&mut self, w: &Editor, key: &str) -> Result<()> {
         let (kind, id) = key.split_once('/').context("无效条目")?;
+        if kind == "biome" {
+            return self.select_biome(w, id);
+        }
         if matches!(kind, "line" | "gate") {
             self.selected = key.into();
             w.invoke_desk_side();
@@ -210,7 +213,7 @@ impl Studio {
                     d.selected.clear();
                     w.invoke_desk_first();
                 }
-                if q.method == "production.build" || q.method == "production.decorate" {
+                if matches!(q.method.as_str(), "production.build" | "production.decorate" | "production.landscape") {
                     w.set_feedback(
                         if v["ok"] == true {
                             "预览完成    ·    尚未修改项目"

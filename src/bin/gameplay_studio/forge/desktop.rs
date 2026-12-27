@@ -306,6 +306,7 @@ fn request(s: &mut Service, p: &Value) -> Result<Value> {
         "production.map" => production::inspect_map(s, args),
         "production.asset" => production::inspect_asset(s, args),
         "production.build" => production::build(s, args),
+        "production.landscape" => production::landscape(s, args),
         "production.decorate" => production::decorate(s, args),
         "production.publish" => production::publish(s, args),
         "production.report" => production::report(s, args),

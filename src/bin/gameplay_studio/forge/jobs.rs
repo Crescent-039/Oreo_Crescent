@@ -25,6 +25,8 @@ const HEADLESS: &[&str] = &[
     "quality.plan",
     "map.patch",
     "map.decorate",
+    "map.surface",
+    "map.search",
     "map.playability",
     "map.analyze",
     "map.list",

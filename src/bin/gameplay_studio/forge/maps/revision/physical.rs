@@ -24,6 +24,7 @@ const KNOWN: &[&str] = &[
     "CellTags",
     "Smudge",
     "ForgeFootprints",
+    vera20k_core::map::landscape::SECTION,
 ];
 
 fn code(line: &[u8]) -> &[u8] {
@@ -279,6 +280,54 @@ impl<'a> Source<'a> {
             max = Some(key);
         }
         Ok(out)
+    }
+
+    /// The only bytes a style edit replaces are this section's settings.
+    /// Keep comments and reject unknown settings rather than discarding them.
+    pub(super) fn surface(&self, surface: Option<&Surface>) -> Result<Vec<u8>> {
+        use vera20k_core::map::landscape::SECTION;
+        let text = match surface {
+            Some(s) => s.section().map_err(|e| anyhow!("surface: {e}"))?,
+            None => format!("[{SECTION}]\nEnabled=no\n"),
+        };
+        let mut body = Vec::new();
+        for line in self.body(SECTION).split_inclusive(|&v| v == b'\n') {
+            if code(line).is_empty() {
+                body.extend_from_slice(line);
+                continue;
+            }
+            let (key, _) = parts(line)?;
+            ensure!(
+                matches!(
+                    key.to_ascii_lowercase().as_str(),
+                    "enabled"
+                        | "biome"
+                        | "seed"
+                        | "strength"
+                        | "scale"
+                        | "variation"
+                        | "gravel"
+                        | "snow"
+                        | "moisture"
+                        | "weather"
+                        | "period"
+                        | "tracks"
+                        | "scars"
+                        | "basedds"
+                        | "soildds"
+                        | "rockdds"
+                        | "snowdds"
+                ),
+                "cannot safely replace unknown [{SECTION}] key {key}"
+            );
+            if let Some(i) = line.iter().position(|&b| b == b';') {
+                body.extend_from_slice(&line[i..]);
+            }
+        }
+        for line in text.lines().skip(1) {
+            self.line(&mut body, line);
+        }
+        self.splice(&BTreeMap::from([(SECTION, body)]))
     }
 
     fn splice(&self, updates: &BTreeMap<&'static str, Vec<u8>>) -> Result<Vec<u8>> {

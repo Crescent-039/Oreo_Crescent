@@ -83,6 +83,11 @@ impl Studio {
         self.message(w, title, &body);
     }
     fn desk_select(&mut self, w: &Editor, id: &str) -> Result<()> {
+        if self.desk.page == "production"
+            && let Some(action) = id.strip_prefix("land/")
+        {
+            return self.landscape_action(w, action);
+        }
         if self.desk.page == "home" {
             if let Some(key) = id.strip_prefix("goto/") {
                 return self.desk_do(w, key);
@@ -113,6 +118,7 @@ impl Studio {
                 return self.desk_action(w, op, "");
             }
             "prod" => return self.production_action(w, arg),
+            "land" => return self.landscape_action(w, arg),
             "research" => return self.research_action(w, arg),
             "section" => return self.desk_action(w, "page", arg),
             "more" => {
@@ -284,6 +290,7 @@ impl Studio {
                 ensure!((1..=3598).contains(&frame), "请输入 1 到 3598 内的帧号。");
                 self.desk_submit("capture", &frame.to_string())?;
             }
+            "terrain-value" => self.terrain_confirm(w, text)?,
             "prod-apply" | "prod-undo" | "prod-region" => self.production_confirm(id, text)?,
             "job-stop" => self
                 .desk

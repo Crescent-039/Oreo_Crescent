@@ -252,6 +252,13 @@ impl Desk {
             ),
         );
         p.button(
+            "land/new",
+            "生成地形",
+            "map",
+            "设置地貌、气候和出生点，比较多个种子。预览通过后可以保存为新地图。",
+            true,
+        );
+        p.button(
             "prod/map-help",
             "操作说明",
             "help",
@@ -262,7 +269,7 @@ impl Desk {
         p.list(
             "工程地图",
             "项目尚未包含地图",
-            "添加一张地图到 Maps 文件夹，或通过开发服务的 map.generate 创建。",
+            "点击上方「生成地形」创建地图，或把已有地图放入 Maps 文件夹。",
         );
         for row in maps {
             let name = s(row);
@@ -364,6 +371,12 @@ impl Desk {
                 );
             }
             if id.ends_with(".map") && !id.trim_start_matches("project/").contains('/') {
+                p.action(
+                    "land/style",
+                    "地表换肤",
+                    "map",
+                    "保留地图布局与触发器，只调整地表、天气和痕迹。可在预览后撤销。",
+                );
                 p.action(
                     "prod/region",
                     "局部装饰",

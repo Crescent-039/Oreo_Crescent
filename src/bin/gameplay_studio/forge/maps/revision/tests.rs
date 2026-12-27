@@ -165,3 +165,36 @@ fn unsupported_sources_are_refused_without_regenerating_the_map() -> Result<()> 
     }
     Ok(())
 }
+
+#[test]
+fn changing_surface_preserves_gameplay_packs_and_mod_extensions() -> Result<()> {
+    let (mut bytes, _) = generate(&example())?;
+    let suffix = b";note\n[ModExtension]\nName=\x81\x89\nNumber=7\n";
+    bytes.extend_from_slice(suffix);
+    let image = image_with(bytes.clone())?;
+    let opts = json!({"surface":{"biome":"tundra","seed":123,"snow":39}});
+    let a = existing(&image, opts.clone(), "surface")?;
+    assert!(a.bytes.starts_with(&bytes));
+    assert_eq!(a.report["surface"]["seed"], 123);
+    let image = image_with(a.bytes.clone())?;
+    let b = existing(&image, opts, "surface")?;
+    assert_eq!(b.bytes, a.bytes);
+    let off = existing(&image, json!({"surface":null}), "surface")?;
+    assert!(off.bytes.starts_with(&bytes));
+    assert!(off.report.get("surface").is_none());
+    assert_eq!(off.report["terrain"], b.report["terrain"]);
+    assert_eq!(off.report["routes"], b.report["routes"]);
+    assert_eq!(off.report["items"], b.report["items"]);
+    assert!(
+        existing(
+            &image,
+            json!({"surface":{"layers":{"base":"../oops.dds"}}}),
+            "surface"
+        )
+        .is_err()
+    );
+    let mut unknown = b.bytes;
+    unknown.extend_from_slice(b"ModKey=opaque\n");
+    assert!(existing(&image_with(unknown)?, json!({"surface":null}), "surface").is_err());
+    Ok(())
+}

@@ -285,6 +285,8 @@ routes! {s,p;
         let (bytes,report)=maps::generate_with_data(&p["spec"],dir.as_deref())?;
         Ok(json!({"bytes":bytes.len(),"sha256":sha256_hex(&bytes),"base64":base64::engine::general_purpose::STANDARD.encode(&bytes),"report":report}))
     };
+    "map.search","name spec attempts? base?","read","Rank up to eight landform seeds using actual map surveys, returning a revision-bound new-map proposal." => maps::search(&s.ws,s.data.as_deref(),p);
+    "map.surface","map? spec? name? surface constraints? expected? base? includeBase64?","read","Preview an OreoTerrain-only change. Set surface to null to turn off the material pass." => maps::restyle(&s.ws,s.data.as_deref(),p);
     "map.patch","map? spec? name? region changes seed? constraints? expected? base? includeBase64?","read","Preview a deterministic region edit on a project map or a v1 recipe. Submit the returned edit through project.plan." => maps::revise(&s.ws,s.data.as_deref(),p,false);
     "map.decorate","map? spec? name? region style? count? spacing? seed? constraints? expected? base? includeBase64?","read","Place a deterministic protected grove, verge or sparse scatter and preview the resulting map transaction." => maps::revise(&s.ws,s.data.as_deref(),p,true);
     "map.playability","map checks base? expected? seed? verifyReplay? includeReplay?","test","Run independent headless player orders for movement, mining, naval production or loss of a bridge. Check ok and evidence per case." => simulation::playability(&s.ws,s.data.as_deref(),p);

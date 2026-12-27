@@ -33,6 +33,7 @@ pub(super) struct Desk {
     baseline: String,
     proof_base: String,
     last_edit: Value,
+    composer: production::Composer,
     note_goal: String,
     lab_map: String,
     plan_id: String,
