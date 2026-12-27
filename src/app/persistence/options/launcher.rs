@@ -40,6 +40,7 @@ pub(crate) fn launcher_values_from_profile(
 ) -> LauncherOptionsValues {
     let mut values = LauncherOptionsValues {
         color_vision: profile.color_vision(),
+        frame_limit: profile.frame_limit(),
         antialiasing: profile.antialiasing(),
         // Without an HD art pack the list shows Off whatever was saved.
         hd_look: crate::ui::main_menu_dialogs::options::HdLook::from_on(
@@ -133,6 +134,7 @@ pub(crate) fn dispatch_launcher_preview_event(
         // The final-frame pass reads the profile every frame; no atlas or
         // ramp has to be rebuilt.
         E::ColorVisionModeSelected(mode) => settings.choose_color_vision(mode),
+        E::FrameLimitSelected(limit) => settings.choose_frame_limit(limit),
         E::AntialiasingSelected(mode) => settings.choose_antialiasing(mode),
         // The frame reads the switch every frame.
         E::HdLookSelected(look) => settings.show_hd_art(look.is_on()),

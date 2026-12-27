@@ -95,6 +95,8 @@ pub(super) fn controls(
             {
                 check(&mut row, id, x, 200 + index as i32 * 24);
             }
+            // The left column's checkboxes extend through x=348.
+            combo(&mut row, Combo::FrameLimit, 352, 200);
             combo(&mut row, Combo::Antialiasing, x, 376);
         }
         Category::Experimental => {
