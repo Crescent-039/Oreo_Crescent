@@ -106,6 +106,22 @@ impl Desk {
         });
         Ok(())
     }
+    fn fail_overview(&mut self, message: &str) {
+        self.overview = json!({"indexError":message});
+        // A complete RPC failure is different from a partial index error.
+        // Only the active research request has failed in this snapshot.
+        if self.page == "research" {
+            self.overview["lab"] = json!({"error":message});
+        }
+    }
+    fn refresh_error(&self) -> Option<&str> {
+        let data = self.data();
+        data["lab"]["error"]
+            .as_str()
+            .or_else(|| data["indexError"].as_str())
+            .or_else(|| data["flow"]["error"].as_str())
+            .or_else(|| data["content"]["error"].as_str())
+    }
     fn data(&self) -> &Value {
         &self.overview
     }
@@ -306,7 +322,7 @@ impl Studio {
                 self.desk.next = Some(now + Duration::from_secs(10));
                 if q.method == "overview" {
                     self.desk.manual_refresh = false;
-                    self.desk.overview = json!({"indexError":err});
+                    self.desk.fail_overview(err);
                     if w.get_desk() {
                         w.set_feedback(format!("请检查项目    ·    {err}").into());
                         self.draw_desk(w);
@@ -361,12 +377,7 @@ impl Studio {
                             } else if let Some(note) = self.desk.job_notice(&prior) {
                                 w.set_feedback(note.into());
                             } else if refreshed {
-                                let data = self.desk.data();
-                                let error = data["indexError"]
-                                    .as_str()
-                                    .or_else(|| data["flow"]["error"].as_str())
-                                    .or_else(|| data["content"]["error"].as_str());
-                                if let Some(err) = error {
+                                if let Some(err) = self.desk.refresh_error() {
                                     w.set_feedback(format!("请检查项目    ·    {err}").into());
                                 } else {
                                     w.set_feedback(

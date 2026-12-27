@@ -169,9 +169,7 @@ impl Desk {
             "RESEARCH    /    PLAYTEST",
             "在已保存的项目中核对需求与实机证据。",
         );
-        if self.lab()["error"].is_string()
-            || (self.lab().is_null() && self.data()["indexError"].is_string())
-        {
+        if self.lab()["error"].is_string() {
             p.list(
                 "验证记录",
                 "暂时无法读取记录",
@@ -290,11 +288,10 @@ mod loading_tests {
         d.set_location("research", "");
         let view = |d: &Desk| d.page_view(&Value::Null).finish();
         assert_eq!(view(&d).empty, "正在读取验证记录");
-        for failed in [
-            json!({"indexError":"offline"}),
-            json!({"lab":{"error":"offline"}}),
-        ] {
+        d.fail_overview("offline");
+        for failed in [d.overview.clone(), json!({"lab":{"error":"offline"}})] {
             d.overview = failed;
+            assert_eq!(d.refresh_error(), Some("offline"));
             let problem = view(&d);
             assert_eq!(problem.empty, "暂时无法读取记录");
             assert!(problem.body.contains("offline"));
@@ -305,5 +302,29 @@ mod loading_tests {
         d.overview["lab"] = json!({"error":"plans"});
         d.set_location("home", "");
         assert!(d.lab().is_null());
+    }
+
+    #[test]
+    fn page_errors_are_not_transferred_to_other_queries() {
+        let mut d = Desk::new();
+        d.set_location("research", "repairs");
+        d.overview = json!({"indexError":"index","lab":{"items":[{"id":"test"}]}});
+        let view = |d: &Desk| d.page_view(&Value::Null).finish();
+        assert_eq!(view(&d).rows.row_count(), 1);
+        assert_eq!(d.refresh_error(), Some("index"));
+        d.set_location("research", "blind");
+        assert_eq!(view(&d).empty, "正在读取验证记录");
+        d.overview["lab"] = json!({"error":"records"});
+        assert_eq!(d.refresh_error(), Some("records"));
+        assert!(view(&d).body.contains("records"));
+        d.overview["lab"] = Value::Null;
+        assert_eq!(view(&d).empty, "正在读取验证记录");
+        d.fail_overview("service");
+        assert_eq!(d.refresh_error(), Some("service"));
+        assert!(view(&d).body.contains("service"));
+        d.set_location("research", "traces");
+        assert_eq!(view(&d).empty, "正在读取验证记录");
+        d.overview = json!({"lab":{"files":[]}});
+        assert!(d.refresh_error().is_none());
     }
 }
