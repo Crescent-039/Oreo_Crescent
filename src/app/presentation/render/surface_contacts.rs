@@ -6,6 +6,12 @@ use crate::map::entities::EntityCategory;
 use crate::render::landscape::Contact;
 use crate::sim::movement::ground_pose::position_world_xy;
 
+// Allow wheel/impact offsets on sloped ground. Compare to the actual
+// local floor, so a high plateau still receives ground impacts.
+fn touches_ground(z: i32, floor: i32) -> bool {
+    z.abs_diff(floor) <= 48
+}
+
 pub(super) fn update(
     surface: &mut crate::render::landscape::Landscape,
     host: &SimHost,
@@ -70,7 +76,23 @@ pub(super) fn update(
         let cell = terrain.cell(rx, ry)?;
         let floor =
             crate::util::lepton::ground_height_leptons(cell.level, cell.slope_type, x, y).ok()?;
-        (z.abs_diff(floor) <= 48).then_some(contact)
+        touches_ground(z, floor).then_some(contact)
     });
     surface.update(queue, sim.session().binary_frame(), contacts);
+}
+
+#[cfg(all(test, tests_app_presentation_render))]
+mod tests {
+    use super::touches_ground;
+    #[test]
+    fn accept_offsets_but_reject_airbursts_and_below_surface_effects() {
+        for floor in [-104, 0, 416, 832] {
+            for dh in [-48, 0, 48] {
+                assert!(touches_ground(floor + dh, floor));
+            }
+            for dh in [-104, -49, 49, 104, 512] {
+                assert!(!touches_ground(floor + dh, floor));
+            }
+        }
+    }
 }

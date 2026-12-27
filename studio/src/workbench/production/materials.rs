@@ -243,7 +243,7 @@ impl Desk {
         let v = &self.info;
         let cases = arr(&self.data()["control"]["policy"]["navigation"]);
         p.heading(
-            "地图验证",
+            "地形与地图",
             "PRODUCTION   /   02",
             &format!(
                 "{} 张工程地图    /    {} 组实战检查",

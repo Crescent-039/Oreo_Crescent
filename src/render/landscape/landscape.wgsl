@@ -97,7 +97,9 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     let rain=saturate(climate.y+beach*0.35+0.16*shape.a-max(level-3.0,0.0)*0.021);
     let dry=smoothstep(0.24,0.64,0.38-rain*0.4+cloud+speck*0.28+0.72*(0.5-edges.b));
     let soil_mask=saturate(max(dry,paths*0.95)+beach*0.66);
-    let rock_mask=smoothstep(0.22,0.86,0.72*slope+substrate*0.95+speck*0.57);
+    // Break up runs of rough LAT tiles. The gameplay surface stays in
+    // the original grid and both sides sample the same continuous mask.
+    let rock_mask=smoothstep(0.14,0.89,0.78*slope+substrate*0.77+speck*0.86+cloud*0.37);
     let scattered=geo_grain(floor(absolute*25.4)).y-0.5;
     let drift=climate.x+0.009*clamp(level,-4.0,10.0)-0.18*slope-0.11*substrate
         -0.05*paths-0.15*beach-0.32*cloud-0.26*speck+(frost.a-0.5)*0.18+scattered*0.18;
@@ -117,15 +119,27 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     let shelf=saturate(1.0-smoothstep(0.64,2.76,coast+scattered*0.43));
     albedo=mix(albedo,sand,shelf*(1.0-0.91*snow));
     if biome==3u && variation>0.0 {
-        let intensity=smoothstep(-0.15,0.35,cloud+speck*0.35+scattered*0.12);
-        let opening=clamp(0.06+intensity*0.27+scattered*0.065,0.01,0.39);
-        let crack=stone.a;
+        // Separate the large, crooked hot veins from fine cooling cracks.
+        // Rotated octaves and a world-space warp avoid repeating identical
+        // clusters every material period. Only basalt samples these maps.
+        let flow=mat2x2f(vec2f(0.84,0.54),vec2f(-0.54,0.84));
+        let vein=flow*(absolute+warp*2.35+vec2f(speck,cloud)*0.31)*scale;
+        let ridge=textureSampleLevel(geo_material,geo_sampler,vein/18.7+seed,2,max(0.0,lod-0.38)).a;
+        let splinters=textureSampleLevel(geo_material,geo_sampler,
+            flow*vein/7.85-seed,2,lod+0.65).a;
+        let basin=textureSampleLevel(geo_material,geo_sampler,flow*absolute/112.0-seed,3,0.0).a-0.5;
+        let hot=cloud*0.82+speck*0.35+basin*0.65+scattered*0.065-0.065*slope;
+        let intensity=smoothstep(-0.09,0.27,hot);
+        let opening=clamp(0.018+intensity*0.245+scattered*0.045,0.005,0.32);
+        let crack=min(ridge,splinters*1.46+0.34*(1.0-intensity));
         let heat=1.0-smoothstep(0.0,opening+0.16,crack);
         let lava=mix(vec3f(0.19,0.025,0.005),vec3f(0.98,0.21,0.015),heat);
         let core=vec3f(0.99,0.79,0.26+scattered*0.14);
         let molten=mix(lava,core,smoothstep(0.60,0.96,heat)*intensity);
-        let lava_weight=(1.0-snow)*(1.0-shelf)*(0.32+0.68*intensity)*saturate(variation*2.0);
-        albedo*=1.0-(1.0-smoothstep(0.04,0.71,crack))*0.69*(1.0-snow);
+        let lava_weight=(1.0-snow)*(1.0-shelf)*(0.07+0.93*intensity)*saturate(variation*2.0);
+        let cooled=(1.0-smoothstep(0.02,0.34,stone.a))*(0.20+0.34*(1.0-intensity));
+        let groove=(1.0-smoothstep(0.024,0.47,crack))*(0.27+0.39*intensity);
+        albedo*=1.0-max(cooled,groove)*(1.0-snow)*(1.0-shelf);
         albedo+=vec3f(0.39,0.06,0.0)*heat*lava_weight;
         albedo=mix(albedo,molten,lava_weight*(1.0-smoothstep(opening-0.09,opening+0.12,crack)));
     }
@@ -157,12 +171,15 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
         let stripe=smoothstep(0.57,0.81,luma);
         let dust=snow*(0.05+0.32*edge*edge)*(1.0-0.8*stripe);
         let paved=mix(art*(1.0-0.17*rain*rain),snow_albedo,dust);
-        let terminal=smoothstep(0.09,0.49,shape.b+0.29*speck+0.07*scattered);
+        let terminal=smoothstep(0.045,0.361,shape.b*(1.0+speck*0.48+0.24*scattered));
         albedo=mix(paved,albedo,max(turf,terminal));
     } else if kind==4u {
-        let surf=1.0-smoothstep(0.26,1.17,signed.x+0.2*speck);
+        // Wet pixels already returned via the water atlas. In the fringe
+        // retain the hand-drawn foam, without a grass-green rim on basalt.
+        let surf=1.0-smoothstep(0.12,1.04,signed.x+0.27*speck);
         let spray=smoothstep(0.00,0.16,art.b-art.r)*saturate(2.1-2.2*luma);
-        albedo=mix(albedo,art,max(surf,spray));
+        let damp=mix(albedo,albedo*clamp(0.40+luma*0.77,0.48,0.97),surf);
+        albedo=mix(damp,art,spray);
     } else if (input.fx_flags >> 24u)!=0u {
         albedo*=clamp(0.95+0.07*luma,0.93,1.03);
     }

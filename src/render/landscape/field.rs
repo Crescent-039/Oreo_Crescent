@@ -192,6 +192,11 @@ fn shape_at(cells: &[GroundSample], coast: &[u8], w: usize, i: usize) -> [u8; 4]
     // Feather only actual ends of wide strips. A longitudinally
     // continuous carriageway retains both curbs and lane markings.
     let ends = |dx, dy| {
+        // A bridge includes a clear abutment between the last road tile
+        // and the shore. Do not paint the live approach as a dead end.
+        if (1..=4).any(|d| matches!(cells[neighbor(d * dx, d * dy)].kind, SHORE | SEA)) {
+            return 0;
+        }
         let adjacent = |i| paved(i * dx, i * dy);
         let transverse = |i| paved(i * dy, i * dx);
         if !transverse(1) && !transverse(-1) {
@@ -300,6 +305,32 @@ mod tests {
         let d = distance(&cells, 7, |k| k == ROAD);
         for row in d.chunks_exact(7) {
             assert_eq!(row, [80, 112, 144, 176, 208, 240, 255]);
+        }
+    }
+
+    #[test]
+    fn dirt_at_a_free_end_but_no_gap_at_a_bridge_abutment() {
+        let mut cells = vec![
+            GroundSample {
+                kind: GROUND,
+                ..Default::default()
+            };
+            20 * 20
+        ];
+        for row in cells.chunks_exact_mut(20).skip(8).take(3) {
+            for c in &mut row[4..14] {
+                c.kind = ROAD;
+            }
+            row[15].kind = SHORE; // 14 is the clear bridge abutment
+            row[16].kind = SEA;
+        }
+        let d = distance(&cells, 20, |k| k == SEA);
+        for y in 8..=10 {
+            let amount = |x: usize| shape_at(&cells, &d, 20, y * 20 + x)[2];
+            assert!(amount(4) > amount(5));
+            assert_eq!(amount(8), 0);
+            assert_eq!(amount(12), 0);
+            assert_eq!(amount(13), 0);
         }
     }
 }

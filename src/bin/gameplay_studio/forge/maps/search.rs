@@ -70,16 +70,22 @@ pub(in super::super) fn search(ws: &Workspace, data: Option<&Path>, p: &Value) -
         let seed = initial.seed.wrapping_add((k as u16).wrapping_mul(40503));
         let mut spec = p["spec"].clone();
         spec["seed"] = json!(seed);
-        match compile_with_stock(recipe(&spec)?,Some(&stock)){
-            Ok((_,report))=>{
-                let rank=score(&report)?;
-                tried.push(json!({"seed":seed,"ok":true,"score":rank,"sha256":report["sha256"],
-                    "economy":report["economy"],"slopes":report["terrain"]["slopes"],"scenery":report["scenery"]}));
-                if best.as_ref().is_none_or(|v|rank<v.0){
-                    best=Some((rank,spec,report));
+        match compile_with_stock(recipe(&spec)?, Some(&stock)) {
+            Ok((_, report)) => {
+                let rank = score(&report)?;
+                tried.push(json!({
+                    "seed":seed, "ok":true, "score":rank, "sha256":report["sha256"],
+                    "economy":report["economy"], "slopes":report["terrain"]["slopes"],
+                    "scenery":report["scenery"]
+                }));
+                if best.as_ref().is_none_or(|v| rank < v.0) {
+                    best = Some((rank, spec, report));
                 }
             }
-            Err(e)=>tried.push(json!({"seed":seed,"ok":false,"error":format!("{e:#}").chars().take(500).collect::<String>()})),
+            Err(error) => {
+                let message: String = format!("{error:#}").chars().take(500).collect();
+                tried.push(json!({"seed":seed, "ok":false, "error":message}));
+            }
         }
     }
     transaction::snapshot(ws, &base)?;

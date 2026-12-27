@@ -26,6 +26,10 @@ pub(in super::super) struct Composer {
     attempts: u64,
     params: bool,
     editing: String,
+    custom_trees: Option<u64>,
+    custom_rocks: Option<u64>,
+    paused_surface: Option<Value>,
+    paused_river: Option<Value>,
 }
 
 struct OptionRow {
@@ -112,30 +116,36 @@ impl Composer {
     fn choose(&mut self, key: &str) -> Result<()> {
         if key == "off" {
             ensure!(self.existing(), "请选择已有地图。");
-            self.draft["surface"] = Value::Null;
+            if self.draft["surface"].is_object() {
+                self.paused_surface = Some(self.draft["surface"].take());
+            }
             return Ok(());
         }
         ensure!(BIOMES.iter().any(|(id, _, _)| key == *id), "未知风格。");
         if self.draft["surface"].is_null() {
-            self.draft["surface"] =
-                json!({"weather":"clear","gravel":22,"seed":self.draft["seed"]});
-        }
-        if self.style() != key {
-            self.draft["surface"]
-                .as_object_mut()
-                .context("地表配方无效。")?
-                .remove("snow");
+            let mut surface = self
+                .paused_surface
+                .take()
+                .unwrap_or_else(|| json!({"weather":"clear","gravel":22}));
+            surface["seed"] = self.draft["seed"].clone();
+            self.draft["surface"] = surface;
         }
         self.draft["surface"]["biome"] = json!(key);
         if !self.existing() {
             self.draft["theater"] = json!(if key == "tundra" { "SNOW" } else { "TEMPERATE" });
-            self.draft["landform"]["rocks"] = json!(if key == "tundra" { 0 } else { 48 });
-            self.draft["landform"]["trees"] = json!(match key {
+            // A second click previews this style again. Never revert
+            // explicitly edited densities or snow coverage on that click.
+            self.draft["landform"]["rocks"] = json!(if key == "tundra" {
+                0
+            } else {
+                self.custom_rocks.unwrap_or(48)
+            });
+            self.draft["landform"]["trees"] = json!(self.custom_trees.unwrap_or(match key {
                 "volcanic" => 0,
                 "badlands" => 32,
                 "tundra" => 112,
                 _ => 240,
-            });
+            }));
         }
         Ok(())
     }
@@ -173,19 +183,24 @@ impl Composer {
                 "等距安排出生区，有河道时交替安排在两岸。",
                 Some((2, 8)),
             );
+            let side = if spec["landform"]["river"].is_object() {
+                96
+            } else {
+                64
+            };
             add(
                 "/size/0",
                 "地图宽度",
                 spec["size"][0].to_string(),
                 "地图内部宽度。较大的地图更容易放下多个高台。",
-                Some((96, 224)),
+                Some((side, 224)),
             );
             add(
                 "/size/1",
                 "地图高度",
                 spec["size"][1].to_string(),
                 "地图内部高度，以游戏格为单位。",
-                Some((96, 224)),
+                Some((side, 224)),
             );
         }
         add(
@@ -405,13 +420,33 @@ impl Composer {
                 .with_context(|| format!("{}需要 {lo} 到 {hi} 的整数。", row.label))?;
             match key {
                 "attempts" => self.attempts = n,
+                "/landform/trees" => {
+                    self.custom_trees = Some(n);
+                    self.draft["landform"]["trees"] = json!(n);
+                }
+                "/landform/rocks" => {
+                    self.custom_rocks = Some(n);
+                    self.draft["landform"]["rocks"] = json!(n);
+                }
                 "bridges" => {
+                    ensure!(
+                        n == 0
+                            || self.draft["size"]
+                                .as_array()
+                                .is_some_and(|v| v.iter().all(|side| int(side) >= 96)),
+                        "生成河道需要地图宽高都达到 96 格。"
+                    );
                     let river = &mut self.draft["landform"]["river"];
                     if n == 0 {
-                        *river = Value::Null;
+                        if river.is_object() {
+                            self.paused_river = Some(river.take());
+                        }
                     } else {
                         if river.is_null() {
-                            *river = json!({"width":9,"bend":9});
+                            *river = self
+                                .paused_river
+                                .take()
+                                .unwrap_or_else(|| json!({"width":9,"bend":9}));
                         }
                         river["bridges"] = json!(n);
                     }
@@ -789,6 +824,29 @@ mod tests {
     }
 
     #[test]
+    fn preview_and_preset_changes_keep_explicit_choices() {
+        let d = maps();
+        let mut c = Composer::create(&d, false).unwrap();
+        c.update("/landform/trees", "11").unwrap();
+        c.update("/landform/rocks", "16").unwrap();
+        c.update("/surface/snow", "22").unwrap();
+        c.update("/landform/river/bend", "5").unwrap();
+        c.update("bridges", "0").unwrap();
+        c.update("/size/0", "64").unwrap();
+        assert!(c.update("bridges", "2").is_err());
+        c.update("/size/0", "108").unwrap();
+        c.update("bridges", "2").unwrap();
+        c.choose("tundra").unwrap();
+        assert_eq!(c.draft["landform"]["rocks"], 0);
+        c.choose("meadow").unwrap();
+        c.choose("meadow").unwrap();
+        assert_eq!(c.draft["landform"]["trees"], 11);
+        assert_eq!(c.draft["landform"]["rocks"], 16);
+        assert_eq!(c.draft["surface"]["snow"], 22);
+        assert_eq!(c.draft["landform"]["river"]["bend"], 5);
+    }
+
+    #[test]
     fn resurfacing_cannot_submit_a_map_recipe() {
         let mut d = maps();
         d.info = json!({"map":"project/Alps.map","base":"rev1","sha256":"old",
@@ -800,6 +858,9 @@ mod tests {
         assert_eq!(r["surface"]["seed"], 785);
         assert!(r.get("spec").is_none());
         assert!(c.update("/landform/height", "2").is_err());
+        c.choose("off").unwrap();
+        c.choose("coast").unwrap();
+        assert_eq!(c.request("rev1").unwrap(), r);
         c.choose("off").unwrap();
         assert_eq!(
             c.request("rev1").unwrap(),

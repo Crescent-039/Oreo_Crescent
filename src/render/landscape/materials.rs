@@ -119,8 +119,8 @@ fn generated(style: &Surface, layer: usize) -> Vec<u8> {
             }
             // Independent channels of smooth warp noise in unused alphas.
             let alpha = if style.biome == Biome::Volcanic && layer == 2 {
-                let a = patch * 6.5 + chip * 2.0 + fine * 0.5;
-                let b = noise(x, y, 16, seed ^ 2203) * 7.1 + grit * 1.6;
+                let a = patch * 9.1 + chip * 2.65 + fine * 0.55;
+                let b = noise(x, y, 16, seed ^ 2203) * 10.2 + grit * 1.35;
                 fissures(x as f32 + a, y as f32 + b, seed) * 255.0
             } else {
                 (n * 0.60 + patch * 0.19 + chip * 0.06) * 127.0 + 128.0

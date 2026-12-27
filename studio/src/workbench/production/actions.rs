@@ -121,7 +121,7 @@ impl Studio {
             }
             "agents"=>self.message(w,"接入 AI 协作","1  使用本机工坊服务的 director.create 将目标和验收条件拆为任务。\n2  每位成员用自己的身份领取任务并提交候选。可随时用 director.context 接续进展。\n3  合并检查冲突，运行验收。独立复核后才执行写入。\n\n工坊仅展示协作状态。请勿把密钥粘贴到留言或简报。参阅 docs/zh-CN/forge-director.md。"),
             "recipes"=>self.message(w,"接入素材","1  Blender、Oreo FX 或 ComfyUI 在本地导出成品，放入工程的 Assets 源文件目录。\n2  用 tools.forge_assets 整理输入，并在 Assets/recipes.json 指定输出位置及转换规则。\n3  点击构建预览，核对依赖和变化清单，再确认写入。参阅 docs/zh-CN/forge-assets.md。"),
-            "map-help"=>self.message(w,"地图验证","选择工程地图查看静态报告。局部装饰使用游戏地图格坐标，自动避开保护区。只有 Maps 根目录的 .map 支持直接写回。\n\n在 Quality.json 的 navigation 中定义实际指令。选中已配置的地图后点实战验证即可单独运行，无需每次构建整个项目。参阅 docs/zh-CN/forge-cartography.md。"),
+            "map-help"=>self.message(w,"地图验证","点击「生成地形」选择风格、设置参数并比较种子。选中已有地图后，用「地表换肤」更新材质和天气。两种操作都会先预览。\n\n选择工程地图查看静态报告。局部装饰使用游戏地图格坐标，自动避开保护区。只有 Maps 根目录的 .map 支持直接写回。\n\n在 Quality.json 的 navigation 中定义实际指令。选中已配置的地图后点实战验证即可单独运行，无需每次构建整个项目。参阅 docs/zh-CN/forge-cartography.md。"),
             _=>bail!("请选择当前页面提供的操作。")
         }
         Ok(())
