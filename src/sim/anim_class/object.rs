@@ -645,7 +645,9 @@ impl AnimObject {
         self.native_unique_id.hash(hasher);
         self.type_id.hash(hasher);
         self.world_coord.hash(hasher);
-        self.draw_flags.hash(hasher);
+        // Movement provenance only selects a renderer. Keep the existing
+        // state digest for every blit flag, including bright weapons.
+        (self.draw_flags & !Self::MOVEMENT_WAKE).hash(hasher);
         self.z_adjust.hash(hasher);
         self.remap.hash(hasher);
         self.effective_end.hash(hasher);

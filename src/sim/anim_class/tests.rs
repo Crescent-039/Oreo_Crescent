@@ -467,6 +467,26 @@ fn a_ground_presentation_anim_sorts_among_the_ground_members() {
 }
 
 #[test]
+fn movement_wake_provenance_only_changes_presentation() {
+    let rules = runtime_rules("[WAKE1]\nRate=900\nEnd=1\n", &[("WAKE1", 1)]);
+    let mut sim = Simulation::new();
+    let mut descriptor = runtime_descriptor(sim.interner.intern("WAKE1"), 0);
+    descriptor.draw_flags = 0x600;
+    let id = sim
+        .spawn_anim_at_world(&rules, descriptor, AnimWorldCoord { x: 0, y: 0, z: 0 })
+        .unwrap();
+    let original = sim.state_hash();
+    sim.substrate.anims.get_mut(id).unwrap().draw_flags |= AnimObject::MOVEMENT_WAKE;
+    let wake = sim.anim(id).unwrap();
+    assert!(wake.is_movement_wake());
+    assert_eq!(wake.draw_flags(), 0x600);
+    assert_eq!(sim.state_hash(), original);
+    sim.substrate.anims.get_mut(id).unwrap().draw_flags |= AnimObject::FULL_BRIGHT_WEAPON_FLASH;
+    assert!(sim.anim(id).unwrap().full_bright_weapon_flash());
+    assert_ne!(sim.state_hash(), original);
+}
+
+#[test]
 fn gsi_13_04_draw_and_terrain_attachment_state_roundtrip_and_hash() {
     let rules = runtime_rules("[DRAW]\nRate=900\nEnd=1\n", &[("DRAW", 1)]);
     let mut sim = Simulation::new();
