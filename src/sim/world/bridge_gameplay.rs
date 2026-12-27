@@ -92,7 +92,7 @@ impl BridgeDamageDrivers<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_sim_world_a_b))]
 mod tests {
     use super::*;
 

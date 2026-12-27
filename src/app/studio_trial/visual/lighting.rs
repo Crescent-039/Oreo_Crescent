@@ -59,7 +59,7 @@ impl super::Visual {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_app))]
 mod tests {
     #[test]
     fn provenance_grid_filters_outside_the_view_and_keeps_bin_counts_separate() {
