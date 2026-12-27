@@ -2777,6 +2777,11 @@ impl BatchRenderer {
         &self.voxel_palette_bind_group_layout
     }
 
+    /// Shared terrain atlas layout for the optional landscape pass.
+    pub(super) fn zdepth_texture_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.zdepth_texture_bind_group_layout
+    }
+
     /// Access the camera bind group layout so external pipelines can share it.
     pub fn camera_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
         &self.camera_bind_group_layout

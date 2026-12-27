@@ -1,0 +1,322 @@
+{
+  "version": 1,
+  "blindSurveys": {
+    "project/pass.map": {
+      "seed": 906,
+      "size": [1280, 720],
+      "frames": 1860,
+      "start": 12,
+      "interval": 50,
+      "markers": ["补给已交接", "大桥已修复", "绕行中"],
+      "focus": ["TRUCKB"],
+      "destination": [80, 65, 88, 67]
+    }
+  },
+  "shots": [
+    {
+      "map": "project/pass.map",
+      "seed": 906,
+      "id": "dusk",
+      "frame": 56,
+      "player": {
+        "plugin": "pass.convoy",
+        "size": [1280,720],
+        "inputs": [
+          {"frame":6,"op":"check","widget":"repair","command":"repair","enabled":false},
+          {"frame":7,"op":"check","widget":"detour","command":"detour","enabled":false},
+          {"frame":8,"op":"check","widget":"lamp","command":"lamp","enabled":true},
+          {"frame":9,"op":"check","widget":"service","command":"service","enabled":false},
+          {"frame":12,"op":"check","widget":"objective","text":"护送 3 辆补给车，至少 2 辆抵达"},
+          {"frame":20,"op":"check","widget":"lightHint","visible":true}
+        ]
+      },
+      "regions": [
+        {"layer":"world","metric":"contrast","min":14},
+        {"layer":"bodies","metric":"occupied","min":90,"owner":"TRUCKB"},
+        {"layer":"uiDelta","metric":"lit","min":1024,"rect":[16,16,278,156]},
+        {"layer":"objects","metric":"occupied","min":100,"owner":"TRUCKA"},
+        {"layer":"world","metric":"meanLuma","min":105,"max":174,"rect":[337,148,84,51]}
+      ]
+    },
+    {
+      "map": "project/pass.map",
+      "seed": 906,
+      "id": "collapse",
+      "frame": 68,
+      "player": {
+        "plugin": "pass.convoy",
+        "size": [1280,720],
+        "inputs": [
+          {"frame":6,"op":"check","widget":"repair","command":"repair","enabled":false},
+          {"frame":7,"op":"check","widget":"detour","command":"detour","enabled":false},
+          {"frame":8,"op":"check","widget":"lamp","command":"lamp","enabled":true},
+          {"frame":9,"op":"check","widget":"service","command":"service","enabled":false},
+          {"frame":12,"op":"check","widget":"objective","text":"护送 3 辆补给车，至少 2 辆抵达"},
+          {"frame":20,"op":"check","widget":"lightHint","visible":true}
+        ]
+      },
+      "regions": [
+        {"layer":"world","metric":"contrast","min":14},
+        {"layer":"bodies","metric":"occupied","min":90,"owner":"TRUCKB"},
+        {"layer":"uiDelta","metric":"lit","min":1024,"rect":[16,16,278,156]},
+        {"layer":"world","metric":"meanLuma","min":100,"max":245,"rect":[698,540,106,74]},
+        {"layer":"uiDelta","metric":"lit","min":1500,"rect":[20,540,570,106]}
+      ]
+    },
+    {
+      "map": "project/pass.map",
+      "seed": 906,
+      "id": "lit",
+      "frame": 122,
+      "player": {
+        "plugin": "pass.convoy",
+        "size": [1280,720],
+        "inputs": [
+          {"frame":6,"op":"check","widget":"repair","command":"repair","enabled":false},
+          {"frame":7,"op":"check","widget":"detour","command":"detour","enabled":false},
+          {"frame":8,"op":"check","widget":"lamp","command":"lamp","enabled":true},
+          {"frame":9,"op":"check","widget":"service","command":"service","enabled":false},
+          {"frame":12,"op":"check","widget":"objective","text":"护送 3 辆补给车，至少 2 辆抵达"},
+          {"frame":20,"op":"check","widget":"lightHint","visible":true},
+          {"frame":72,"op":"check","widget":"routeHint","visible":true},
+          {"frame":74,"op":"check","widget":"repair","command":"repair","enabled":true},
+          {"frame":75,"op":"check","widget":"detour","command":"detour","enabled":true},
+          {"frame":111,"op":"check","widget":"lampOn","visible":true},
+          {"frame":118,"op":"check","widget":"watch","text":"敌哨当前警戒距离   12 格"}
+        ]
+      },
+      "regions": [
+        {"layer":"world","metric":"contrast","min":14},
+        {"layer":"bodies","metric":"occupied","min":90,"owner":"TRUCKB"},
+        {"layer":"uiDelta","metric":"lit","min":1024,"rect":[16,16,278,156]},
+        {"layer":"world","metric":"meanLuma","min":61,"max":102,"rect":[337,148,84,51]},
+        {"layer":"world","metric":"meanLuma","min":83,"max":240,"rect":[306,349,46,24]}
+      ]
+    },
+    {
+      "map": "project/pass.map",
+      "seed": 906,
+      "id": "unlit",
+      "frame": 122,
+      "player": {
+        "plugin": "pass.convoy",
+        "size": [1280,720],
+        "inputs": [
+          {"frame":6,"op":"check","widget":"repair","command":"repair","enabled":false},
+          {"frame":7,"op":"check","widget":"detour","command":"detour","enabled":false},
+          {"frame":8,"op":"check","widget":"lamp","command":"lamp","enabled":true},
+          {"frame":9,"op":"check","widget":"service","command":"service","enabled":false},
+          {"frame":12,"op":"check","widget":"objective","text":"护送 3 辆补给车，至少 2 辆抵达"},
+          {"frame":20,"op":"check","widget":"lightHint","visible":true},
+          {"frame":72,"op":"check","widget":"routeHint","visible":true},
+          {"frame":74,"op":"check","widget":"repair","command":"repair","enabled":true},
+          {"frame":75,"op":"check","widget":"detour","command":"detour","enabled":true},
+          {"frame":100,"op":"key","widget":"lamp","text":"C   探照灯","command":"lamp","arg":0,"key":"C"},
+          {"frame":111,"op":"check","widget":"lampOff","visible":true},
+          {"frame":118,"op":"check","widget":"watch","text":"敌哨当前警戒距离   4 格"}
+        ]
+      },
+      "regions": [
+        {"layer":"world","metric":"contrast","min":14},
+        {"layer":"bodies","metric":"occupied","min":90,"owner":"TRUCKB"},
+        {"layer":"uiDelta","metric":"lit","min":1024,"rect":[16,16,278,156]},
+        {"layer":"world","metric":"meanLuma","min":61,"max":102,"rect":[337,148,84,51]},
+        {"layer":"world","metric":"meanLuma","min":8,"max":81,"rect":[306,349,46,24]}
+      ]
+    },
+    {
+      "map": "project/pass.map",
+      "seed": 906,
+      "id": "ridge",
+      "frame": 385,
+      "player": {
+        "plugin": "pass.convoy",
+        "size": [1280,720],
+        "inputs": [
+          {"frame":6,"op":"check","widget":"repair","command":"repair","enabled":false},
+          {"frame":7,"op":"check","widget":"detour","command":"detour","enabled":false},
+          {"frame":8,"op":"check","widget":"lamp","command":"lamp","enabled":true},
+          {"frame":9,"op":"check","widget":"service","command":"service","enabled":false},
+          {"frame":12,"op":"check","widget":"objective","text":"护送 3 辆补给车，至少 2 辆抵达"},
+          {"frame":20,"op":"check","widget":"lightHint","visible":true},
+          {"frame":72,"op":"check","widget":"routeHint","visible":true},
+          {"frame":74,"op":"check","widget":"repair","command":"repair","enabled":true},
+          {"frame":75,"op":"check","widget":"detour","command":"detour","enabled":true},
+          {"frame":100,"op":"click","widget":"detour","text":"X   绕山路","command":"detour","arg":0},
+          {"frame":108,"op":"check","widget":"mountain","visible":true},
+          {"frame":110,"op":"check","widget":"repair","command":"repair","enabled":false},
+          {"frame":130,"op":"key","widget":"lamp","text":"C   探照灯","command":"lamp","arg":0,"key":"C"},
+          {"frame":141,"op":"check","widget":"lampOff","visible":true},
+          {"frame":150,"op":"check","widget":"watch","text":"敌哨当前警戒距离   4 格"}
+        ]
+      },
+      "regions": [
+        {"layer":"world","metric":"contrast","min":14},
+        {"layer":"bodies","metric":"occupied","min":90,"owner":"TRUCKB"},
+        {"layer":"uiDelta","metric":"lit","min":1024,"rect":[16,16,278,156]},
+        {"layer":"uiDelta","metric":"lit","min":320,"rect":[380,14,261,37]}
+      ]
+    },
+    {
+      "map": "project/pass.map",
+      "seed": 906,
+      "id": "contact",
+      "frame": 304,
+      "player": {
+        "plugin": "pass.convoy",
+        "size": [1280,720],
+        "inputs": [
+          {"frame":6,"op":"check","widget":"repair","command":"repair","enabled":false},
+          {"frame":7,"op":"check","widget":"detour","command":"detour","enabled":false},
+          {"frame":8,"op":"check","widget":"lamp","command":"lamp","enabled":true},
+          {"frame":9,"op":"check","widget":"service","command":"service","enabled":false},
+          {"frame":12,"op":"check","widget":"objective","text":"护送 3 辆补给车，至少 2 辆抵达"},
+          {"frame":20,"op":"check","widget":"lightHint","visible":true},
+          {"frame":72,"op":"check","widget":"routeHint","visible":true},
+          {"frame":74,"op":"check","widget":"repair","command":"repair","enabled":true},
+          {"frame":75,"op":"check","widget":"detour","command":"detour","enabled":true},
+          {"frame":100,"op":"key","widget":"repair","text":"Z   抢修大桥","command":"repair","arg":0,"key":"Z"},
+          {"frame":104,"op":"check","widget":"routeHint","visible":false},
+          {"frame":109,"op":"check","widget":"detour","command":"detour","enabled":false},
+          {"frame":114,"op":"check","widget":"repairing","visible":true},
+          {"frame":275,"op":"check","widget":"alert","visible":true,"text":"首次暴露 12 格   亮灯引敌"}
+        ]
+      },
+      "regions": [
+        {"layer":"world","metric":"contrast","min":14},
+        {"layer":"bodies","metric":"occupied","min":90,"owner":"TRUCKB"},
+        {"layer":"uiDelta","metric":"lit","min":1024,"rect":[16,16,278,156]},
+        {"layer":"objects","metric":"occupied","min":200,"owner":"HTNK"},
+        {"layer":"uiDelta","metric":"lit","min":320,"rect":[380,50,261,35]}
+      ]
+    }
+  ],
+  "benchmarks": [
+    {
+      "map": "project/pass.map",
+      "seed": 906,
+      "id": "ambush",
+      "warmup": 120,
+      "frames": 340,
+      "player": {
+        "plugin": "pass.convoy",
+        "size": [1280,720],
+        "inputs": [
+          {"frame":6,"op":"check","widget":"repair","command":"repair","enabled":false},
+          {"frame":7,"op":"check","widget":"detour","command":"detour","enabled":false},
+          {"frame":8,"op":"check","widget":"lamp","command":"lamp","enabled":true},
+          {"frame":9,"op":"check","widget":"service","command":"service","enabled":false},
+          {"frame":12,"op":"check","widget":"objective","text":"护送 3 辆补给车，至少 2 辆抵达"},
+          {"frame":20,"op":"check","widget":"lightHint","visible":true},
+          {"frame":72,"op":"check","widget":"routeHint","visible":true},
+          {"frame":74,"op":"check","widget":"repair","command":"repair","enabled":true},
+          {"frame":75,"op":"check","widget":"detour","command":"detour","enabled":true},
+          {"frame":100,"op":"key","widget":"repair","text":"Z   抢修大桥","command":"repair","arg":0,"key":"Z"},
+          {"frame":104,"op":"check","widget":"routeHint","visible":false},
+          {"frame":109,"op":"check","widget":"detour","command":"detour","enabled":false},
+          {"frame":114,"op":"check","widget":"repairing","visible":true}
+        ]
+      },
+      "budgets": {"maxWorkingSetMiB":3584,"maxDrawP99Ms":112,"maxTickP99Ms":25,"minPictures":15,"minTicks":100,"minMobile":3}
+    }
+  ],
+  "journeys": [
+    {
+      "map": "project/pass.map",
+      "seed": 906,
+      "id": "repair",
+      "outcome": "won",
+      "frames": 830,
+      "minEndFrame": 570,
+      "maxEndFrame": 750,
+      "player": {
+        "plugin": "pass.convoy",
+        "size": [1280,720],
+        "inputs": [
+          {"frame":6,"op":"check","widget":"repair","command":"repair","enabled":false},
+          {"frame":7,"op":"check","widget":"detour","command":"detour","enabled":false},
+          {"frame":8,"op":"check","widget":"lamp","command":"lamp","enabled":true},
+          {"frame":9,"op":"check","widget":"service","command":"service","enabled":false},
+          {"frame":12,"op":"check","widget":"objective","text":"护送 3 辆补给车，至少 2 辆抵达"},
+          {"frame":20,"op":"check","widget":"lightHint","visible":true},
+          {"frame":72,"op":"check","widget":"routeHint","visible":true},
+          {"frame":74,"op":"check","widget":"repair","command":"repair","enabled":true},
+          {"frame":75,"op":"check","widget":"detour","command":"detour","enabled":true},
+          {"frame":100,"op":"key","widget":"repair","text":"Z   抢修大桥","command":"repair","arg":0,"key":"Z"},
+          {"frame":104,"op":"check","widget":"routeHint","visible":false},
+          {"frame":109,"op":"check","widget":"detour","command":"detour","enabled":false},
+          {"frame":114,"op":"check","widget":"repairing","visible":true},
+          {"frame":280,"op":"check","widget":"alert","visible":true,"text":"首次暴露 12 格   亮灯引敌"},
+          {"frame":546,"op":"check","widget":"delivered","text":"抵达   2 辆"},
+          {"frame":547,"op":"check","widget":"loss","text":"损失   1 辆"}
+        ]
+      }
+    },
+    {
+      "map": "project/pass.map",
+      "seed": 906,
+      "id": "detour",
+      "outcome": "won",
+      "frames": 1025,
+      "minEndFrame": 746,
+      "maxEndFrame": 945,
+      "player": {
+        "plugin": "pass.convoy",
+        "size": [1280,720],
+        "inputs": [
+          {"frame":6,"op":"check","widget":"repair","command":"repair","enabled":false},
+          {"frame":7,"op":"check","widget":"detour","command":"detour","enabled":false},
+          {"frame":8,"op":"check","widget":"lamp","command":"lamp","enabled":true},
+          {"frame":9,"op":"check","widget":"service","command":"service","enabled":false},
+          {"frame":12,"op":"check","widget":"objective","text":"护送 3 辆补给车，至少 2 辆抵达"},
+          {"frame":20,"op":"check","widget":"lightHint","visible":true},
+          {"frame":72,"op":"check","widget":"routeHint","visible":true},
+          {"frame":74,"op":"check","widget":"repair","command":"repair","enabled":true},
+          {"frame":75,"op":"check","widget":"detour","command":"detour","enabled":true},
+          {"frame":100,"op":"click","widget":"detour","text":"X   绕山路","command":"detour","arg":0},
+          {"frame":108,"op":"check","widget":"mountain","visible":true},
+          {"frame":110,"op":"check","widget":"repair","command":"repair","enabled":false},
+          {"frame":130,"op":"key","widget":"lamp","text":"C   探照灯","command":"lamp","arg":0,"key":"C"},
+          {"frame":141,"op":"check","widget":"lampOff","visible":true},
+          {"frame":150,"op":"check","widget":"watch","text":"敌哨当前警戒距离   4 格"},
+          {"frame":747,"op":"check","widget":"delivered","text":"抵达   3 辆"},
+          {"frame":748,"op":"check","widget":"unseen","visible":true},
+          {"frame":750,"op":"check","widget":"lamp","visible":false},
+          {"frame":751,"op":"check","widget":"finished","visible":true}
+        ]
+      }
+    },
+    {
+      "map": "project/pass.map",
+      "seed": 906,
+      "id": "shortfall",
+      "outcome": "lost",
+      "frames": 1040,
+      "minEndFrame": 750,
+      "maxEndFrame": 960,
+      "player": {
+        "plugin": "pass.convoy",
+        "size": [1280,720],
+        "inputs": [
+          {"frame":6,"op":"check","widget":"repair","command":"repair","enabled":false},
+          {"frame":7,"op":"check","widget":"detour","command":"detour","enabled":false},
+          {"frame":8,"op":"check","widget":"lamp","command":"lamp","enabled":true},
+          {"frame":9,"op":"check","widget":"service","command":"service","enabled":false},
+          {"frame":12,"op":"check","widget":"objective","text":"护送 3 辆补给车，至少 2 辆抵达"},
+          {"frame":20,"op":"check","widget":"lightHint","visible":true},
+          {"frame":72,"op":"check","widget":"routeHint","visible":true},
+          {"frame":74,"op":"check","widget":"repair","command":"repair","enabled":true},
+          {"frame":75,"op":"check","widget":"detour","command":"detour","enabled":true},
+          {"frame":100,"op":"click","widget":"detour","text":"X   绕山路","command":"detour","arg":0},
+          {"frame":108,"op":"check","widget":"mountain","visible":true},
+          {"frame":110,"op":"check","widget":"repair","command":"repair","enabled":false},
+          {"frame":391,"op":"check","widget":"alert","visible":true,"text":"首次暴露 12 格   亮灯引敌"},
+          {"frame":520,"op":"key","widget":"lamp","text":"C   探照灯","command":"lamp","arg":0,"key":"C"},
+          {"frame":751,"op":"check","widget":"lamp","visible":false},
+          {"frame":769,"op":"check","widget":"delivered","text":"抵达   1 辆"},
+          {"frame":770,"op":"check","widget":"loss","text":"损失   2 辆"}
+        ]
+      }
+    }
+  ]
+}

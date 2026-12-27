@@ -48,7 +48,22 @@ pub(super) fn build(s: &mut Service, p: &Value) -> Result<Value> {
 
 pub(super) fn decorate(s: &mut Service, p: &Value) -> Result<Value> {
     object(p, "base map region style seed count")?;
-    let mut report = s.call("map.decorate", p)?;
+    preview(s, "map.decorate", p)
+}
+
+pub(super) fn landscape(s: &mut Service, p: &Value) -> Result<Value> {
+    let method = if p.get("map").is_some() {
+        object(p, "base map expected surface")?;
+        "map.surface"
+    } else {
+        object(p, "base name spec attempts")?;
+        "map.search"
+    };
+    preview(s, method, p)
+}
+
+fn preview(s: &mut Service, method: &str, p: &Value) -> Result<Value> {
+    let mut report = s.call(method, p)?;
     if report["ok"] == true {
         let params = json!({"base":p["base"],"edits":[report["edit"]]});
         let (_, img, plan) = transaction::proposal(&s.ws, s.data.as_deref(), &params)?;
@@ -57,6 +72,10 @@ pub(super) fn decorate(s: &mut Service, p: &Value) -> Result<Value> {
         report["files"] = plan["files"].clone();
         let map = field(&report, "map")?.to_owned();
         let bytes = pack::map_bytes(&img, &map)?;
+        ensure!(
+            sha256_hex(bytes) == report["sha256"],
+            "map changed while preparing preview"
+        );
         if let Ok(mut pic) = maps::briefing(s, bytes) {
             pic["map"] = json!(map);
             report["briefingMap"] = pic;

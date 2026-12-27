@@ -222,11 +222,14 @@ fn executable(path: &Path) -> Result<String> {
 // Retail data itself is not hashed; the game's observed map and trace hashes
 // are present in the individual reports.
 fn runtime(s: &Service, g: &Goal) -> Result<String> {
+    runtime_for(s, &g.steps)
+}
+
+pub(super) fn runtime_for(s: &Service, methods: &[String]) -> Result<String> {
     let data = simulation::data_dir(&s.ws, s.data.as_deref())?;
-    let game = if g
-        .steps
+    let game = if methods
         .iter()
-        .any(|m| m == "acceptance.suite" || m == "quality.run")
+        .any(|m| matches!(m.as_str(), "acceptance.suite" | "quality.run" | "pack.play"))
     {
         let path =
             s.ws.game
@@ -265,8 +268,12 @@ fn request(dir: &Path, g: &Goal, key: &str) -> Result<Value> {
             }
         })
         .collect::<Vec<_>>();
-    Ok(json!({"key":key,"label":format!("director {}",g.id),
-        "base":g.base,"candidate":g.candidate()?,"edits":edits,"steps":methods,"keepGoing":true}))
+    let mut payload = json!({"key":key,"label":format!("director {}",g.id),
+        "base":g.base,"candidate":g.candidate()?,"edits":edits,"steps":methods,"keepGoing":true});
+    if g.autonomous {
+        payload["continuation"] = json!({"kind":"director","id":g.id});
+    }
+    Ok(payload)
 }
 
 fn queue(s: &Service, dir: &Path, g: &mut Goal, attempt: u64) -> Result<()> {
@@ -331,7 +338,7 @@ pub(super) fn start(s: &Service, dir: &Path, g: &mut Goal, p: &Value) -> Result<
     queue(s, dir, g, 0)
 }
 
-fn status(s: &Service, g: &Goal) -> Result<Value> {
+pub(super) fn status(s: &Service, g: &Goal) -> Result<Value> {
     let run = g.run.as_ref().context("no coordinator job")?;
     let v = jobs::run(s, "status", &json!({"id":run.id}))?;
     ensure!(
@@ -354,7 +361,7 @@ pub(super) fn finished(s: &Service, g: &Goal) -> Result<bool> {
     ))
 }
 
-fn verify_recipe(s: &Service, dir: &Path, g: &Goal, run: &Run) -> Result<Value> {
+pub(super) fn verify_recipe(s: &Service, dir: &Path, g: &Goal, run: &Run) -> Result<Value> {
     let recipe = request(dir, g, &run.key)?;
     let root = transaction::home(&s.ws)?;
     let path = Path::new("jobs").join(&run.id).join("request.json");
@@ -398,7 +405,7 @@ pub(super) fn candidate(s: &Service, dir: &Path, g: &Goal) -> Result<(Image, Ima
     Ok((base, img))
 }
 
-fn fingerprint(g: &Goal) -> Result<String> {
+pub(super) fn fingerprint(g: &Goal) -> Result<String> {
     let authors = g
         .tasks
         .iter()
@@ -414,7 +421,13 @@ fn fingerprint(g: &Goal) -> Result<String> {
     Ok(sha256_hex(&serde_json::to_vec(&contract)?))
 }
 
-fn checked_step(s: &Service, run: &Run, stat: &Value, i: usize, method: &str) -> Result<Value> {
+pub(super) fn checked_step(
+    s: &Service,
+    run: &Run,
+    stat: &Value,
+    i: usize,
+    method: &str,
+) -> Result<Value> {
     let summary = &stat["results"][i];
     ensure!(
         summary["index"].as_u64() == Some(i as u64)
@@ -435,7 +448,7 @@ fn checked_step(s: &Service, run: &Run, stat: &Value, i: usize, method: &str) ->
     Ok(value)
 }
 
-fn seal(s: &Service, g: &Goal, img: &Image) -> Result<(String, Value)> {
+pub(super) fn seal(s: &Service, g: &Goal, img: &Image) -> Result<(String, Value)> {
     let run = g.run.as_ref().context("missing run")?;
     let stat = status(s, g)?;
     ensure!(
@@ -515,7 +528,15 @@ fn seal(s: &Service, g: &Goal, img: &Image) -> Result<(String, Value)> {
         }
         proofs.push(proof);
     }
-    transaction::snapshot(&s.ws, &g.base)?;
+    // An applied roadmap batch must still match the published candidate.
+    // All pre-publication verification stays pinned to the original base.
+    let expected = if g.phase == Phase::Applied {
+        ensure!(g.candidate()? == img.revision(), "wrong applied image");
+        g.candidate()?
+    } else {
+        &g.base
+    };
+    transaction::snapshot(&s.ws, expected)?;
     let receipt = json!({"contract":fingerprint(g)?,"job":run.id,"digest":run.digest,
         "runtime":run.runtime,"base":g.base,"candidate":g.candidate,"acceptance":img.acceptance(),
         "steps":proofs});
@@ -616,7 +637,21 @@ fn collect(s: &Service, dir: &Path, g: &mut Goal) -> Result<bool> {
         Some("failed" | "cancelled" | "interrupted") => {
             g.diagnostic = failure(s, &stat)?;
             let run = g.run.as_ref().context("missing job")?;
-            if stat["state"] != "cancelled" && run.attempt < g.retries {
+            let retryable = if !g.autonomous {
+                stat["state"] != "cancelled"
+            } else {
+                let kind = repair::classify(
+                    field(&stat, "state")?,
+                    g.diagnostic["error"]
+                        .as_str()
+                        .or_else(|| stat["error"].as_str())
+                        .unwrap_or_default(),
+                );
+                let observed = !g.diagnostic["first"].is_null();
+                g.diagnostic["category"] = json!(if observed { "content" } else { kind });
+                !observed && kind == "transient"
+            };
+            if retryable && run.attempt < g.retries {
                 let next = run.attempt + 1;
                 // Validate the old recipe before starting another worker. A
                 // queue-full response is retryable on the next poll. The key

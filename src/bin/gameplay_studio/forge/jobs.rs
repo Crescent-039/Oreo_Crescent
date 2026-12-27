@@ -6,14 +6,16 @@ use std::{
     fs::OpenOptions,
     time::{Duration, Instant},
 };
+mod control;
 mod records;
+pub(super) use control::{cancel_repair, repair_in_flight, repair_receipt};
 mod worker;
 pub(crate) use worker::{Task, work};
 
 const MAX_STEPS: usize = 64;
 const MAX_ACTIVE: usize = 12;
 const MAX_RESULT: usize = 16 << 20;
-const JOB_ARGS: &str = "base steps label? key? edits? candidate? keepGoing?";
+const JOB_ARGS: &str = "base steps label? key? edits? candidate? keepGoing? continuation?";
 const HEADLESS: &[&str] = &[
     "project.index",
     "project.check",
@@ -23,6 +25,8 @@ const HEADLESS: &[&str] = &[
     "quality.plan",
     "map.patch",
     "map.decorate",
+    "map.surface",
+    "map.search",
     "map.playability",
     "map.analyze",
     "map.list",
@@ -43,6 +47,11 @@ const HEADLESS: &[&str] = &[
     "acceptance.list",
 ];
 const GRAPHICS: &[&str] = &[
+    "repair.check",
+    "provenance.capture",
+    "blind.run",
+    "blind.control",
+    "blind.replay",
     "acceptance.suite",
     "acceptance.run",
     "test.parity",
@@ -88,16 +97,9 @@ fn read_json(path: &Path, limit: usize) -> Result<Value> {
 }
 fn atomic(dir: &Path, leaf: &str, v: &Value) -> Result<()> {
     let path = dir.join(leaf);
-    if fs::symlink_metadata(&path).is_ok() {
-        ensure!(plain(&path)?.is_file(), "expected only regular receipts")
-    }
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     let data = serde_json::to_vec(v)?;
     ensure!(data.len() <= MAX_RESULT, "job receipt exceeds 16 MiB");
-    tmp.write_all(&data)?;
-    tmp.as_file().sync_data()?;
-    tmp.persist(path)?;
-    Ok(())
+    journal::replace(&path, &data)
 }
 fn acquire(dir: &Path, leaf: &str) -> Result<Option<File>> {
     let lock = dir.join(leaf);
@@ -159,6 +161,18 @@ fn validate(p: &Value) -> Result<bool> {
         p.get("keepGoing").is_none_or(Value::is_boolean),
         "keepGoing must be boolean"
     );
+    if let Some(next) = p.get("continuation") {
+        // Only trusted coordinators add this field; job.submit does not
+        // expose it. No callback URL, code, credential or arbitrary method.
+        object(next, "kind id deadline?")?;
+        ensure!(
+            job_id(field(next, "id")?) && matches!(field(next, "kind")?, "repair" | "director"),
+            "invalid continuation"
+        );
+        if next["kind"] == "repair" {
+            ensure!(next["deadline"].is_u64(), "missing repair deadline");
+        }
+    }
     let steps = p["steps"].as_array().context("steps must be an array")?;
     ensure!(
         (1..=MAX_STEPS).contains(&steps.len()),
@@ -296,6 +310,9 @@ fn list_from(dir: &Path) -> Result<Vec<Value>> {
             let grade = grades
                 .entry(method.to_owned())
                 .or_insert_with(|| json!({"ok":true,"count":0}));
+            if method == "provenance.capture" && receipt["ok"] == true {
+                grade["latestCapture"] = receipt["index"].clone();
+            }
             if receipt["ok"] != true {
                 grade["ok"] = json!(false);
             }
@@ -383,7 +400,8 @@ fn submit(s: &Service, request: &Value, parent: Option<&str>) -> Result<Value> {
     let rev = field(request, "base")?;
     let revision = request["candidate"].as_str().unwrap_or(rev);
     let mut state = json!({"id":id,"label":sessions::label(request)?,"state":"queued","base":rev,"revision":revision,
-        "digest":hash,"created":now(),"attemptOf":parent,"rendered":rendered,"finished":0,
+        "digest":hash,"created":now(),"attemptOf":parent,
+        "coordinator":request["continuation"]["kind"],"rendered":rendered,"finished":0,
         "total":request["steps"].as_array().unwrap().len(),"results":[],"saved":false});
     let tmp = tempfile::tempdir_in(&root)?;
     put_file(tmp.path(), Path::new("request.json"), &bytes)?;
@@ -432,24 +450,9 @@ pub(super) fn run(s: &Service, op: &str, p: &Value) -> Result<Value> {
                     ensure!(sha256_hex(&bytes) == hash, "step receipt changed");
                     Ok(serde_json::from_slice(&bytes)?)
                 }
-                "cancel" => {
-                    if active(&status) {
-                        match File::create_new(dir.join("cancel")) {
-                            Ok(_) => {}
-                            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                            Err(e) => return Err(e.into()),
-                        }
-                    }
-                    public(&dir)
-                }
+                "cancel" => control::cancel(&dir, &status, None),
                 "retry" => {
-                    ensure!(!active(&status), "conflict: original job is still active");
-                    let bytes = read_bounded(&dir.join("request.json"), MAX_RESULT)?;
-                    ensure!(sha256_hex(&bytes) == status["digest"], "recipe changed");
-                    let mut next: Value = serde_json::from_slice(&bytes)?;
-                    next.as_object_mut()
-                        .context("invalid recipe")?
-                        .remove("key");
+                    let mut next = control::retry(&dir, &status)?;
                     if let Some(key) = p.get("key") {
                         next["key"] = key.clone()
                     }

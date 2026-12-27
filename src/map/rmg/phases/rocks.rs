@@ -36,6 +36,12 @@ const ATTEMPTS_MULT: i32 = 5;
 /// Sand-LAT transition span (`sand_lat .. sand_lat + 0x10`).
 const LAT_SPAN: i32 = 0x10;
 
+/// Pick the same family and variant as the RMG painter for authored maps.
+pub fn rock_overlay(sand: bool, draw: u64) -> u8 {
+    let base = if sand { SROCK_BASE } else { TROCK_BASE };
+    (base + (draw % (ROCK_VARIANT_MAX as u64 + 1)) as i32) as u8
+}
+
 /// Phase inputs.
 #[derive(Debug, Clone, Copy)]
 pub struct RockArgs {

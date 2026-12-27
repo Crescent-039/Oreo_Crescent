@@ -5,6 +5,8 @@ use super::*;
 fn task_state(g: &Goal, t: &Task, at: u64) -> &'static str {
     if t.candidate.is_some() {
         "submitted"
+    } else if g.withdrawn() {
+        "closed"
     } else if !g.ready(t) {
         "blocked"
     } else if t.expires > at && t.lease_hash.is_some() {
@@ -53,7 +55,12 @@ fn row(g: &Goal, rev: &str, at: u64) -> Value {
         Phase::Approved => "director.apply",
         Phase::Applied => "complete",
     };
-    json!({"id":g.id,"goal":g.goal,"state":phase,"version":g.version,"updated":g.updated,
+    let (state, next) = if g.withdrawn() {
+        (json!("withdrawn"), "closed")
+    } else {
+        (json!(phase), next)
+    };
+    json!({"id":g.id,"goal":g.goal,"state":state,"version":g.version,"updated":g.updated,
         "base":g.base,"revision":rev,"stale":stale,"candidate":g.candidate,
         "coordinator":g.coordinator,"reviewer":g.reviewer,"done":done,"total":g.tasks.len(),
         "next":next,"job":g.run.as_ref().map(|r|&r.id),"saved":applied && !stale,
@@ -293,7 +300,7 @@ pub(super) fn context(ws: &Workspace, g: &Goal) -> Result<Value> {
         .collect::<Vec<_>>();
     out["tasks"] = json!(tasks);
     out["gates"] = gates(g);
-    if out["stale"] == true
+    if (out["stale"] == true || g.withdrawn())
         && let Some(gates) = out["gates"].as_array_mut()
     {
         for gate in gates {
@@ -308,6 +315,7 @@ pub(super) fn context(ws: &Workspace, g: &Goal) -> Result<Value> {
     out["qualityBaseline"] = json!(g.quality_baseline);
     out["attempt"] = json!(g.run.as_ref().map(|r| r.attempt));
     out["retries"] = json!(g.retries);
+    out["autonomous"] = json!(g.autonomous);
     out["evidence"] = json!(g.evidence);
     out["receipt"] = g.receipt.clone();
     out["review"] = g.review.clone();

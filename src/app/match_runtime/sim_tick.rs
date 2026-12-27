@@ -2809,6 +2809,7 @@ fn advance_one_simulation_frame(
                 &due_commands,
                 tick_lane,
                 FrameResume::None,
+                None,
             );
             Box::new(ThreadedTick {
                 finish,
@@ -2887,6 +2888,7 @@ fn advance_one_simulation_frame(
             &due_commands,
             tick_lane,
             resume,
+            Some(&mut state.external_launch.trial),
         ) {
             Ok(output) => output,
             Err(error) => {
@@ -3037,6 +3039,10 @@ fn advance_one_simulation_frame(
             }
         } else {
             let network = rt.simulation.session().game_mode().is_network();
+            #[cfg(not(target_arch = "wasm32"))]
+            if !network && let Some(trace) = state.external_launch.trial.visit(&rt.simulation) {
+                effects = effects.with_event_observer(trace);
+            }
             match resume.run(rt, &due_commands, tick_lane, &mut effects) {
                 Ok(advanced) => advanced,
                 Err(error) => {
@@ -3243,12 +3249,22 @@ fn run_deferred_tick(
     due_commands: &[crate::sim::command::CommandEnvelope],
     tick_lane: TickLane,
     resume: FrameResume,
+    _trial: Option<&mut crate::app::studio_trial::Recorder>,
 ) -> Result<SimFrameOutput, crate::sim::world::FrameAdvanceError> {
     // Sound plays from the frame tail; replay, the initial save and command
     // logs never reach this path, and a network frame stops at Queue_AI.
     let mut effects = FrameEffects::for_client(deferred)
         .with_trigger_movie_hold(true)
         .with_production_strip(production_visits);
+    // A picture trial pins the visit to this thread, but can still use the
+    // deferred client boundary. Keep its ordinary scheduling and sinks.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(probe) = _trial
+        && !rt.simulation.session().game_mode().is_network()
+        && let Some(trace) = probe.visit(&rt.simulation)
+    {
+        effects = effects.with_event_observer(trace);
+    }
     resume.run(rt, due_commands, tick_lane, &mut effects)
 }
 

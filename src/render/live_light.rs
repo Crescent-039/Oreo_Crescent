@@ -288,13 +288,20 @@ impl LivePlane {
         data.group = Self::bind(device, &self.layout, &data.scene, &data.atlas, &data.normals);
     }
 
-    pub(crate) fn update(&mut self, gpu: &GpuContext, grid: LightGrid, tick: u32) {
+    pub(crate) fn update(
+        &mut self,
+        gpu: &GpuContext,
+        grid: LightGrid,
+        tick: u32,
+        inspect: impl FnOnce(&[[f32; 4]]),
+    ) {
         let mut records = grid.pack(tick);
         let mut rows = records.len().div_ceil(WIDTH) as u32;
         if rows > gpu.device().limits().max_texture_dimension_2d {
             records.clear();
             rows = 1;
         }
+        inspect(&records);
         records.resize(rows as usize * WIDTH, [0.; 4]);
         let data = &mut self.data;
         if rows > data.scene.height() {

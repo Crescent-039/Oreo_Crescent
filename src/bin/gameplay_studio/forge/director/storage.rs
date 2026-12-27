@@ -23,7 +23,7 @@ fn actor_path(dir: &Path, name: &str) -> Result<PathBuf> {
     Ok(transaction::folder(dir, "actors")?.join(format!("{key}.json")))
 }
 
-fn publish(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(super) fn publish(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut temp = tempfile::NamedTempFile::new_in(path.parent().context("missing parent")?)?;
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
@@ -113,7 +113,7 @@ fn board_path(dir: &Path, id: &str) -> Result<PathBuf> {
     Ok(dir.join(format!("{id}.json")))
 }
 
-fn lock(dir: &Path, id: &str) -> Result<File> {
+pub(super) fn lock(dir: &Path, id: &str) -> Result<File> {
     let leaf = format!("{id}.lock");
     if check_path(dir, Path::new(&leaf), true)? {
         ensure!(plain(&dir.join(&leaf))?.is_file(), "invalid goal lock");
@@ -317,11 +317,13 @@ impl Record {
             "conflict: director directory changed"
         );
         if let Some(before) = &self.before {
-            ensure!(
-                &read_bounded(&self.path, MAX_GOAL_BYTES)? == before,
-                "conflict: goal changed outside the coordinator"
-            );
-            replace_file(&self.path, &bytes)?;
+            journal::replace_checked(&self.path, &bytes, || {
+                ensure!(
+                    &read_bounded(&self.path, MAX_GOAL_BYTES)? == before,
+                    "conflict: goal changed outside the coordinator"
+                );
+                Ok(())
+            })?;
         } else {
             publish(&self.path, &bytes)?;
         }

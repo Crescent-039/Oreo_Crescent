@@ -470,6 +470,26 @@ impl UnitMotion {
         Some(next)
     }
 
+    /// Resolve the same ground origin the unit visitor will paint. This runs
+    /// before culling, so do not consult the previous picture's painted anchor
+    /// or register the sample as drawn. Aircraft and rocking hulls require
+    /// additional pose data and retain their usual world-coordinate follow.
+    pub(crate) fn follow_anchor(&self, entity: &ObjectRecord) -> Option<(f32, f32)> {
+        let kind = entity.locomotor.as_ref()?.active_kind();
+        if !matches!(kind, LocomotorKind::Drive | LocomotorKind::Walk) {
+            return None;
+        }
+        let sample = self.sample(entity, EntityDrawBand::Ground, AirPose::default())?;
+        // world_block_corner snaps before zoom, even when the interpolated
+        // pose is fractional. Snap the tracked point before subtracting the
+        // viewport half-size so a fractional zoom cannot toggle a pixel.
+        let [x, y] = self
+            .pose(sample, entity.pose)
+            .screen
+            .map(|v| (v + 0.5).floor());
+        Some((x, y))
+    }
+
     /// The pose drawn this picture. Its hull's ramp tilt moves with its body
     /// (`slope_between`).
     pub(super) fn pose(&self, sample: UnitSample, committed: RenderPose) -> RenderPose {
@@ -600,6 +620,71 @@ mod tests {
         vehicle.locomotor = Some(LocomotorState::for_test_kind(kind));
         vehicle.position.put_location(DriveCoord::cell(10, 10, z));
         vehicle
+    }
+
+    #[test]
+    fn follow_uses_the_drawn_ground_pixel_across_ticks_and_fractional_zooms() {
+        for zoom in [1.0, 1.5, 2.0, 2.3784] {
+            let mut truck = placed_unit("TRUCKB", EntityCategory::Unit, LocomotorKind::Drive, 0);
+            let id = truck.stable_id();
+            let mut motion = UnitMotion::default();
+            let mut point = DriveCoord::cell(10, 11, 0);
+            let mut first = None;
+            let mut intermediate = false;
+            for frame in 10..16 {
+                point.x += 37;
+                truck.position.put_location(point);
+                let record = ObjectRecord::of_test(&truck);
+                for fraction in [0.05, 0.27, 0.51, 0.81] {
+                    motion.begin_draw(frame, Some(fraction), zoom);
+                    let target = motion.follow_anchor(&record).unwrap();
+                    // Looking up a camera target must not mark it visible.
+                    assert_eq!(motion.offset(id), [0.0; 2]);
+                    let sample = motion
+                        .sample(&record, EntityDrawBand::Ground, AirPose::default())
+                        .unwrap();
+                    motion.drawn(id, sample);
+                    motion.commit_presented();
+                    let painted = motion.painted_anchor(id).unwrap();
+                    let pixel = painted.map(|v| (v + 0.5).floor());
+                    intermediate |= pixel != record.pose.screen && pixel != sample.previous.anchor;
+                    assert_eq!(target, (pixel[0], pixel[1]));
+                    let (cx, cy) = crate::app::input::camera::tactical_camera_top_left(
+                        target, 1377.0, 743.0, zoom,
+                    );
+                    let screen = [pixel[0] - cx.round(), pixel[1] - cy.round()];
+                    assert_eq!(*first.get_or_insert(screen), screen);
+                }
+            }
+            assert!(intermediate);
+        }
+    }
+
+    #[test]
+    fn follow_does_not_extrapolate_paused_teleported_or_unseen_units() {
+        let mut motion = UnitMotion::default();
+        let mut truck = placed_unit("TRUCKB", EntityCategory::Unit, LocomotorKind::Drive, 0);
+        let old = ObjectRecord::of_test(&truck);
+        let id = old.stable_id();
+        motion.begin_draw(1, Some(0.5), 2.);
+        let sample = motion
+            .sample(&old, EntityDrawBand::Ground, AirPose::default())
+            .unwrap();
+        motion.drawn(id, sample);
+        motion.commit_presented();
+        truck.position.put_location(DriveCoord::cell(16, 11, 0));
+        let new = ObjectRecord::of_test(&truck);
+        motion.begin_draw(2, Some(0.1), 2.);
+        let target = (new.pose.screen[0], new.pose.screen[1]);
+        assert_eq!(motion.follow_anchor(&new), Some(target));
+        motion.commit_presented(); // no body actually visible in this picture
+        motion.begin_draw(3, Some(0.1), 2.);
+        assert_eq!(motion.follow_anchor(&new), Some(target));
+        motion.begin_draw(3, None, 2.);
+        assert_eq!(motion.follow_anchor(&new), None);
+        let jet = placed_unit("ORCA", EntityCategory::Aircraft, LocomotorKind::Fly, 256);
+        motion.begin_draw(4, Some(0.7), 2.);
+        assert_eq!(motion.follow_anchor(&ObjectRecord::of_test(&jet)), None);
     }
 
     #[test]

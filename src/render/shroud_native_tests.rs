@@ -216,3 +216,71 @@ fn cell_screen_origin_and_bounds_handle_past_map_and_extreme_cameras() {
     assert!(visible_cell_bounds_for(0.0, f32::INFINITY, 640, 360, [60, 30], [4, 4]).is_none());
     assert!(visible_cell_bounds_for(0.0, 3.5e10, 640, 360, [60, 30], [4, 4]).is_none());
 }
+
+#[test]
+#[ignore = "requires GPU and retail assets"]
+fn rounded_front_does_not_reveal_pixels_or_swim_when_panning() {
+    let Some((_, assets)) = crate::rules::retail_ini_fixture::retail_assets() else {
+        return;
+    };
+    let mut names = crate::sim::intern::StringInterner::new();
+    let owner = names.intern("Local");
+    let mut fog = FogState::new(48, 48);
+    for y in 0..48i32 {
+        for x in 0..48i32 {
+            if (x - 22).pow(2) + (y - 22).pow(2) <= 64 {
+                fog.mark_visible_for_owner(owner, x as u16, y as u16);
+            }
+        }
+    }
+    let gpu = crate::render::terrain_draw_gpu_tests::Gpu::new();
+    let decode = |name| {
+        let shp = crate::assets::shp_file::ShpFile::from_bytes(&assets.get(name).unwrap()).unwrap();
+        let (frames, w, h) = extract_shp_brightness(&shp);
+        assert!(
+            feather::floor(&frames, [w, h]).is_some(),
+            "{name} must use the soft profile"
+        );
+        frames
+    };
+    let frames = decode("shroud.shp");
+    decode("fog.shp");
+    let size = [704, 400];
+    let mut plane = ShroudBuffer::new(
+        &gpu.device,
+        &gpu.queue,
+        size,
+        [48, 48],
+        frames,
+        [60, 30],
+        SHROUD_EDGE_LUT,
+    );
+    let mut draw = |dx: i32, soft: bool| {
+        plane.frames.dark = soft.then_some(2);
+        plane.mark_stale();
+        plane.rebuild_submitted(
+            &gpu.device,
+            &gpu.queue,
+            &fog,
+            owner,
+            (-352 + dx) as f32,
+            490.0,
+            size[0],
+            size[1],
+            1.0,
+            None,
+            FogDrawOptions::default(),
+        );
+        plane
+            .read_plane(&gpu.device, &gpu.queue, [0, 0], size)
+            .unwrap()
+    };
+    let raw = draw(0, false);
+    let soft = draw(0, true);
+    assert!(soft.iter().zip(&raw).all(|(a, b)| a <= b));
+    assert!(soft.iter().zip(&raw).filter(|(a, b)| a != b).count() > 1000);
+    let pan = draw(137, true);
+    for (a, b) in soft.chunks_exact(704).zip(pan.chunks_exact(704)) {
+        assert_eq!(&a[137..], &b[..704 - 137]);
+    }
+}

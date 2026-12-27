@@ -2,6 +2,8 @@
 //! observes input packets and script assertions independently. Never inject
 //! platform events (or talk to another window) and never call a spell directly.
 use super::Recorder;
+#[path = "blind_driver.rs"]
+mod blind;
 #[path = "../../bin/gameplay_studio/input_plan.rs"]
 mod input_plan;
 use anyhow::{Context, Result, ensure};
@@ -17,6 +19,10 @@ pub(super) struct Driver {
     pub(super) tick: u32,
     size: [u32; 2],
     steps: Vec<Value>,
+    observation: Value,
+    pilot: blind::Pilot,
+    mailbox: Option<blind::Mailbox>,
+    labels: Option<blind::LabelClock>,
 }
 
 impl Driver {
@@ -30,19 +36,44 @@ impl Driver {
             probe["plugin"].is_null() || probe["plugin"] == plan.plugin,
             "player probe plugin mismatch"
         );
+        let labels = plan
+            .inputs
+            .first()
+            .is_some_and(|e| e.turn.is_some())
+            .then(blind::LabelClock::default);
         Ok(Some(Self {
+            labels,
             plan,
             tick: 0,
             size: [0; 2],
             steps: vec![],
+            observation: Value::Null,
+            pilot: blind::Pilot::default(),
+            mailbox: None,
         }))
     }
 
+    pub(super) fn open_player_port(&mut self, dir: &std::path::Path) -> Result<()> {
+        ensure!(
+            self.plan.inputs.iter().all(|e| e
+                .turn
+                .as_ref()
+                .is_some_and(|t| t.policy == "manual" && t.choice.is_none())),
+            "a live blind plan accepts unscripted turns only"
+        );
+        self.mailbox = Some(blind::Mailbox::new(dir));
+        Ok(())
+    }
+
     pub(super) fn due(&self) -> bool {
-        self.steps
-            .last()
-            .and_then(|s| s["frame"].as_u64())
-            .is_some_and(|at| (1..=3).contains(&u64::from(self.tick).saturating_sub(at)))
+        self.labels
+            .as_ref()
+            .is_some_and(|v| v.changed_at(self.tick))
+            || self
+                .steps
+                .last()
+                .and_then(|s| s["frame"].as_u64())
+                .is_some_and(|at| (1..=3).contains(&u64::from(self.tick).saturating_sub(at)))
     }
     pub(super) fn receipt(&self) -> Value {
         let mut steps = self.steps.clone();
@@ -77,7 +108,12 @@ impl Driver {
             entry["passed"] = json!(ok);
             all &= ok;
         }
-        json!({"passed":all,"size":self.size,"steps":steps,"expected":self.plan.inputs.len()})
+        let mut report =
+            json!({"passed":all,"size":self.size,"steps":steps,"expected":self.plan.inputs.len()});
+        if let Some(clock) = &self.labels {
+            report["clock"] = clock.report();
+        }
+        report
     }
 }
 
@@ -125,6 +161,15 @@ impl Recorder {
         let Some(d) = self.0.as_mut().and_then(|run| run.player.as_mut()) else {
             return Vec::new();
         };
+        let mut widgets = Some(widgets);
+        let mut cached = None;
+        if let Some(clock) = &mut d.labels
+            && clock.ready(d.tick)
+        {
+            let hud = widgets.take().and_then(|f| f());
+            clock.sample(d.tick, hud.as_ref(), size);
+            cached = Some(hud);
+        }
         let Some(step) = d
             .plan
             .inputs
@@ -133,6 +178,7 @@ impl Recorder {
         else {
             return Vec::new();
         };
+        let widgets = || cached.unwrap_or_else(|| widgets.and_then(|f| f()));
         let mut row = json!({"frame":step.frame,"observed":d.tick,"op":step.op,"widget":step.widget,
             "expectedCommand":step.command,"sent":[]});
         let mut events = Vec::new();
@@ -141,7 +187,20 @@ impl Recorder {
         } else if d.tick != step.frame {
             row["error"] = json!("missed_input_frame");
         } else {
-            match edge(step, &d.plan.plugin, size, &mut row, widgets) {
+            let input = if let Some(turn) = &step.turn {
+                blind::decide(
+                    &mut d.pilot,
+                    turn,
+                    widgets(),
+                    &d.observation,
+                    size,
+                    &mut row,
+                    d.mailbox.as_mut(),
+                )
+            } else {
+                edge(step, &d.plan.plugin, size, &mut row, widgets)
+            };
+            match input {
                 Ok(v) => events = v,
                 Err(e) => row["error"] = json!(e.to_string()),
             }
@@ -177,6 +236,25 @@ fn inside(hit: &Value, [px, py]: [i32; 2]) -> bool {
     rect(hit).is_ok_and(|[x, y, w, h]| px >= x && py >= y && px < x + w && py < y + h)
 }
 
+fn on_screen(hit: &Value, size: [u32; 2]) -> Result<bool> {
+    let [x, y, w, h] = rect(hit)?;
+    Ok(w > 0
+        && h > 0
+        && x >= 0
+        && y >= 0
+        && x.saturating_add(w) <= size[0] as i32
+        && y.saturating_add(h) <= size[1] as i32)
+}
+
+// Both the blind pilot and scripted checks read the font-fitted paint result.
+// The source text may include a suffix which never appeared on screen.
+fn visible_caption(hit: &Value) -> Option<&str> {
+    if hit["obscured"] != false {
+        return None;
+    }
+    hit["caption"].as_str().filter(|s| !s.trim().is_empty())
+}
+
 fn resolve(
     e: &Edge,
     plugin: &str,
@@ -197,22 +275,28 @@ fn resolve(
         ensure!(it.next().is_none(), "ambiguous_widget_specify_item");
         Ok(first)
     };
-    let hit = lookup(e.item)?;
+    let Some(hit) = lookup(e.item)? else {
+        ensure!(e.visible == Some(false), "widget_not_visible");
+        return Ok((None, None));
+    };
+    let interactive = hit["interactive"] == true;
+    // Textless decorations have no glyphs to test. The source distinguishes
+    // them from transparent text, for which the projected caption is null.
+    let passive_text = !interactive && hit["world"] != true && hit["text"].is_string();
+    let in_view = on_screen(hit, size)?;
+    let caption = visible_caption(hit);
     if e.visible == Some(false) {
-        ensure!(hit.is_none(), "unexpected_visible_widget");
+        ensure!(
+            passive_text && (!in_view || caption.is_none()),
+            "unexpected_visible_widget"
+        );
         return Ok((None, None));
     }
-    let hit = hit.context("widget_not_visible")?;
     row["hit"] = hit.clone();
-    let [x, y, w, h] = rect(hit)?;
-    ensure!(
-        w > 0 && h > 0 && x >= 0 && y >= 0 && x + w <= size[0] as i32 && y + h <= size[1] as i32,
-        "widget_clipped"
-    );
+    ensure!(in_view, "widget_clipped");
     let point = e.point.unwrap_or(center(hit)?);
     ensure!(inside(hit, point), "point_outside_widget");
     ensure!(hit["world"] != true, "world_label_not_screen_widget");
-    let interactive = hit["interactive"] == true;
     if interactive {
         let top = hits
             .iter()
@@ -229,8 +313,13 @@ fn resolve(
             "widget_not_interactive"
         );
     }
+    if passive_text || e.text.is_some() {
+        ensure!(hit["obscured"] != true, "widget_occluded");
+    }
     if let Some(text) = &e.text {
-        ensure!(hit["text"] == *text, "caption_mismatch")
+        ensure!(caption == Some(text.as_str()), "caption_mismatch")
+    } else if passive_text {
+        ensure!(caption.is_some(), "widget_not_visible");
     }
     let want_enabled = e
         .enabled
@@ -324,4 +413,80 @@ fn key_code(byte: u8) -> Result<KeyCode> {
         b @ b'0'..=b'9' => DIGITS[usize::from(b - b'0')],
         _ => anyhow::bail!("invalid_key"),
     })
+}
+
+#[cfg(all(test, tests_app))]
+mod tests {
+    use super::*;
+
+    fn check(hit: &Value, visible: bool, text: Option<&str>) -> Result<()> {
+        let step: Edge = serde_json::from_value(json!({
+            "op":"check","frame":20,"widget":"hint","visible":visible,"text":text
+        }))?;
+        let hud = json!({"truncated":false,"hits":[hit]});
+        let mut row = json!({});
+        let (point, _) = resolve(&step, "game", &hud, [800, 600], &mut row)?;
+        assert_eq!(point.is_some(), visible);
+        Ok(())
+    }
+
+    fn hint() -> Value {
+        json!({"plugin":"game","id":"hint","rect":[10,12,100,24],"interactive":false,
+            "text":"Move to the bridge","caption":"Move to...","obscured":false})
+    }
+
+    #[test]
+    fn scripted_checks_only_match_visible_painted_captions() {
+        let mut hit = hint();
+        for interactive in [false, true] {
+            hit["interactive"] = json!(interactive);
+            check(&hit, true, Some("Move to...")).unwrap();
+            assert_eq!(
+                check(&hit, true, Some("Move to the bridge"))
+                    .unwrap_err()
+                    .to_string(),
+                "caption_mismatch"
+            );
+            hit["obscured"] = json!(true);
+            assert_eq!(
+                check(&hit, true, Some("Move to..."))
+                    .unwrap_err()
+                    .to_string(),
+                "widget_occluded"
+            );
+            hit["obscured"] = json!(false);
+        }
+    }
+
+    #[test]
+    fn scripted_passive_hint_visibility_tracks_readability_without_text_assertions() {
+        let mut hit = hint();
+        check(&hit, true, None).unwrap();
+        assert_eq!(
+            check(&hit, false, None).unwrap_err().to_string(),
+            "unexpected_visible_widget"
+        );
+        for (field, value, reason) in [
+            ("obscured", json!(true), "widget_occluded"),
+            ("caption", Value::Null, "widget_not_visible"),
+            ("caption", json!("   "), "widget_not_visible"),
+            ("rect", json!([795, 12, 100, 24]), "widget_clipped"),
+        ] {
+            hit = hint();
+            hit[field] = value;
+            assert_eq!(check(&hit, true, None).unwrap_err().to_string(), reason);
+            check(&hit, false, None).unwrap();
+        }
+    }
+
+    #[test]
+    fn scripted_textless_decorations_and_pointer_targets_keep_geometry_checks() {
+        let mut hit = hint();
+        hit["text"] = Value::Null;
+        hit["caption"] = Value::Null;
+        check(&hit, true, None).unwrap();
+        hit["interactive"] = json!(true);
+        check(&hit, true, None).unwrap();
+        assert!(check(&hit, false, None).is_err());
+    }
 }

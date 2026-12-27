@@ -785,6 +785,7 @@ pub(crate) fn unit_visitor<'a>(
     );
     let local_owner = crate::app::input::commands::preferred_local_owner_name(match_state);
     let local_owner_id = local_owner.as_deref().and_then(|o| sim.interner().get(o));
+    let headlight = match_state.ui_modules.as_ref().and_then(|ui| ui.headlight);
     let ignore_visibility = match_state.sandbox_full_visibility;
     let art_reg: Option<&crate::rules::art_data::ArtRegistry> = rules.map(|rules| rules.art());
     // VERA-only, experimental (docs/en/picture-model-art.md): the rules when a
@@ -1737,6 +1738,24 @@ pub(crate) fn unit_visitor<'a>(
                             .match_presentation
                             .unit_motion
                             .drawn(entity.stable_id(), sample);
+                    }
+                    if headlight == Some(entity.stable_id())
+                        && local_owner_id == Some(entity.owner())
+                        && drawn.band == EntityDrawBand::Ground
+                        && entity.is_object_alive()
+                        && entity.health.current() > 0
+                        && pieces.iter().any(|piece| {
+                            piece.instance.draw_state.fx_flags & FX_SHADOW == 0
+                                && piece.instance.alpha > 0.0
+                        })
+                    {
+                        objects.headlight = Some((
+                            entity.stable_id(),
+                            super::super::combat_lights::vehicle_headlight(
+                                drawn.body_point,
+                                render_pose.body,
+                            ),
+                        ));
                     }
                     // Opt-in app measurement of an actually admitted draw-plan object.
                     match_state.match_diagnostics.record_actor_draw(

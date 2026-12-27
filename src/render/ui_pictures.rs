@@ -60,11 +60,13 @@ pub(crate) const ANIMATION_BYTES_MAX: u64 = 64 << 20;
 /// The fastest an animation plays, in percent of its file's speed.
 pub(crate) const SPEED_MAX: u32 = 1000;
 
-/// Whether `name` names a picture file (`.png` or `.webp`, in any case)
+/// Whether `name` names a picture file (`.png`, `.webp` or `.dds`, in any case)
 /// rather than an SHP or a PCX.
 pub(crate) fn is_picture_name(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, extension)| {
-        extension.eq_ignore_ascii_case("png") || extension.eq_ignore_ascii_case("webp")
+        extension.eq_ignore_ascii_case("png")
+            || extension.eq_ignore_ascii_case("webp")
+            || extension.eq_ignore_ascii_case("dds")
     })
 }
 
@@ -290,9 +292,26 @@ pub(crate) struct UiPictures {
     /// with their device ([`Self::forget`]).
     again: Vec<String>,
     sheets: Vec<Sheet>,
+    // Empty in normal play. Digests are taken from the very slice decoded
+    // for this sheet, even when a WebP sibling supplied a missing PNG.
+    #[cfg(not(target_arch = "wasm32"))]
+    receipts: Option<HashMap<String, (String, String)>>,
 }
 
 impl UiPictures {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn observe_uploads(&mut self, active: bool) {
+        if active != self.receipts.is_some() {
+            self.receipts = active.then(HashMap::new);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn uploaded(&self, name: &str) -> Option<(&str, &str)> {
+        let (resolved, hash) = self.receipts.as_ref()?.get(&name.to_ascii_lowercase())?;
+        Some((resolved, hash))
+    }
+
     /// Find the `names` not asked for yet and write each picture found onto
     /// its sheet.
     pub(crate) fn ask(
@@ -429,7 +448,11 @@ impl UiPictures {
     )]
     pub(crate) fn forget(&mut self) {
         let mut again = std::mem::take(&mut self.again);
-        again.extend(std::mem::take(&mut self.known).into_iter().map(|(name, _)| name));
+        again.extend(
+            std::mem::take(&mut self.known)
+                .into_iter()
+                .map(|(name, _)| name),
+        );
         *self = Self {
             again,
             ..Self::default()
@@ -544,6 +567,13 @@ impl UiPictures {
                 if let Some(note) = note {
                     log::warn!("Art={name}: {found}: {note}");
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                if animated && let Some(log) = self.receipts.as_mut() {
+                    log.insert(
+                        name.to_ascii_lowercase(),
+                        (found.to_string(), crate::util::sha256::sha256_hex(bytes)),
+                    );
+                }
                 let [width, height] = loaded.size;
                 let frames = loaded.frames.len();
                 log::info!("Art={name} drawn from {found}: {width}x{height}, {frames} frame(s)");
@@ -571,6 +601,34 @@ impl UiPictures {
         limits: Limits,
         writes: &mut Vec<Write>,
     ) -> Result<(Loaded, Option<String>), String> {
+        if bytes.starts_with(b"DDS ") {
+            let (own, rgba) = crate::assets::picture_file::decode_dds(
+                bytes,
+                u64::from(limits.picture_side).pow(2),
+            )
+            .map_err(|e| e.to_string())?;
+            if own.contains(&0)
+                || own.iter().any(|side| *side > limits.picture_side)
+                || size.is_some_and(|expected| expected != own)
+            {
+                return Err("DDS size exceeds picture limits or differs from the button".into());
+            }
+            let (sheet, origin) = self
+                .place(own, limits)
+                .ok_or("the interface pictures' memory is full")?;
+            writes.push(Write {
+                sheet,
+                origin,
+                size: own,
+                rgba,
+            });
+            let loaded = Loaded {
+                size: own,
+                frames: vec![self.part(sheet, origin, own)],
+                timeline: Timeline::default(),
+            };
+            return Ok((loaded, None));
+        }
         let unreadable = |error: PictureError| format!("it is not readable ({error})");
         let mut stream = FrameStream::new(bytes).map_err(unreadable)?;
         let own = stream.size();
@@ -821,8 +879,8 @@ mod tests {
     }
 
     #[test]
-    fn picture_names_are_png_and_webp_files() {
-        for name in ["win.png", "WIN.PNG", "a.b.webp", "x.WebP"] {
+    fn picture_names_are_png_webp_and_dds_files() {
+        for name in ["win.png", "WIN.PNG", "a.b.webp", "x.WebP", "icon.DDS"] {
             assert!(is_picture_name(name), "{name}");
         }
         for name in ["win.shp", "win.pcx", "png", "win.png.shp", ""] {

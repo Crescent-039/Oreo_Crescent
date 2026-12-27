@@ -1,6 +1,6 @@
 // Tactical A composition into the shared R8 plane: the cell loop
 // (6D7312..6D7532 -> 4801F0 -> 47EFE0 copy / 47F250 fog blend) and then
-// AlphaShapeClass::DrawAll_NoMask 421350. Integer math only; the plane holds
+// AlphaShapeClass::DrawAll_NoMask 421350. The plane holds
 // each native byte as byte/255, which every unorm conversion round-trips.
 
 fn target_clip(pixel: vec2f, size: vec2f) -> vec4f {
@@ -20,21 +20,33 @@ struct CellOutput {
     @builtin(position) position: vec4f,
     @location(0) @interpolate(flat) origin: vec2i,
     @location(1) @interpolate(flat) atlas: vec2i,
+    @location(2) @interpolate(flat) feather: vec2u,
 };
 
 @vertex
 fn vs_cell(@builtin(vertex_index) vertex: u32, @location(0) origin: vec2i,
-           @location(1) atlas: vec2u) -> CellOutput {
+           @location(1) atlas: vec2u, @location(2) feather: vec2u) -> CellOutput {
     var out: CellOutput;
     out.position = target_clip(vec2f(origin) + strip_corner(vertex) * cell.canvas, cell.target_size);
     out.origin = origin;
     out.atlas = vec2i(atlas);
+    out.feather = feather;
     return out;
 }
 
 fn frame_byte(input: CellOutput) -> u32 {
     let local = vec2i(floor(input.position.xy)) - input.origin;
-    return textureLoad(frames, input.atlas + local, 0).r;
+    let byte = textureLoad(frames, input.atlas + local, 0).r;
+    if input.feather.x == 0u || byte > 127u || byte <= input.feather.y { return byte; }
+    // The four vertices are shared with neighbouring cells. A smooth
+    // transition on their weighted coverage rounds the contour across rows.
+    let dx = (f32(local.x) + 0.5 - 30.0) / 60.0;
+    let dy = (f32(local.y) + 0.5) / 30.0;
+    let uv = saturate(vec2f(dy + dx, dy - dx));
+    let corners = unpack4x8unorm(input.feather.x);
+    let rows = mix(corners.xz, corners.yw, uv.x);
+    let shade = smoothstep(0.18, 0.46, mix(rows.x, rows.y, uv.y));
+    return min(byte, u32(round(mix(127.0, f32(input.feather.y), shade))));
 }
 
 // 47EFE0 stores every source byte except the transparent FE.

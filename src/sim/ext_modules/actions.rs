@@ -198,7 +198,11 @@ mod gameplay_visuals;
 const VIOLET_WALLS: i32 = 1047;
 const GAMEPLAY_LIGHT: i32 = 1048;
 const GAMEPLAY_BOLT: i32 = 1049;
-const ATOMIC: [i32; 38] = [
+const DESTROY_BRIDGE: i32 = 1050;
+const REPAIR_BRIDGE: i32 = 1051;
+const ATOMIC: [i32; 40] = [
+    DESTROY_BRIDGE,
+    REPAIR_BRIDGE,
     GAMEPLAY_LIGHT,
     GAMEPLAY_BOLT,
     VIOLET_WALLS,
@@ -789,6 +793,24 @@ impl Run<'_, '_, '_, '_> {
             VIOLET_WALLS => self.violet_walls(target),
             GAMEPLAY_LIGHT => self.gameplay_light(target),
             GAMEPLAY_BOLT => self.gameplay_bolt(target),
+            DESTROY_BRIDGE | REPAIR_BRIDGE => {
+                let point = self.map_cell(target)?;
+                let driver = crate::sim::world::bridge_orchestrator::BridgeDamageDrivers::new(
+                    self.sim,
+                    self.ctx.rules,
+                    self.ctx.frame_effects.reborrow(),
+                );
+                match driver.set_low_bridge(point, kind == REPAIR_BRIDGE) {
+                    Ok(true) => {
+                        self.sim.publish_trigger_effects([
+                            crate::sim::trigger_runtime::TriggerEffect::BridgeStateChanged,
+                        ]);
+                        Ok(0)
+                    }
+                    Ok(false) => status(Status::Refused),
+                    Err(error) => invalid(format!("low bridge {point:?}: {error}")),
+                }
+            }
             SPAWN_ANIM => self.spawn_anim(target),
             DETONATE_WEAPON => self.detonate_weapon(target),
             TELEPORT => self.teleport(target),

@@ -4,6 +4,8 @@ use super::*;
 use content::{Image, SINGLE, role_kind, safe};
 use index::Graph;
 use std::fs::OpenOptions;
+mod recovery;
+pub(super) use recovery::{checked_journal, reconcile};
 
 pub(super) fn folder(root: &Path, leaf: &str) -> Result<PathBuf> {
     content::name(leaf)?;
@@ -197,22 +199,23 @@ pub(super) fn commit_checked(
     Ok(json!({"revision":next,"undo":key,"files":paths}))
 }
 pub(super) fn undo(ws: &Workspace, p: &Value) -> Result<Value> {
+    undo_with_prepare(ws, field(p, "base")?, field(p, "undo")?, || Ok(()))
+}
+
+/// Publish rollback intent under the writer lock only after validating the
+/// complete candidate and restore set. A rejected preflight must never turn
+/// an existing mix of before/after images into an interrupted write.
+pub(super) fn undo_with_prepare(
+    ws: &Workspace,
+    candidate: &str,
+    key: &str,
+    prepared: impl FnOnce() -> Result<()>,
+) -> Result<Value> {
     let _lock = lock(ws)?;
-    let a = snapshot(ws, field(p, "base")?)?;
-    let key = field(p, "undo")?;
+    let a = snapshot(ws, candidate)?;
+    let (dir, j) = recovery::journal(ws, key)?;
     ensure!(
-        key.len() == 64 && key.bytes().all(|c| c.is_ascii_hexdigit()),
-        "invalid undo ID"
-    );
-    let root = home(ws)?;
-    let path = Path::new("history").join(key);
-    check_path(&root, &path, false)?;
-    let dir = root.join(path);
-    let raw = read_bounded(&dir.join("journal.json"), 1 << 20)?;
-    ensure!(sha256_hex(&raw) == key, "journal mismatch");
-    let j: Value = serde_json::from_slice(&raw)?;
-    ensure!(
-        j["project"] == ws.name && j["next"] == a.revision(),
+        j["next"] == candidate,
         "conflict: only undo the matching revision"
     );
     let mut b = a.clone();
@@ -224,11 +227,7 @@ pub(super) fn undo(ws: &Workspace, p: &Value) -> Result<Value> {
             entry["after"] == sha256_hex(next),
             "conflict: {name} no longer matches"
         );
-        if !entry["before"].is_null() {
-            let prior = Path::new("before").join(name);
-            check_path(&dir, &prior, false)?;
-            let data = read_bounded(&dir.join(prior), SINGLE)?;
-            ensure!(entry["before"] == sha256_hex(&data), "backup mismatch");
+        if let Some(data) = recovery::previous(&dir, name, entry)? {
             b.files.insert(name.clone(), data.into());
         } else {
             b.files.remove(name);
@@ -250,7 +249,8 @@ pub(super) fn undo(ws: &Workspace, p: &Value) -> Result<Value> {
     // a restored version need not be a valid release candidate.
     let diagnostic = b.check(ws).err().map(|e| format!("{e:#}"));
     paths.sort_by_key(|k| !k.ends_with("/plugin.toml"));
-    snapshot(ws, field(p, "base")?)?;
+    snapshot(ws, candidate)?;
+    prepared()?;
     write_set(ws, &a, &b, &paths).with_context(|| format!("undo {key}"))?;
     if let Err(err) = snapshot(ws, field(&j, "base")?) {
         rollback(ws, &b, &a, &paths).with_context(|| format!("undo failed, see journal {key}"))?;

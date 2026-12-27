@@ -1537,7 +1537,8 @@ impl App {
         // Client extension modules (`ui.wasm`): their events and render call
         // follow the frame's service, so the picture judged below shows what
         // they changed and their console lines join this frame's messages.
-        crate::app::ui_modules::render_frame(state);
+        use crate::app::ui_modules::{HudPass, render_frame};
+        render_frame(state, HudPass::Render);
         #[cfg(not(target_arch = "wasm32"))]
         if state.external_launch.trial.controls_active() {
             use super::input::{dispatch, keyboard};
@@ -1555,8 +1556,9 @@ impl App {
                         .match_state
                         .ui_modules
                         .as_ref()
-                        .map(|ui| ui.trial_widgets())
+                        .map(|ui| ui.trial_widgets(&state.renderer.bit_font))
                 });
+            let injected = !events.is_empty();
             for action in events {
                 match action {
                     Action::Cursor([x, y]) => {
@@ -1598,6 +1600,9 @@ impl App {
                         state.external_launch.trial.selection(count, min);
                     }
                 }
+            }
+            if injected {
+                render_frame(state, HudPass::DeliverTrialInput);
             }
         }
         // Native polls timed pause before Logic, then Manage55DDA5 afterwards.

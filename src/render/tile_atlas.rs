@@ -55,6 +55,7 @@ pub struct TileAtlas {
     /// experimental: the HD twin's binding while [`Self::bind_hd_twin`] has
     /// it on.
     pub zdepth_bind_group: wgpu::BindGroup,
+    pub(crate) landscape: Option<super::landscape::Landscape>,
     /// Tile key → UV rectangle + rendering metadata. Lookup-only: the
     /// terrain instance build reads it for every visible cell each draw.
     uv_map: LookupMap<TileKey, TileUV>,
@@ -125,10 +126,8 @@ impl TileAtlas {
         images: &HashMap<TileKey, TileImage>,
         mixed: [Option<TilesetBounds>; 4],
         grid: &crate::map::terrain::TerrainGrid,
-    ) {
-        let Some(layout) = batch.water_material_layout() else {
-            return;
-        };
+    ) -> Option<wgpu::TextureView> {
+        let layout = batch.water_material_layout()?;
         let is_bridge = |tile_id: u16| {
             mixed[2..].iter().flatten().any(|bounds| {
                 tile_id
@@ -185,6 +184,7 @@ impl TileAtlas {
                 resource: wgpu::BindingResource::TextureView(&view),
             }],
         }));
+        Some(view)
     }
 
     /// Number of tiles in the atlas.
@@ -222,6 +222,7 @@ pub fn build_atlas(
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             shore_depth: None,
             mixed_water: Default::default(),
+            landscape: None,
             hd: None,
         };
     }
@@ -342,6 +343,7 @@ pub fn build_atlas(
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         shore_depth: None,
         mixed_water: Default::default(),
+        landscape: None,
         hd,
     }
 }

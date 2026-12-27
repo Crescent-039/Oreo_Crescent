@@ -46,6 +46,8 @@ pub(crate) struct MatchPresentationState {
     /// building and fogged-object visitors fill it over the shared match.
     pub(crate) zshape_skips: std::cell::RefCell<crate::render::zshape_skips::ZShapeSkips>,
     pub(crate) tile_atlas: Option<TileAtlas>,
+    // Device recovery rebuilds the optional surface with the same recipe.
+    pub(crate) landscape_style: Option<crate::render::landscape::LandscapeProfile>,
     /// BUILDNGZ.SHA z-shape bound at group 2 of the Z-writing building draw.
     pub(crate) building_zshape: Option<crate::render::building_zshape::BuildingZShape>,
     pub(crate) unit_atlas: Option<UnitAtlas>,

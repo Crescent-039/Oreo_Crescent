@@ -293,6 +293,9 @@ pub trait FrameClient {
     fn production_request_cleared(&mut self, _type_id: crate::sim::intern::InternedId) {}
 }
 
+mod observation;
+pub use observation::{FrameObserver, ObservedDamage, ObservedDetonation, ReceivedDamage};
+
 /// Read-only evidence for offline tools. Never serialized, consumed by the
 /// simulation or forwarded as gameplay input.
 #[derive(Clone, Copy, Debug)]
@@ -324,7 +327,7 @@ pub struct FrameEffects<'a> {
     selection_voice_suppressed: bool,
     network_commands: Option<&'a mut dyn NetworkCommandBoundary>,
     before_logic: Option<&'a mut dyn FnMut(&Simulation)>,
-    observation: Option<&'a mut dyn FnMut(ObservedEvent)>,
+    observation: Option<&'a mut dyn FrameObserver>,
     local_order: Option<&'a mut dyn FnMut(&CommandEnvelope, Result<(), CommandRefusal>)>,
     command_applied: Option<&'a mut dyn FnMut(&Simulation, &CommandRecord, bool)>,
     bounty_text:
@@ -567,7 +570,7 @@ impl<'a> FrameEffects<'a> {
     }
 
     /// Frame-local capture, with no gameplay object or mutable reference escaping.
-    pub fn with_event_observer(self, callback: &'a mut dyn FnMut(ObservedEvent)) -> Self {
+    pub fn with_event_observer(self, callback: &'a mut dyn FrameObserver) -> Self {
         Self {
             observation: Some(callback),
             ..self
@@ -576,9 +579,14 @@ impl<'a> FrameEffects<'a> {
     pub(crate) fn observing_events(&self) -> bool {
         self.observation.is_some()
     }
+    pub(crate) fn observe_damage(&mut self, phase: ObservedDamage<'_>) {
+        if let Some(observer) = self.observation.as_deref_mut() {
+            observer.damage(phase);
+        }
+    }
     pub(crate) fn observe_event(&mut self, v: &crate::sim::ext_modules::ModuleEvent) {
         if let Some(f) = self.observation.as_deref_mut() {
-            f(ObservedEvent {
+            f.event(ObservedEvent {
                 kind: v.kind,
                 subject: v.subject,
                 other: v.other,

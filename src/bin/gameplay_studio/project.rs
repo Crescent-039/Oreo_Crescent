@@ -16,8 +16,11 @@ use vera20k_core::sim::gameplay_sdk::{Manifest, check::validate_directory};
 pub(super) mod forge;
 #[path = "preview.rs"]
 mod preview;
+#[path = "resolution.rs"]
+mod resolution;
 #[path = "scenario.rs"]
 mod scenario;
+use resolution::LaunchSize;
 
 const LIMIT: usize = 256 * 1024;
 const AUTHORING: &str = "studio.json";
@@ -642,11 +645,13 @@ impl Workspace {
             struct Play {
                 revision: String,
                 map: String,
+                #[serde(default)]
+                size: LaunchSize,
             }
             let req: Play = serde_json::from_slice(body)?;
             ensure!(req.revision == doc.revision, "项目已更新，请重新读取后试玩");
             self.staged_check(&doc)?;
-            return self.launch(&doc, &req.map, None);
+            return self.launch(&doc, &req.map, preview::Launch::Map(req.size));
         }
         if path == "/api/open" {
             return Ok(self.response(doc));

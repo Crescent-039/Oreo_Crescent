@@ -138,3 +138,36 @@ fn quality_reference_cannot_be_silently_omitted_or_replaced() -> Result<()> {
     assert!(select_baseline(&pinned, Some(&other)).is_err());
     Ok(())
 }
+
+#[test]
+fn blind_survey_is_observational_and_cannot_choose_the_solution() {
+    let map = "project/test.map";
+    let mut plan = profile::example(map);
+    let original = Profile::parse(plan.clone()).unwrap();
+    assert!(
+        serde_json::to_value(&original)
+            .unwrap()
+            .get("blindSurveys")
+            .is_none()
+    );
+    plan["blindSurveys"] = json!({(map):{"frames":1860,"start":12,"interval":50,
+        "markers":["送达"],"focus":["CARGO"],"destination":[8,8,9,9]}});
+    let survey = Profile::parse(plan.clone()).unwrap();
+    assert_eq!(survey.blind_surveys[map]["markers"][0], "送达");
+    for (key, v) in [
+        ("policy", json!("rush")),
+        ("inputs", json!([])),
+        ("commands", json!([])),
+        ("id", json!("bypass")),
+        ("seed", json!(2147483648u32)),
+        ("marker", json!("misspelled")),
+        ("interval", json!(5)),
+        ("destination", json!([10, 11, 0, 0])),
+        ("focus", json!(["a/b"])),
+        ("markers", json!([" "])),
+    ] {
+        let mut bad = plan.clone();
+        bad["blindSurveys"][map][key] = v;
+        assert!(Profile::parse(bad).is_err(), "unexpectedly accepted {key}");
+    }
+}

@@ -199,6 +199,7 @@ impl SavedMapMetadata {
                 identity: source.clone(),
                 bundled_ice: false,
                 show_fps: basic.show_fps,
+                landscape: None,
             },
             basic: basic.clone(),
             ranking: ranking.clone(),
@@ -213,6 +214,15 @@ impl SavedMapMetadata {
             radar_pause_credit,
             static_sounds: Vec::new(),
         }
+    }
+
+    pub fn with_landscape(mut self, style: Option<&crate::map::landscape::Surface>) -> Self {
+        self.source.landscape = style.cloned();
+        self
+    }
+
+    pub fn landscape(&self) -> Option<&crate::map::landscape::Surface> {
+        self.source.landscape.as_ref()
     }
 
     /// The audio owner's static-sound nodes at the save boundary.
@@ -280,6 +290,10 @@ struct SavedMapSource {
     bundled_ice: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     show_fps: Option<bool>,
+    /// Only the current map can select a surface. The merged rules INI
+    /// cannot tell us whether some other layer supplied the same keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    landscape: Option<crate::map::landscape::Surface>,
 }
 
 /// Source identity already has a tagged diagnostic JSON representation. Keep
@@ -308,6 +322,7 @@ mod source_identity {
                 identity: crate::map::source::LoadedMapSource::LegacyFallback { label: json },
                 bundled_ice: false,
                 show_fps: None,
+                landscape: None,
             });
         }
         serde_json::from_str(&json).map_err(serde::de::Error::custom)
@@ -354,6 +369,12 @@ mod tests {
             sound_id: "OILDERRICKLOOP".into(),
             coordinate: [5 * 256 + 128, 7 * 256 + 128, -104],
         };
+        let style = crate::map::landscape::Surface {
+            biome: crate::map::landscape::Biome::Coast,
+            seed: 1742,
+            weather: crate::map::landscape::Weather::Seasons,
+            ..Default::default()
+        };
         let saved = SavedScenarioResourcesRef::capture(
             &resources,
             owner.saved_scenario_rules().unwrap(),
@@ -382,6 +403,7 @@ mod tests {
                 [-1, -1],
                 false,
             )
+            .with_landscape(Some(&style))
             .with_static_sounds(vec![ambient.clone()]),
         );
         // Exercise the production borrowed writer against the owning reader.
@@ -394,6 +416,7 @@ mod tests {
             !restored.map().uses_bundled_ice(),
             "only the map can opt into VERA ice"
         );
+        assert_eq!(restored.map().landscape(), Some(&style));
         assert_eq!(restored.map().map_hash(), 123);
         assert_eq!(restored.map().static_sounds(), [ambient]);
         assert_eq!(restored.terrain().dimensions(), (3, 3));

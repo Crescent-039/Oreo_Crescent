@@ -153,6 +153,18 @@ pub(super) fn place_starts(map: &mut MapFile, s: &Recipe) -> Result<()> {
     for slot in 0..s.players {
         let [x, y] = if let Some(points) = &s.starts {
             points[slot as usize]
+        } else if s.landform.as_ref().is_some_and(|f| f.river.is_some()) {
+            // Alternate banks. A slot always has a flat square behind the approaches.
+            let cx = (h.width + h.height) as i32 / 2;
+            let m = h.local_width.min(h.local_height) as i32;
+            let bank = i32::from(slot) % 2;
+            let count = (n + 1 - bank) / 2;
+            let row = i32::from(slot) / 2;
+            let dy = (2 * row + 1 - count) * (m / 4) / (count - 1).max(1);
+            [
+                (cx + (2 * bank - 1) * (m * 9 / 20)) as u16,
+                (cx - 1 + dy) as u16,
+            ]
         } else {
             // Diamond ring in world axes. Integer interpolation avoids
             // cross-platform rounding of trigonometric functions.
@@ -801,4 +813,25 @@ pub(super) fn edit_layout(
         );
     }
     Ok(())
+}
+
+/// Keep erosion and automatic cliffs away from authored object foundations.
+pub(super) fn reservations(s: &Recipe, stock: &Catalog) -> Result<Vec<[i32; 4]>> {
+    let mut out = Vec::new();
+    for d in &s.deposits {
+        ensure!((1..=12).contains(&d.radius), "ore radius must be 1..12");
+        let [x, y] = d.at.map(i32::from);
+        let r = i32::from(d.radius) + 1;
+        out.push([x - r, y - r, x + r, y + r]);
+    }
+    for o in &s.objects {
+        let [x, y] = o.at.map(i32::from);
+        let [w, h] = o
+            .footprint
+            .or_else(|| stock.foundation(&o.name))
+            .unwrap_or([1, 1]);
+        ensure!(w <= 32 && h <= 32, "oversized footprint");
+        out.push([x - 1, y - 1, x + i32::from(w), y + i32::from(h)]);
+    }
+    Ok(out)
 }

@@ -26,6 +26,20 @@ const MAX_RECIPES: usize = 128;
 const SINGLE: usize = 96 << 20;
 const TOTAL: usize = 256 << 20;
 
+/// Binding and production share the same constrained format readers.
+pub(super) fn inspect_binding(file: &str, bytes: &[u8]) -> Result<Value> {
+    let format = ext(file);
+    let details = formats::inspect(&format, bytes)?;
+    if matches!(format.as_str(), "png" | "webp" | "dds") {
+        let size: [u32; 2] = serde_json::from_value(details["size"].clone())?;
+        ensure!(
+            size.iter().all(|n| (1..=4096).contains(n)) && details["visiblePixels"] != 0,
+            "HUD image exceeds the 4096 px side limit or is fully transparent"
+        );
+    }
+    Ok(details)
+}
+
 pub(super) fn describe() -> Value {
     json!({
         "version":1,"manifest":"Assets/recipes.json","formats":FORMATS,

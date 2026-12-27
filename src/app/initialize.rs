@@ -1319,6 +1319,7 @@ impl App {
                                 relation_color_generation: 0,
                                 lighting: Default::default(),
                                 tile_atlas: None,
+                                landscape_style: None,
                                 unit_atlas: None,
                                 palette_set: None,
                                 surface_palette: Default::default(),

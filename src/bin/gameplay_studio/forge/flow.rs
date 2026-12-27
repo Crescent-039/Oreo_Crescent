@@ -2,6 +2,7 @@
 //! projection, and only the owner of the actual match can settle an attempt.
 use super::*;
 use definition::Campaign;
+use preview::Launch;
 use storage::Slot;
 
 mod definition;
@@ -170,15 +171,24 @@ pub(crate) fn run(ws: &Workspace, op: &str, p: &Value) -> Result<Value> {
         "play" => {
             object(p, "version slot? frames? inputs?")?;
             let count = number(p, "frames", 1, 3600, 600)? as u32;
-            runner::play(ws, p, Some(count))
+            runner::play(ws, p, Launch::Test(count))
         }
         // Local Slint entry only. No RPC method maps to this branch.
         "start" => {
-            object(p, "version slot?")?;
+            object(p, "version slot? size?")?;
             runner::start(ws, p)
         }
         _ => bail!("unsupported flow operation"),
     }
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct WorkerInput {
+    version: String,
+    slot: String,
+    #[serde(default)]
+    size: LaunchSize,
 }
 
 /// A private Studio process holds the game handle until the real exit,
@@ -187,16 +197,10 @@ pub(crate) fn worker(ws: &Workspace) -> Result<Value> {
     let mut body = Vec::new();
     std::io::stdin().take(4097).read_to_end(&mut body)?;
     ensure!(body.len() <= 4096, "flow request exceeds limit");
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Input {
-        version: String,
-        slot: String,
-    }
-    let input: Input = serde_json::from_slice(&body)?;
+    let input: WorkerInput = serde_json::from_slice(&body)?;
     runner::play(
         ws,
         &json!({"version":input.version,"slot":input.slot}),
-        None,
+        Launch::Campaign(input.size),
     )
 }

@@ -94,6 +94,7 @@ impl<H: FnMut(Value) -> Result<Value>> Menu<H> {
                 let mut p = json!({"slot":self.desk.slot,"version":flow["version"]});
                 if action == "start" {
                     ensure!(flow["canPlay"] == true, "无法启动当前关卡");
+                    p["size"] = json!(appearance::size(w.global::<LaunchDisplay>()));
                     return self.send(w, "flow.start", p);
                 }
                 p["action"] = json!(action);
@@ -179,8 +180,17 @@ impl<H: FnMut(Value) -> Result<Value>> Menu<H> {
 }
 
 pub fn play_campaign(host: impl FnMut(Value) -> Result<Value> + 'static) -> Result<()> {
-    let w = CampaignWindow::new()?;
+    let (w, _poll) = create_campaign(host)?;
     crate::appearance::install(w.global::<crate::Theme>());
+    appearance::install_resolution(w.global::<LaunchDisplay>());
+    w.run()?;
+    Ok(())
+}
+
+pub(crate) fn create_campaign(
+    host: impl FnMut(Value) -> Result<Value> + 'static,
+) -> Result<(CampaignWindow, slint::Timer)> {
+    let w = CampaignWindow::new()?;
     let mut desk = Desk::new();
     desk.page = "play".into();
     let mut menu = Menu {
@@ -216,6 +226,5 @@ pub fn play_campaign(host: impl FnMut(Value) -> Result<Value> + 'static) -> Resu
             }
         },
     );
-    w.run()?;
-    Ok(())
+    Ok((w, poll))
 }

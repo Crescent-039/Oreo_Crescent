@@ -1,5 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
-slint::slint! { #[edition = "1.19"] export { CampaignWindow, Editor, StartupError, Theme, Item, Field, Tile, Link, WorkView, WorkRow } from "editor.slint"; }
+slint::slint! { #[edition = "1.19"] export { CampaignWindow, Editor, StartupError, Theme, LaunchDisplay, Item, Field, Tile, Link, WorkView, WorkRow } from "editor.slint"; }
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, ModelRc, VecModel};
@@ -12,6 +12,8 @@ use std::{
 mod appearance;
 mod graph;
 mod present;
+#[path = "../../src/bin/gameplay_studio/resolution.rs"]
+mod resolution;
 mod workbench;
 pub use workbench::play_campaign;
 type Host = Box<dyn FnMut(&str, Value) -> Result<Value>>;
@@ -306,6 +308,7 @@ impl Studio {
     ) {
         self.dialog = key.into();
         w.set_trial_list(key == "trial");
+        w.set_map_list(key == "map");
         self.options = entries;
         w.set_options(model(self.options.clone()));
         w.set_alert("".into());
@@ -377,11 +380,16 @@ impl Studio {
     }
     fn start(&mut self, w: &Editor, map: &str) -> Result<()> {
         ensure!(!self.running, "已有正在进行的试玩，请先结束这局。");
-        (self.host)("play", json!({"revision":self.base["revision"],"map":map}))?;
+        let size = appearance::size(w.global::<LaunchDisplay>());
+        (self.host)(
+            "play",
+            json!({"revision":self.base["revision"],"map":map,"size":size}),
+        )?;
         self.running = true;
         self.map = map.to_owned();
         w.set_running(true);
-        w.set_feedback(format!("试玩中    /    {map}").into());
+        let [width, height] = size.pixels();
+        w.set_feedback(format!("试玩中    /    {width} × {height}    /    {map}").into());
         Ok(())
     }
 
@@ -429,7 +437,7 @@ impl Studio {
             match id.as_str() {
                 "ok" => {}
                 "note-goal" | "note-next" | "job-stop" | "prod-apply" | "prod-undo"
-                | "prod-region" => return self.desk_confirm(w, &id, v),
+                | "prod-region" | "terrain-value" | "desk-frame" => return self.desk_confirm(w, &id, v),
                 "quit" => {
                     self.pending.clear();
                     w.hide()?;
@@ -952,6 +960,7 @@ pub fn show_startup_error(message: &str) -> Result<()> {
 pub fn open(host: impl FnMut(&str, Value) -> Result<Value> + 'static) -> Result<()> {
     let (window, _poll) = create(host)?;
     appearance::install(window.global::<Theme>());
+    appearance::install_resolution(window.global::<LaunchDisplay>());
     window.run()?;
     Ok(())
 }

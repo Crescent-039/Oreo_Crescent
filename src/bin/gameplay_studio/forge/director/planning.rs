@@ -393,6 +393,14 @@ fn coverage(img: &Image, p: &Value) -> Result<(bool, Vec<Value>)> {
 }
 
 pub(super) fn create(s: &Service, dir: &Path, p: &Value) -> Result<Value> {
+    let mut goal = prepare(s, dir, p)?;
+    Record::create(dir, &mut goal)?;
+    board::context(&s.ws, &goal)
+}
+
+// Roadmaps must commit the owning batch before this goal becomes claimable.
+// Both entry points still validate the same inputs and immutable edit blobs.
+pub(super) fn prepare(s: &Service, dir: &Path, p: &Value) -> Result<Goal> {
     let coordinator_hash = storage::authenticate(dir, p)?;
     let reviewer = field(p, "reviewer")?;
     let reviewer_hash = storage::identity(dir, reviewer)?;
@@ -445,7 +453,7 @@ pub(super) fn create(s: &Service, dir: &Path, p: &Value) -> Result<Value> {
     } else {
         None
     };
-    let mut goal = Goal {
+    let goal = Goal {
         schema: 1,
         id: sessions::id()?,
         project: s.ws.name.clone(),
@@ -469,6 +477,11 @@ pub(super) fn create(s: &Service, dir: &Path, p: &Value) -> Result<Value> {
         baseline,
         quality_baseline,
         retries: number(p, "retries", 0, 2, 0)?,
+        autonomous: p
+            .get("autonomous")
+            .map(|v| v.as_bool().context("autonomous must be boolean"))
+            .transpose()?
+            .unwrap_or(true),
         quality,
         test_plan,
         tasks: tasks(s, dir, p, &image)?,
@@ -485,8 +498,7 @@ pub(super) fn create(s: &Service, dir: &Path, p: &Value) -> Result<Value> {
         history: vec![],
     };
     transaction::snapshot(&s.ws, base)?;
-    Record::create(dir, &mut goal)?;
-    board::context(&s.ws, &goal)
+    Ok(goal)
 }
 
 fn deadline(p: &Value) -> Result<u64> {

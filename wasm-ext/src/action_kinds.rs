@@ -77,6 +77,7 @@ pub const ATOMIC_ACTIONS: &[&str] = &[
     "VioletWalls",
     // Typed visual-only cues, using object references or map cells.
     "GameplayLight", "GameplayBolt",
+    "DestroyBridge", "RepairBridge",
 ];
 
 /// An action kind's ID by name, ASCII case-insensitive.

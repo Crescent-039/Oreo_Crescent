@@ -80,9 +80,8 @@ fn dispatch(s: &mut Service, raw: &[u8], token: Option<&str>) -> Option<Value> {
         Err(_) => return Some(error(&Value::Null, -32700, "invalid JSON")),
     };
     // Check before even dispatching status. Do not echo request data here.
-    if let Some(secret) = token
-        && v["token"].as_str() != Some(secret)
-    {
+    let guest = token.is_some_and(|secret| v["token"].as_str() != Some(secret));
+    if guest && !blind::permits(s, v["token"].as_str(), v["method"].as_str()) {
         return Some(error(&Value::Null, -32001, "unauthorized"));
     }
     let params = v
@@ -110,6 +109,13 @@ fn dispatch(s: &mut Service, raw: &[u8], token: Option<&str>) -> Option<Value> {
     } else {
         match s.call(method, &params) {
             Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
+            // Never give a guest a path, a validation trace, a project name or
+            // command details, including on malformed or stale turns.
+            Err(_) if guest => error(
+                id,
+                -32000,
+                "unavailable action or stale turn, refresh blind.observe",
+            ),
             Err(e) => {
                 let msg = format!("{e:#}");
                 let code = if e
@@ -187,6 +193,7 @@ fn pipe(s: &mut Service, mut input: impl BufRead, mut out: impl Write) -> Result
 }
 pub(crate) fn run(entry: Entry, ws: Workspace, data: Option<PathBuf>) -> Result<Option<Value>> {
     let mut s = Service::new(ws, data);
+    s.persistent = !matches!(entry, Entry::Once(_));
     match entry {
         Entry::Once(p) => {
             let mut raw = Vec::new();

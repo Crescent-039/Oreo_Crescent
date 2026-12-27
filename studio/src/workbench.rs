@@ -9,6 +9,9 @@ mod play;
 mod player;
 mod production;
 mod reports;
+mod research;
+#[cfg(test)]
+pub(super) use player::create_campaign;
 pub use player::play_campaign;
 mod view;
 use view::*;
@@ -30,7 +33,10 @@ pub(super) struct Desk {
     baseline: String,
     proof_base: String,
     last_edit: Value,
+    composer: production::Composer,
     note_goal: String,
+    lab_map: String,
+    plan_id: String,
     overview: Value,
     info: Value,
     compare: Value,
@@ -54,7 +60,14 @@ impl Desk {
             ..Default::default()
         }
     }
-    fn navigate(&mut self, page: &str, sub: &str, w: &Editor) {
+    fn set_location(&mut self, page: &str, sub: &str) {
+        // Plans, repairs and blind runs share an "items" key with incompatible
+        // schemas. Never let a new page act on the previous tab's snapshot.
+        if (self.page != page || self.sub != sub)
+            && let Some(data) = self.overview.as_object_mut()
+        {
+            data.remove("lab");
+        }
         if self.page != page {
             self.manual_refresh = false;
             self.search.clear();
@@ -63,6 +76,9 @@ impl Desk {
         }
         self.page = page.into();
         self.sub = sub.into();
+    }
+    fn navigate(&mut self, page: &str, sub: &str, w: &Editor) {
+        self.set_location(page, sub);
         self.select("", w);
         self.reload = true;
         w.invoke_desk_first();
@@ -92,6 +108,22 @@ impl Desk {
             generation: self.generation,
         });
         Ok(())
+    }
+    fn fail_overview(&mut self, message: &str) {
+        self.overview = json!({"indexError":message});
+        // A complete RPC failure is different from a partial index error.
+        // Only the active research request has failed in this snapshot.
+        if self.page == "research" {
+            self.overview["lab"] = json!({"error":message});
+        }
+    }
+    fn refresh_error(&self) -> Option<&str> {
+        let data = self.data();
+        data["lab"]["error"]
+            .as_str()
+            .or_else(|| data["indexError"].as_str())
+            .or_else(|| data["flow"]["error"].as_str())
+            .or_else(|| data["content"]["error"].as_str())
     }
     fn data(&self) -> &Value {
         &self.overview
@@ -176,6 +208,7 @@ impl Desk {
                 )
             }
             "quality" => ("成品交付验收", self.quality_steps()?),
+            "blind" | "replay" | "capture" => self.research_recipe(kind, arg)?,
             "navigation" => {
                 let policy = &self.data()["control"];
                 ensure!(
@@ -292,7 +325,7 @@ impl Studio {
                 self.desk.next = Some(now + Duration::from_secs(10));
                 if q.method == "overview" {
                     self.desk.manual_refresh = false;
-                    self.desk.overview = json!({"indexError":err});
+                    self.desk.fail_overview(err);
                     if w.get_desk() {
                         w.set_feedback(format!("请检查项目    ·    {err}").into());
                         self.draw_desk(w);
@@ -313,6 +346,22 @@ impl Studio {
                         for (k, row) in v.as_object().context("工作台数据格式无效")? {
                             merged[k] = row.clone()
                         }
+                        let stamp = &v["researchStamp"];
+                        if fresh
+                            && q.args["live"] == true
+                            && !stamp.is_null()
+                            && *stamp != self.desk.data()["researchStamp"]
+                        {
+                            self.desk.reload = true;
+                        }
+                        if fresh
+                            && q.args["live"] == false
+                            && q.args["repair"].as_str().is_some_and(|id| {
+                                self.desk.selected.strip_prefix("fix/") == Some(id)
+                            })
+                        {
+                            self.desk.info = v["repairDetail"].clone();
+                        }
                         let during = self.desk.flow()["running"] == true;
                         let active = self.desk.data()["jobs"]["active"].as_u64().unwrap_or(0);
                         let changed = merged != self.desk.overview;
@@ -331,12 +380,7 @@ impl Studio {
                             } else if let Some(note) = self.desk.job_notice(&prior) {
                                 w.set_feedback(note.into());
                             } else if refreshed {
-                                let data = self.desk.data();
-                                let error = data["indexError"]
-                                    .as_str()
-                                    .or_else(|| data["flow"]["error"].as_str())
-                                    .or_else(|| data["content"]["error"].as_str());
-                                if let Some(err) = error {
+                                if let Some(err) = self.desk.refresh_error() {
                                     w.set_feedback(format!("请检查项目    ·    {err}").into());
                                 } else {
                                     w.set_feedback(
@@ -392,7 +436,10 @@ impl Studio {
                     "pack.menu" => {
                         w.set_feedback("已启动独立战役窗口    ·    使用成品包专属进度".into());
                     }
-                    "job.status" | "catalog.query" | "pack.details" if fresh => {
+                    "job.status" | "catalog.query" | "pack.details" | "research.capture"
+                    | "repair.status" | "blind.report" | "provenance.assets"
+                        if fresh =>
+                    {
                         self.desk.info = v.clone();
                     }
                     "pack.diff" if fresh => {
@@ -444,6 +491,19 @@ impl Studio {
         {
             let d = &self.desk;
             let mut args = json!({"section":d.page,"slot":d.slot,"live":!d.reload && d.busy()});
+            if d.page == "research" || d.page == "home" {
+                args["plan"] = json!(d.plan_id);
+                if d.page == "research" {
+                    args["tab"] = json!(d.research_tab());
+                    if let Some(id) = d.selected.strip_prefix("fix/") {
+                        args["repair"] = json!(id);
+                    }
+                }
+                // Plan verification can hash gigabytes of game data. Poll
+                // cheap invalidation hints, jobs and campaign progress first.
+                args["idle"] = json!(!d.busy());
+                args["live"] = json!(!d.reload);
+            }
             if d.page == "production" {
                 args["tab"] = json!(d.production_section());
             }
@@ -485,6 +545,9 @@ impl Studio {
                     | "acceptance.suite"
                     | "pack.inputs"
                     | "pack.play"
+                    | "blind.run"
+                    | "blind.replay"
+                    | "provenance.capture"
                     | "test.parity"
                     | "quality.run"
             )
@@ -500,7 +563,7 @@ impl Studio {
             "keepGoing":matches!(op,"affected"|"all")}),
         )
     }
-    fn flow_action(&mut self, op: &str, id: &str) -> Result<()> {
+    fn flow_action(&mut self, w: &Editor, op: &str, id: &str) -> Result<()> {
         ensure!(self.base == self.project, "请先保存草稿。");
         let v = self.desk.flow();
         ensure!(
@@ -513,6 +576,7 @@ impl Studio {
                 v["canPlay"] == true,
                 "当前无法启动，请检查游戏与本关的状态。"
             );
+            args["size"] = json!(appearance::size(w.global::<LaunchDisplay>()));
             return self.desk.call("flow.start", args);
         }
         args["action"] = json!(op);

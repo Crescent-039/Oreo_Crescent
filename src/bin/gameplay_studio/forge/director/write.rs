@@ -3,22 +3,10 @@
 //! A partially written or externally edited tree is never rolled forward here.
 use super::*;
 
-fn journal(ws: &Workspace, g: &Goal) -> Result<()> {
+pub(super) fn journal(ws: &Workspace, g: &Goal) -> Result<()> {
     let key = g.undo.as_deref().context("missing director undo ID")?;
-    ensure!(hex(key, 64), "invalid journal identity");
-    let root = transaction::home(ws)?;
-    let path = Path::new("history").join(key).join("journal.json");
-    check_path(&root, &path, false)?;
-    let raw = read_bounded(&root.join(path), 1 << 20)?;
-    ensure!(sha256_hex(&raw) == key, "transaction journal was altered");
-    let value: Value = serde_json::from_slice(&raw)?;
-    ensure!(
-        value["project"] == g.project
-            && value["base"] == g.base
-            && value["next"] == g.candidate()?,
-        "conflict: unexpected transaction journal"
-    );
-    Ok(())
+    ensure!(ws.name == g.project, "conflict: different project");
+    transaction::checked_journal(ws, key, &g.base, g.candidate()?)
 }
 
 pub(super) fn recover(ws: &Workspace, g: &mut Goal) -> Result<()> {
@@ -26,9 +14,9 @@ pub(super) fn recover(ws: &Workspace, g: &mut Goal) -> Result<()> {
         matches!(g.phase, Phase::Applying | Phase::Reverting),
         "no interrupted transaction"
     );
-    let _guard = transaction::lock(ws)?;
-    journal(ws, g)?;
-    let rev = Image::read(ws)?.revision();
+    let key = g.undo.as_deref().context("missing director undo ID")?;
+    ensure!(ws.name == g.project, "conflict: different project");
+    let rev = transaction::reconcile(ws, key, &g.base, g.candidate()?, None)?;
     if rev == g.candidate()? {
         g.phase = Phase::Applied;
     } else if rev == g.base {
@@ -38,10 +26,6 @@ pub(super) fn recover(ws: &Workspace, g: &mut Goal) -> Result<()> {
         } else {
             g.phase = Phase::RolledBack;
         }
-    } else {
-        bail!(
-            "conflict: project matches neither side of this journal, inspect project.history. No recovery write performed"
-        )
     }
     Ok(())
 }
@@ -97,19 +81,25 @@ pub(super) fn execute(
                 "conflict: only an applied goal can be rolled back"
             );
             g.match_candidate(p)?;
+            let key = field(p, "undo")?;
             ensure!(
-                g.undo.as_deref() == Some(field(p, "undo")?),
+                g.undo.as_deref() == Some(key),
                 "conflict: unrelated undo ID"
             );
-            journal(&s.ws, g)?;
-            transaction::snapshot(&s.ws, g.candidate()?)?;
-            g.phase = Phase::Reverting;
-            record.save(g, "prepare_rollback", json!({"undo":p["undo"]}))?;
-            match transaction::undo(&s.ws, &json!({"base":g.candidate,"undo":g.undo})) {
+            let mut prepared = false;
+            let result = transaction::undo_with_prepare(&s.ws, field(p, "candidate")?, key, || {
+                journal(&s.ws, g)?;
+                g.phase = Phase::Reverting;
+                record.save(g, "prepare_rollback", json!({"undo":key}))?;
+                prepared = true;
+                Ok(())
+            });
+            match result {
                 Ok(report) => {
                     ensure!(report["revision"] == g.base, "unexpected undo revision");
                     g.phase = Phase::RolledBack;
                 }
+                Err(e) if !prepared => return Err(e),
                 Err(e) => {
                     g.diagnostic = json!({"kind":"rollback","error":short(&format!("{e:#}"))});
                     let recovered = recover(&s.ws, g).is_ok();

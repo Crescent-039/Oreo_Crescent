@@ -8,11 +8,17 @@ use storage::Record;
 
 mod board;
 mod planning;
+pub(super) mod repair;
+pub(super) mod roadmap;
 mod storage;
 #[cfg(test)]
 mod tests;
 mod verify;
 mod write;
+
+pub(super) fn roadmap_desktop(s: &Service, selected: Option<&str>) -> Result<Value> {
+    roadmap::desktop(s, selected)
+}
 
 const MAX_TASKS: usize = 6; // project.combine checks both orders of each pair.
 const MAX_EDITS_BYTES: usize = 14 << 20;
@@ -89,6 +95,8 @@ struct Goal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     quality_baseline: Option<String>,
     retries: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    autonomous: bool,
     quality: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     test_plan: Vec<Value>,
@@ -151,6 +159,10 @@ fn describe() -> Value {
 }
 
 impl Goal {
+    fn withdrawn(&self) -> bool {
+        self.history.last().is_some_and(|e| e["op"] == "withdraw")
+    }
+
     fn task_index(&self, p: &Value) -> Result<usize> {
         let id = field(p, "task")?;
         self.tasks
@@ -244,21 +256,28 @@ pub(super) fn run(s: &mut Service, op: &str, p: &Value) -> Result<Value> {
         _ => {}
     }
     let id = field(p, "id")?;
-    if matches!(op, "context" | "plan" | "session" | "diagnose") {
+    if matches!(op, "context" | "plan") {
         let goal = storage::read(&dir, &s.ws.name, id)?;
-        return match op {
-            "context" => board::context(&s.ws, &goal),
-            "plan" => goal.plan(&dir, p),
-            "session" => session(s, &dir, &goal, p),
-            _ => verify::diagnose(s, &goal, &dir, p),
+        return if op == "context" {
+            board::context(&s.ws, &goal)
+        } else {
+            goal.plan(&dir, p)
         };
     }
     // Serialize mutations for this goal across services. Independent working
     // copies can plan and run tests in parallel. The project writer lock is
     // acquired by transaction::commit_with_journal / transaction::undo alone.
     let (mut record, mut goal) = Record::open(&dir, &s.ws.name, id)?;
+    // A withdrawal and a queued test/claim share this goal lock. Re-read
+    // the terminal state after acquiring it, even for a previously valid RPC.
+    ensure!(
+        !goal.withdrawn(),
+        "conflict: withdrawn director goals are read-only"
+    );
     let mut reply = Value::Null;
     let event = match op {
+        "session" => return session(s, &dir, &goal, p),
+        "diagnose" => return verify::diagnose(s, &goal, &dir, p),
         "claim" | "renew" | "release" | "submit" => {
             let key = planning::edit_task(s, &dir, &mut goal, op, p)?;
             if let Some(lease) = key {

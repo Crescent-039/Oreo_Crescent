@@ -10,13 +10,47 @@ pub(super) const SAMPLE: &[u8] =
     include_bytes!("../../../examples/gameplay/Breakwater/Maps/breakwater.map");
 #[path = "../../studio_session.rs"]
 pub(super) mod studio_session;
-const PROFILE: &str = "[Intro]\nPlay=no\n[Audio]\nSoundVolume=0\nVoiceVolume=0\nScoreVolume=0\nMusicVolume=0\nInGameMusic=no\n[Video]\nScreenWidth=1280\nScreenHeight=720\nWindowed=yes\n[VERA]\nGameResolution=1280x720\nFullScreen=no\n";
+
+/// A visible match captures the window's selection at click time. Headless
+/// jobs never consult player preferences, even when launched from the GUI.
+#[derive(Clone, Copy)]
+pub(super) enum Launch {
+    Map(LaunchSize),
+    Campaign(LaunchSize),
+    Test(u32),
+}
+
+impl Launch {
+    pub(super) fn frames(self) -> Option<u32> {
+        match self {
+            Self::Test(frames) => Some(frames),
+            Self::Map(_) | Self::Campaign(_) => None,
+        }
+    }
+
+    fn write_profile(self, dir: &Path, player: Option<&Script>) -> Result<()> {
+        let [w, h] = match self {
+            Self::Map(size) | Self::Campaign(size) => size.pixels(),
+            Self::Test(_) => player.map_or([1280, 720], |script| script.size),
+        };
+        let profile = format!(
+            "[Intro]\nPlay=no\n[Audio]\nSoundVolume=0\nVoiceVolume=0\nScoreVolume=0\nMusicVolume=0\nInGameMusic=no\n\
+             [Video]\nScreenWidth={w}\nScreenHeight={h}\nWindowed=yes\n\
+             [VERA]\nGameResolution={w}x{h}\nFullScreen=no\n"
+        );
+        for file in ["VERA.INI", "RA2MD.ini"] {
+            put_file(dir, Path::new(file), profile.as_bytes())?;
+        }
+        Ok(())
+    }
+}
 
 /// A compiled clean-room run uses the engine frame, without instrumenting
 /// the project's Lua. Never mix asynchronous image readback with a benchmark.
 pub(super) enum Measurement {
     Capture(u32),
     Performance(u32),
+    Blind,
 }
 
 pub(super) struct Preview {
@@ -26,10 +60,27 @@ pub(super) struct Preview {
     map: String,
     expected: Option<u32>,
     plugins: Vec<String>,
+    live: bool,
+}
+
+impl Preview {
+    pub(super) fn blind_mailbox(&self) -> Result<&Path> {
+        ensure!(
+            self.live && self.expected.is_some(),
+            "not a private player run"
+        );
+        Ok(self.folder.as_ref().context("lost private session")?.path())
+    }
 }
 
 impl Drop for Preview {
     fn drop(&mut self) {
+        // A private blind player has no window or other controller. Disconnect
+        // only this owned child when its host disappears.
+        if self.live && self.expected.is_some() && matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
         if !matches!(self.child.try_wait(), Ok(Some(_)))
             && let Some(dir) = self.folder.take()
         {
@@ -259,14 +310,8 @@ impl Workspace {
             .prefix("Play-")
             .tempdir_in(self.output()?)?;
         let dir = tmp.path();
-        for (file, text) in [
-            ("config.toml", profile.as_str()),
-            ("spawn.ini", &spawn),
-            ("VERA.INI", PROFILE),
-            ("RA2MD.ini", PROFILE),
-        ] {
-            put_file(dir, Path::new(file), text.as_bytes())?;
-        }
+        put_file(dir, Path::new("config.toml"), profile.as_bytes())?;
+        put_file(dir, Path::new("spawn.ini"), spawn.as_bytes())?;
         put_file(dir, Path::new("spawnmap.ini"), bytes)?;
         Ok(tmp)
     }
@@ -294,27 +339,17 @@ impl Workspace {
         Ok(())
     }
 
-    pub(super) fn launch(
-        &mut self,
-        doc: &Document,
-        id: &str,
-        frames: Option<u32>,
-    ) -> Result<Value> {
-        self.launch_trial(doc, id, frames, None, None, false)
-    }
-
-    pub(super) fn launch_campaign(&mut self, doc: &Document, id: &str) -> Result<Value> {
-        self.launch_trial(doc, id, None, None, None, true)
+    pub(super) fn launch(&mut self, doc: &Document, id: &str, launch: Launch) -> Result<Value> {
+        self.launch_trial(doc, id, launch, None, None)
     }
 
     fn launch_trial(
         &mut self,
         doc: &Document,
         id: &str,
-        frames: Option<u32>,
+        launch: Launch,
         plan: Option<&Trial>,
         player: Option<&Script>,
-        campaign: bool,
     ) -> Result<Value> {
         self.ready_to_launch()?;
         let tmp = self.prepare(doc, id, plan.and_then(|v| v.expected_map.as_deref()))?;
@@ -332,12 +367,11 @@ impl Workspace {
         self.launch_folder(
             tmp,
             id,
-            frames,
+            launch,
             plan,
             plan.map(|p| p.seed),
             player,
             plugins,
-            campaign,
             None,
         )
     }
@@ -356,7 +390,7 @@ impl Workspace {
     pub(super) fn launch_compiled(
         &mut self,
         id: &str,
-        frames: Option<u32>,
+        launch: Launch,
         bytes: &[u8],
         records: &forge::content::Image,
         seed: Option<u32>,
@@ -366,19 +400,34 @@ impl Workspace {
         self.ready_to_launch()?;
         let tmp = self.offline_folder(bytes)?;
         records.stage(&tmp.path().join("Mods").join(&self.name))?;
-        self.launch_folder(
-            tmp,
-            id,
-            frames,
-            None,
-            seed,
-            player,
-            plugins,
-            frames.is_none(),
-            None,
-        )
+        self.launch_folder(tmp, id, launch, None, seed, player, plugins, None)
     }
 
+    pub(super) fn launch_blind(
+        &mut self,
+        package: &forge::Package,
+        map: &str,
+        frames: u32,
+        seed: u32,
+        script: &Script,
+    ) -> Result<()> {
+        self.ready_to_launch()?;
+        let tmp = self.offline_folder(forge::package_map(&package.image, map)?)?;
+        package
+            .image
+            .stage(&tmp.path().join("Mods").join(&self.name))?;
+        self.launch_folder(
+            tmp,
+            map,
+            Launch::Test(frames),
+            None,
+            Some(seed),
+            Some(script),
+            package.names.clone(),
+            Some(Measurement::Blind),
+        )?;
+        Ok(())
+    }
     pub(super) fn play_compiled(
         &mut self,
         id: &str,
@@ -389,7 +438,15 @@ impl Workspace {
         player: Option<&Script>,
         plugins: Vec<String>,
     ) -> Result<Value> {
-        self.launch_compiled(id, Some(frames), bytes, records, seed, player, plugins)?;
+        self.launch_compiled(
+            id,
+            Launch::Test(frames),
+            bytes,
+            records,
+            seed,
+            player,
+            plugins,
+        )?;
         let mut result = self.await_exit(frames)?;
         if let Some(script) = player {
             let input = &result["probe"]["player"];
@@ -427,12 +484,11 @@ impl Workspace {
         self.launch_folder(
             tmp,
             id,
-            Some(frames),
+            Launch::Test(frames),
             None,
             Some(seed),
             player,
             package.names.clone(),
-            false,
             Some(measurement),
         )?;
         let mut result = self.await_exit(frames)?;
@@ -468,29 +524,24 @@ impl Workspace {
         &mut self,
         tmp: tempfile::TempDir,
         id: &str,
-        frames: Option<u32>,
+        launch: Launch,
         plan: Option<&Trial>,
         seed: Option<u32>,
         player: Option<&Script>,
         plugins: Vec<String>,
-        campaign: bool,
         measurement: Option<Measurement>,
     ) -> Result<Value> {
         let exe = self.game.as_ref().context("未配置试玩程序")?;
+        let frames = launch.frames();
+        let campaign = matches!(launch, Launch::Campaign(_));
         if let Some(player) = player {
             player.validate(
                 plan.map(|t| t.frames)
                     .or(frames)
                     .context("input needs a frame limit")?,
             )?;
-            let [w, h] = player.size;
-            let profile = PROFILE
-                .replace("1280", &w.to_string())
-                .replace("720", &h.to_string());
-            for file in ["VERA.INI", "RA2MD.ini"] {
-                replace_file(&tmp.path().join(file), profile.as_bytes())?;
-            }
         }
+        launch.write_profile(tmp.path(), player)?;
         if let Some(seed) = seed {
             let spawn = tmp.path().join("spawn.ini");
             let sample = fs::read_to_string(&spawn)? == studio_session::offline(true);
@@ -528,6 +579,7 @@ impl Workspace {
                 .env("OREO_STUDIO_CAMPAIGN", "1")
                 .env_remove("VERA20K_SPAWN_LEAVE_AT_FRAME");
         }
+        let live = matches!(measurement, Some(Measurement::Blind));
         if let Some(count) = frames {
             ensure!((1..=3600).contains(&count), "--frames 取值 1 到 3600");
             let mut probe = json!({"protocol":1,"frames":plan.map_or(count,|p|p.frames),"visual":plan.is_some_and(|p|p.visual),
@@ -542,6 +594,13 @@ impl Workspace {
                     probe["package"] = json!(true);
                     probe["captures"] = json!([frame]);
                     probe["visual"] = json!(true);
+                }
+                Some(Measurement::Blind) => {
+                    ensure!(
+                        player.is_some() && plan.is_none() && !campaign,
+                        "interactive blind play is private to a compiled match"
+                    );
+                    probe["blind"] = json!(true);
                 }
                 Some(Measurement::Performance(warmup)) => {
                     ensure!(
@@ -569,6 +628,7 @@ impl Workspace {
             map: id.to_owned(),
             expected: frames,
             plugins,
+            live,
         });
         Ok(json!({"started":true,"spawn":true,"map":id}))
     }
@@ -613,7 +673,7 @@ impl Workspace {
             .take(10)
             .map(|v| v.chars().take(512).collect::<String>())
             .collect();
-        let probe: Value = read_bounded(&dir.join("studio-result.json"), 1 << 20)
+        let probe: Value = read_bounded(&dir.join("studio-result.json"), 2 << 20)
             .ok()
             .and_then(|v| serde_json::from_slice(&v).ok())
             .unwrap_or_default();
@@ -649,7 +709,7 @@ impl Workspace {
             inputs: serde_json::from_value(inputs.clone())?,
         };
         script.validate(frames)?;
-        self.launch_trial(&doc, id, Some(frames), None, Some(&script), false)?;
+        self.launch_trial(&doc, id, Launch::Test(frames), None, Some(&script))?;
         self.await_exit(frames)
     }
 
@@ -709,7 +769,7 @@ impl Workspace {
     }
 
     fn test_snapshot(&mut self, doc: &Document, id: &str, frames: u32) -> Result<Value> {
-        self.launch(doc, id, Some(frames))?;
+        self.launch(doc, id, Launch::Test(frames))?;
         self.await_exit(frames)
     }
 
@@ -724,10 +784,9 @@ impl Workspace {
         self.launch_trial(
             doc,
             &plan.map,
-            Some(frames),
+            Launch::Test(frames),
             Some(plan),
             plan.player.as_ref(),
-            false,
         )?;
         let result = self.await_exit(frames)?;
         let folder = self
@@ -767,6 +826,47 @@ impl Workspace {
             std::thread::sleep(std::time::Duration::from_millis(150));
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn gameplay_studio_resolution_is_only_applied_to_interactive_matches() -> Result<()> {
+    let script: Script = serde_json::from_value(json!({
+        "plugin":"test.main","size":[1720,928],"inputs":[{"op":"move","point":[1,1],"frame":1}]
+    }))?;
+    script.validate(20)?;
+    let full = LaunchSize::default();
+    assert_eq!(full.pixels(), [1920, 1080]);
+    let small = LaunchSize::try_from([1280, 720]).unwrap();
+    let large = LaunchSize::try_from([2560, 1440]).unwrap();
+    let game = tempfile::tempdir()?;
+    fs::write(game.path().join("VERA.INI"), b"existing player settings")?;
+    for (launch, input, [w, h]) in [
+        (Launch::Map(full), None, [1920, 1080]),
+        (Launch::Map(small), None, [1280, 720]),
+        (Launch::Campaign(full), None, [1920, 1080]),
+        (Launch::Campaign(large), None, [2560, 1440]),
+        (Launch::Test(20), None, [1280, 720]),
+        (Launch::Test(20), Some(&script), [1720, 928]),
+    ] {
+        let dir = tempfile::tempdir_in(game.path())?;
+        launch.write_profile(dir.path(), input)?;
+        let ini = fs::read_to_string(dir.path().join("VERA.INI"))?;
+        assert_eq!(ini, fs::read_to_string(dir.path().join("RA2MD.ini"))?);
+        assert!(ini.contains(&format!(
+            "ScreenWidth={w}\nScreenHeight={h}\nWindowed=yes\n"
+        )));
+        assert!(ini.contains(&format!("GameResolution={w}x{h}\nFullScreen=no\n")));
+        for channel in ["Sound", "Voice", "Score", "Music"] {
+            assert!(ini.contains(&format!("{channel}Volume=0\n")));
+        }
+    }
+    assert_eq!(
+        fs::read(game.path().join("VERA.INI"))?,
+        b"existing player settings"
+    );
+    assert!(!game.path().join("RA2MD.ini").exists());
+    Ok(())
 }
 
 #[cfg(test)]

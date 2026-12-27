@@ -2435,8 +2435,9 @@ function on_start()
     local humans=vera.humans()
     local targets=vera.find{owner=humans[1],where={{"Health",">",1}}}
     Mode.hero(humans[1],assert(targets[1]))
+    Mode.headlight(humans[1],targets[1])
     View.set("start",targets[1])
-    Events.on("OnRespawn",function(e) View.set("reborn",e.subject) end)
+    Events.on("OnRespawn",function(e) Mode.headlight(humans[1]) View.set("reborn",e.subject) end)
 end
 "#,
     ) else {
@@ -2453,6 +2454,7 @@ end
         s.sim().ext_modules().gameplay_view().unwrap().get(r, k)
     };
     let id = value(&scene, 0, "arena:start").unwrap() as u64;
+    assert_eq!(value(&scene, owner, "@headlight"), Some(id as i64));
     let candidate = scene
         .sim()
         .entities()
@@ -2543,6 +2545,7 @@ end
         assert_ne!(id, next);
         assert_eq!(value(s, owner, "@controlled"), Some(next as i64));
         assert_eq!(value(s, owner, "@follow"), Some(next as i64));
+        assert_eq!(value(s, owner, "@headlight"), None);
         check(s, next, true);
         check(s, candidate, false);
         check(s, id, false);

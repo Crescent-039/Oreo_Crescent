@@ -4,6 +4,8 @@ use super::*;
 mod actions;
 mod diagnostics;
 mod materials;
+mod landscape;
+pub(super) use landscape::Composer;
 mod quality;
 mod team;
 
@@ -68,8 +70,8 @@ impl Desk {
             ),
             (
                 "maps",
-                "地图验证",
-                "查看地图检查、局部装饰预览和实战通行验证。",
+                "地形与地图",
+                "生成地形、替换地表、检查工程地图和实战通行。",
             ),
             (
                 "quality",
@@ -86,6 +88,7 @@ impl Desk {
         }
         match sub {
             "assets" => self.materials_page(p),
+            "maps" if self.selected.starts_with("biome/") => self.terrain_editor(p),
             "maps" => self.terrain_page(p),
             "team" => self.team_page(p),
             _ => self.quality_page(p),

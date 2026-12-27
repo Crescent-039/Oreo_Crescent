@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "plugin": "pass.convoy",
+  "map": "project/pass.map",
+  "seed": 906,
+  "title": "损失一辆后原车不会再入队，另两辆仍可继续",
+  "actors": {
+    "base": {"owner":"human","type":"GAAIRC"},
+    "scout": {"owner":"human","type":"TRUCKA"},
+    "lead": {"owner":"human","type":"TRUCKB","index":1},
+    "middle": {"owner":"human","type":"TRUCKB","index":2},
+    "rear": {"owner":"human","type":"TRUCKB","index":3},
+    "foe": {"owner":"enemy","type":"NAHAND"}
+  },
+  "frames": 150,
+  "captures": [110,145],
+  "actions": [{"frame":83,"actor":"foe","op":"damage","target":"middle","name":"AP","value":5000}],
+  "assertions": [
+    {"frame":80,"actor":"middle","metric":"alive","value":1},
+    {"frame":100,"actor":"middle","metric":"alive","value":0},
+    {"frame":101,"actor":"base","metric":"attribute","value":0,"name":"arrived"},
+    {"frame":101,"actor":"base","metric":"attribute","value":1,"name":"lost"},
+    {"frame":101,"actor":"base","metric":"attribute","value":2,"name":"alive"},
+    {"frame":140,"actor":"lead","metric":"alive","value":1},
+    {"frame":140,"actor":"rear","metric":"alive","value":1},
+    {"frame":145,"actor":"base","metric":"attribute","value":1,"name":"lost"},
+    {"frame":145,"actor":"base","metric":"attribute","value":2,"name":"alive"},
+    {"frame":145,"actor":"base","metric":"attribute","value":0,"name":"arrived"}
+  ]
+}

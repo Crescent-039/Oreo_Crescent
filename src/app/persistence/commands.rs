@@ -362,6 +362,7 @@ fn prepare_save<'a>(
         audio.theme.saved_slots(),
         presentation.radar_movies.scenario_hold(),
     )
+    .with_landscape(presentation.landscape_style.as_ref().map(|s| s.recipe()))
     // Save_Game's VocClass::SaveStaticSounds (`0x00751620`): the map's
     // retained coordinate sounds, so a load can restart its ambient loops.
     // RESIDUAL: the audio owner keeps the list, so a session with no sound

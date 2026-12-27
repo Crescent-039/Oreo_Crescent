@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "name": "Watershed",
+  "theater": "TEMPERATE",
+  "players": 2,
+  "seed": 1742,
+  "size": [112, 112],
+  "landform": {
+    "height": 5,
+    "wavelength": 29,
+    "erosion": 12,
+    "baseRadius": 13,
+    "river": { "width": 9, "bend": 9, "bridges": 2 },
+    "cliffs": 3,
+    "trees": 240,
+    "rocks": 48,
+    "spacing": 2
+  },
+  "surface": {
+    "biome": "meadow",
+    "weather": "seasons",
+    "period": 5400,
+    "gravel": 22,
+    "tracks": true,
+    "scars": true
+  },
+  "constraints": {
+    "minBaseCells": 275,
+    "minOre": 200,
+    "minRoutes": 2
+  }
+}

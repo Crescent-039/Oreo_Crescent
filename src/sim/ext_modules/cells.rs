@@ -83,6 +83,13 @@ impl Reader<'_> {
         let overlay = || self.map.overlay_grid.as_ref().map(|grid| grid.cell(x, y));
         let value = match name {
             "LandType" => i64::from(cell.land_type),
+            // Ordinary low wooden bridge, including its approaches. Never cache
+            // this in the module: a weapon or engineer can change it mid-tick.
+            "BridgeState" => match overlay().and_then(|o| o.overlay_id) {
+                Some(74..=99) => 1,
+                Some(100 | 101) => 2,
+                _ => 0,
+            },
             "Height" => i64::from(cell.level),
             "Overlay" => match overlay().and_then(|o| o.overlay_id) {
                 Some(id) => type_ref(NAME_OVERLAY, u32::from(id)),

@@ -175,7 +175,17 @@ pub(super) fn save(ws: &Workspace, report: &Value) -> Result<Value> {
 
 pub(super) fn read(ws: &Workspace, key: &str) -> Result<Value> {
     pack::valid_id(key)?;
-    let raw = read_bounded(&root(ws)?.join(format!("{key}.json")), CAP)?;
+    let path = root(ws)?.join(format!("{key}.json"));
+    let raw = read_bounded(&path, CAP).map_err(|error| {
+        if error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|cause| cause.kind() == std::io::ErrorKind::NotFound)
+        {
+            error.context("quality receipt missing")
+        } else {
+            error
+        }
+    })?;
     ensure!(sha256_hex(&raw) == key, "quality receipt damaged");
     let mut report: Value = serde_json::from_slice(&raw)?;
     ensure!(

@@ -44,10 +44,23 @@ impl CombatLight {
             return None;
         }
         Some(CombatLightDrawRecord {
-            coord: self.coord,
+            center: crate::render::combat_light::project_combat_light_anchor(self.coord),
             surface_index: scaled_surface_index(self.base_size, self.stage),
             flags: self.flags,
         })
+    }
+}
+
+/// Project the offset independently of the origin. Re-projecting the
+/// simulation location here would jitter against an interpolated body.
+pub(crate) fn vehicle_headlight(body: [f32; 2], facing: u16) -> CombatLightDrawRecord {
+    let [x, y] = crate::util::native_trig::facing_step_world_xy([0, 0], facing, 480);
+    let (dx, dy) = crate::util::lepton::project_absolute_lepton_xy(x, y);
+    let [sx, sy] = body.map(|v| (v + 0.5).floor() as i32);
+    CombatLightDrawRecord {
+        center: [sx + dx, sy + dy],
+        surface_index: 44,
+        flags: 0,
     }
 }
 
@@ -260,6 +273,20 @@ fn scaled_surface_index(base_size: i32, stage: u8) -> i32 {
 #[cfg(all(test, tests_app_presentation))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steady_headlight_tracks_the_rounded_cab_and_turns_with_the_hull() {
+        let center = [-300.49, 1859.51];
+        let a = vehicle_headlight(center, 0x4000);
+        let b = vehicle_headlight([-299.51, 1860.49], 0x4000);
+        assert_eq!(a, b);
+        let c = vehicle_headlight([-298.12, 1861.1], 0x4000);
+        assert_eq!(c.center, [a.center[0] + 2, a.center[1] + 1]);
+        let reverse = vehicle_headlight(center, 0xc000);
+        assert!(a.center[0] > -300 && reverse.center[0] < -300);
+        assert_eq!(reverse.surface_index, a.surface_index);
+        assert_eq!(a.flags, 0);
+    }
 
     /// `ParticleSystemClass::DrawIt @ 0x0062E280` with `ParticleCap=0`: the
     /// zero divide gives +inf, clamped to 1.0, so the light is full size.

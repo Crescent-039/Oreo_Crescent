@@ -35,7 +35,11 @@ struct Instance {
     @location(4) depth: f32,
     @location(5) tint: vec3f,
     @location(6) alpha_rotation: vec4f,
+    @location(7) light_top: u32,
     @location(8) fx_flags: u32,
+    @location(10) light_right: f32,
+    @location(12) light_left: u32,
+    @location(15) light_bottom: u32,
     @location(9) shore_corners: vec4f,
     @location(11) z_adjust: f32,
     @location(13) diamond_offset: vec2f,
@@ -51,6 +55,8 @@ struct VertexOutput {
     @location(4) @interpolate(flat) fx_flags: u32,
     @location(5) diamond: vec2f,
     @location(6) @interpolate(flat) shore_corners: vec4f,
+    @location(7) @interpolate(flat) corners: vec4u,
+    @location(8) @interpolate(flat) map_cell: vec2f,
     @location(11) @interpolate(flat) palette_light: vec4u,
 };
 
@@ -99,6 +105,14 @@ fn vs_main(
     output.fx_flags = instance.fx_flags;
     output.diamond = local * instance.size + instance.diamond_offset;
     output.shore_corners = instance.shore_corners;
+    output.corners = vec4u(instance.light_top, u32(instance.light_right), instance.light_left, instance.light_bottom);
+    // Inverse of iso_to_screen at the diamond origin, independent of
+    // extra TMP data, viewport origin, pixel snapping and camera zoom.
+    let origin = instance.position - instance.diamond_offset;
+    let elevation = f32((instance.fx_flags >> 16u) & 255u) - 128.0;
+    let row = (origin.y - 15.0 + elevation * 15.0) / 30.0;
+    let col = (origin.x + 30.0) / 60.0;
+    output.map_cell = round(vec2f(row + col, row - col));
     output.palette_light = instance.palette_light;
     return output;
 }
@@ -163,12 +177,41 @@ fn tile_depth(input: VertexOutput) -> f32 {
         - i32(round(ground_row)));
 }
 
+// The source texel and its visibility are never filtered across cells.
+// Interpolate the light in projected map coordinates, independent of zoom.
+fn tile_gain(word: u32) -> vec3f {
+    return vec3f((vec3u(word) >> vec3u(0u, 8u, 16u)) & vec3u(255u)) / 64.0;
+}
+
+fn lit_terrain(input: VertexOutput, color: vec4f) -> vec3f {
+    let raw = tactical_a_raw_at(input.position.xy);
+    let a = fog_lifted_a(raw, tactical_a_source.fog_strength);
+    // Fully shrouded A is 2, or 66 - (127 - 66) = 5 under fog.
+    // Preserve exact palette admission there, even below intense lamps.
+    if (input.fx_flags & 8192u) == 0u || color.a < 1.0 || raw <= 5u {
+        return resolve_palette(color.rgb, input.tint, opaque_palette(input.palette_light, color.a, 0u), 1u, a);
+    }
+    let dx = (input.diamond.x - 30.0) / 60.0;
+    let dy = input.diamond.y / 30.0;
+    let uv = saturate(vec2f(dy + dx, dy - dx));
+    let c = input.corners;
+    let near = mix(tile_gain(c.x), tile_gain(c.y), uv.x);
+    let far = mix(tile_gain(c.z), tile_gain(c.w), uv.x);
+    let gain = mix(near, far, uv.y);
+    // Match the mean rounding loss in the
+    // adjacent RGB565 palette without quantizing a smooth ramp into bands.
+    let lit = color.rgb * gain * (f32(a) / 127.0);
+    let steps = vec3f(31.0, 63.0, 31.0);
+    let bias = (lit - 0.5) / steps;
+    return srgb_decode(saturate(lit + bias));
+}
+
 @fragment
 fn fs_main(input: VertexOutput) -> FragOutput {
     let color = covered_color(input);
     let frag_depth = tile_depth(input);
     var output: FragOutput;
-    output.color = vec4f(resolve_palette(color.rgb, input.tint, opaque_palette(input.palette_light, color.a, 0u), 1u, tactical_a_at(input.position.xy)), color.a);
+    output.color = vec4f(lit_terrain(input, color), color.a);
     output.depth = frag_depth;
     if (camera.pad1 > 0.5) {
         output.color = debug_depth_color(frag_depth);

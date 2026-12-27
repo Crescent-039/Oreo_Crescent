@@ -54,6 +54,7 @@ fn neighborhood([x, y]: Point, radius: u16) -> impl Iterator<Item = (Point, u16)
     })
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Protection<'a> {
     pub starts: &'a [Point],
     pub paths: &'a BTreeSet<Point>,
@@ -68,6 +69,18 @@ pub(super) fn plant(
     seed: u16,
     opts: &Value,
     p: Protection<'_>,
+) -> Result<Value> {
+    place(map, stock, region, seed, opts, p, false)
+}
+
+pub(super) fn place(
+    map: &mut MapFile,
+    stock: Option<&Catalog>,
+    region: Region,
+    seed: u16,
+    opts: &Value,
+    p: Protection<'_>,
+    rocks: bool,
 ) -> Result<Value> {
     let style = match opts.get("style") {
         Some(_) => field(opts, "style")?,
@@ -85,7 +98,7 @@ pub(super) fn plant(
         .filter(|name| map.ini.section(name).is_none())
         .collect::<Vec<_>>();
     ensure!(
-        !species.is_empty(),
+        rocks || !species.is_empty(),
         "no supported stock tree types in this theater"
     );
     let mut mask = vec![0u8; SIDE * SIDE];
@@ -103,6 +116,7 @@ pub(super) fn plant(
     }
     let field = PlayfieldBounds::from_map_header(&map.header);
     let mut sites = Vec::new();
+    let mut sand = BTreeSet::new();
     let mut examined = 0usize;
     for c in &map.cells {
         let pos = [c.rx, c.ry];
@@ -135,6 +149,11 @@ pub(super) fn plant(
         {
             continue;
         }
+        if rocks && stock.is_some_and(|d| {
+            d.input.ids.is_sand_lat(c.tile_index) || c.tile_index == d.input.ids.sand
+        }) {
+            sand.insert(pos);
+        }
         sites.push(pos);
     }
     let mut candidates = vec![];
@@ -160,25 +179,37 @@ pub(super) fn plant(
     }
     candidates.sort_unstable();
     let available = candidates.len();
-    let mut trees = Vec::new();
+    let mut placed = Vec::new();
     for (_, _, pos) in candidates {
         if neighborhood(pos, spacing - 1).any(|(q, _)| mask[index(q)] & PLANTED != 0) {
             continue;
         }
-        let name = &species[(rank(pos, seed ^ 0x4aa7) % species.len() as u64) as usize];
-        map.terrain_objects.push(TerrainObject {
-            rx: pos[0],
-            ry: pos[1],
-            name: name.clone(),
-        });
+        let draw = rank(pos, seed ^ 0x4aa7);
+        if rocks {
+            let id = rmg::phases::rocks::rock_overlay(sand.contains(&pos), draw);
+            map.overlays.push(OverlayEntry {
+                rx: pos[0],
+                ry: pos[1],
+                overlay_id: id,
+                frame: 0,
+            });
+            placed.push(json!({"at":pos,"overlay":id}));
+        } else {
+            let name = &species[(draw % species.len() as u64) as usize];
+            map.terrain_objects.push(TerrainObject {
+                rx: pos[0],
+                ry: pos[1],
+                name: name.clone(),
+            });
+            placed.push(json!({"at":pos,"type":name}));
+        }
         mark(&mut mask, pos, PLANTED);
-        trees.push(json!({"at":pos,"type":name}));
-        if trees.len() >= count {
+        if placed.len() >= count {
             break;
         }
     }
     Ok(
-        json!({"style":style,"requested":count,"placed":trees.len(),"spacing":spacing,"examined":examined,
-        "eligibleBeforeSpacing":available,"protectedPathCells":p.paths.len(),"trees":trees}),
+        json!({"style":style,"requested":count,"placed":placed.len(),"spacing":spacing,"examined":examined,
+        "eligibleBeforeSpacing":available,"protectedPathCells":p.paths.len(),(if rocks {"rocks"} else {"trees"}):placed}),
     )
 }

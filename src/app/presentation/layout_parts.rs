@@ -599,6 +599,30 @@ pub(crate) enum HudShape {
     Text([i32; 4], String, [u8; 4], bool),
     Image([i32; 4], String),
 }
+/// Use the live raster for both painting and isolated player observation.
+/// Never expose the part of a translated caption that the player cannot read.
+pub(crate) fn hud_line(font: &BitFont, s: &str, w: i32) -> String {
+    let mut line = s;
+    let too_wide = font.text_width(line) > w as u32;
+    if too_wide {
+        let suffix = font.text_width("...");
+        let mut end = 0;
+        for (i, ch) in s.char_indices().take(256) {
+            let n = i + ch.len_utf8();
+            if font.text_width(&s[..n]) + suffix > w as u32 {
+                break;
+            }
+            end = n;
+        }
+        line = &s[..end];
+    }
+    let text = if too_wide {
+        format!("{line}...")
+    } else {
+        line.to_owned()
+    };
+    text
+}
 impl PartsHud {
     pub(crate) fn paint_overlay(
         &mut self,
@@ -607,7 +631,7 @@ impl PartsHud {
         camera: [f32; 2],
         font: &BitFont,
         shapes: &[HudShape],
-        lookup: impl Fn(&str) -> Option<(SidebarChromeEntry, Option<u16>)>,
+        mut lookup: impl FnMut(&str) -> Option<(SidebarChromeEntry, Option<u16>)>,
     ) {
         self.update(parts, tint);
         for cmd in shapes {
@@ -616,25 +640,7 @@ impl PartsHud {
                     self.fill(*r, Rgba(*a, *b, *c, *d))
                 }
                 HudShape::Text([x, y, w, h], s, [a, b, c, d], center) if *w > 0 && *h > 0 => {
-                    let mut line = s.as_str();
-                    let too_wide = font.text_width(line) > *w as u32;
-                    if too_wide {
-                        let suffix = font.text_width("...");
-                        let mut end = 0;
-                        for (i, ch) in s.char_indices().take(256) {
-                            let n = i + ch.len_utf8();
-                            if font.text_width(&s[..n]) + suffix > *w as u32 {
-                                break;
-                            }
-                            end = n;
-                        }
-                        line = &s[..end];
-                    }
-                    let text = if too_wide {
-                        format!("{line}...")
-                    } else {
-                        line.to_owned()
-                    };
+                    let text = hud_line(font, s, *w);
                     let dx = if *center {
                         (*w - font.text_width(&text) as i32).max(0) / 2
                     } else {

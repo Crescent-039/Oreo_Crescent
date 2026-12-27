@@ -7,6 +7,9 @@ use super::tactical_draw_plan::RenderZPolicy;
 use super::tactical_shader;
 use wgpu::util::DeviceExt;
 
+mod lines;
+pub(crate) use lines::LineTrace;
+
 pub(crate) fn target(
     device: &wgpu::Device,
     size: wgpu::Extent3d,

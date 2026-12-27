@@ -244,7 +244,7 @@ pub(super) fn build_world_instances(
     sh: f32,
     bracket_palette: Option<[u16; 2]>,
     cursor: &crate::app::input::cursor::CursorTargets,
-    visual: Option<&mut crate::app::studio_trial::Visual>,
+    mut visual: Option<&mut crate::app::studio_trial::Visual>,
 ) -> WorldInstances {
     let breakup = config.game_config().is_none_or(|c| c.graphics.vxl_breakup);
     let hover = cursor.hover;
@@ -285,8 +285,8 @@ pub(super) fn build_world_instances(
                 uv_size: uv.uv_size,
                 pixel_size: uv.pixel_size,
                 draw_offset: uv.draw_offset,
-                water_surface: mark_water && atlas.is_water_surface(tile_id),
-                water_contacts: if mark_mixed_water {
+                water_surface: (mark_water || atlas.landscape.is_some()) && atlas.is_water_surface(tile_id),
+                water_contacts: if mark_mixed_water || atlas.landscape.is_some() {
                     atlas.water_contacts(TileKey {
                         tile_id,
                         sub_tile,
@@ -1007,6 +1007,29 @@ pub(super) fn build_world_instances(
             &rt.simulation,
         );
     }
+    if match_state
+        .match_presentation
+        .tile_atlas
+        .as_ref()
+        .is_some_and(|a| a.landscape.is_some())
+    {
+        let local = crate::app::input::commands::preferred_local_owner_name(match_state);
+        if let Some(surface) = match_state
+            .match_presentation
+            .tile_atlas
+            .as_mut()
+            .and_then(|a| a.landscape.as_mut())
+        {
+            super::surface_contacts::update(
+                surface,
+                &match_state.sim_runtime,
+                local.as_deref(),
+                match_state.sandbox_full_visibility,
+                &planned_objects,
+                renderer.gpu.queue(),
+            );
+        }
+    }
     planned_objects.resolve_effect_occlusion(&match_state.sim_runtime, renderer);
     let impacts = planned_objects.iter_mut()
         .filter_map(|object| object.impact.take().map(|impact| *impact))
@@ -1107,7 +1130,7 @@ pub(super) fn build_world_instances(
         crate::app::input::commands::preferred_local_owner_name(match_state),
         &mut planned_objects,
         !qgr_emitters.is_empty(),
-        visual.is_some(),
+        visual.as_deref_mut(),
     );
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     if let Some(probe) = visual {

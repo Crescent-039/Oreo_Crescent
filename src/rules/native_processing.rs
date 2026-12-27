@@ -22,6 +22,7 @@ use super::{threat_coefficients, voxel_frame_catalog, voxel_model_plan};
 mod ares_house_state;
 mod ares_rules_ext;
 mod general_projections;
+pub mod observation;
 mod pass_families;
 mod pass_houses;
 mod pass_processor;
@@ -245,6 +246,10 @@ pub enum ExtRulesLayer {
 /// The modules' `on_rules` (`sim::ext_modules::rules`). Rules do not depend
 /// on modules; the scenario loader hands this in.
 pub trait ExtRulesHook {
+    /// Offline receipts only. Never attempt a second Process to infer winners.
+    fn trace_passes(&mut self) -> Option<&mut observation::PassTrace> {
+        None
+    }
     /// Whether a module runs at `layer`; without one, nothing is projected.
     fn runs_at(&self, layer: ExtRulesLayer) -> bool;
     /// Runs the modules of `layer` against the rules processed so far:
@@ -658,6 +663,13 @@ impl RulesLayerStack {
                     fixed_sounds,
                 );
             }
+            if result.is_ok()
+                && let Some(trace) = ext_rules
+                    .as_deref_mut()
+                    .and_then(|hook| hook.trace_passes())
+            {
+                trace.record_ini(kind, ini, &processor);
+            }
             if result.is_ok() && kind == RulesLayerKind::Scenario {
                 result = self.run_ext_rules(
                     &mut processor,
@@ -805,7 +817,15 @@ impl RulesLayerStack {
             return Ok(());
         };
         ext_hashes.push(overlay.content_hash());
-        processor.apply_pass(&overlay, fixed_art, fixed_eva, false, fixed_sounds)
+        processor.apply_pass(&overlay, fixed_art, fixed_eva, false, fixed_sounds)?;
+        if let Some(trace) = hook.trace_passes() {
+            let name = match layer {
+                ExtRulesLayer::Mod => "mod-script",
+                ExtRulesLayer::Map => "map-script",
+            };
+            trace.record(name, &overlay, processor);
+        }
+        Ok(())
     }
 
     /// [`Self::content_hash_for_layers`], with the modules' rules writes.

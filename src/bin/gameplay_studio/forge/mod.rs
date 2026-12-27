@@ -4,6 +4,7 @@ use super::*;
 use vera20k_core::util::sha256::{Sha256, digest_hex, sha256_hex};
 mod acceptance;
 mod assets;
+mod blind;
 mod catalog;
 pub(super) mod content;
 mod contract;
@@ -12,10 +13,12 @@ mod director;
 pub(crate) mod flow;
 mod index;
 pub(crate) mod jobs;
+mod journal;
 pub(super) mod map_choice;
 mod maps;
 mod pack;
 mod pipeline;
+mod provenance;
 pub(super) use pack::map_bytes as package_map;
 pub(crate) use pack::{Build as Package, unpack};
 mod quality;
@@ -36,6 +39,8 @@ struct Service {
     verified_assets: assets::Verified,
     sessions: BTreeMap<String, sessions::Session>,
     done: bool,
+    persistent: bool,
+    guest: Option<blind::Guest>,
 }
 
 impl Service {
@@ -48,6 +53,8 @@ impl Service {
             verified_assets: assets::Verified::default(),
             sessions: BTreeMap::new(),
             done: false,
+            persistent: false,
+            guest: None,
         }
     }
 }
@@ -126,9 +133,54 @@ macro_rules! routes {
 }
 
 routes! {s,p;
+    "provenance.describe","","read","Observation boundaries, evidence queries, asset binding and undo" => Ok(provenance::describe());
+    "provenance.rules","section? key? entity?","read","Inspect the selected sources, staged INI and typed runtime value in the paused simulation" => provenance::rules(s,p);
+    "provenance.trace","frame? from? through? entity? cell? kind? limit?","read","Correlate submitted orders, receiver outcomes, damage, SDK events and published state by simulation frame" => provenance::trace(s,p);
+    "provenance.frame","trial frame point? entity?","read","Inspect verified render layers, clocks, light and beam visibility in a real game capture" => provenance::frame(s,p);
+    "provenance.assets","id? file? target? package? trial? frame? limit?","read","Link source recipes and package payloads to explicit consumers and observed draw calls" => provenance::assets(s,p);
+    "provenance.bind","base file target","read","Prepare a checked, reversible binding. Commit with project.apply and revert with project.undo." => provenance::bind(s,p);
+    "provenance.capture","package map frame seed? player?","test","Sample a verified compiled package in a muted private match and save a measured visual frame" => provenance::capture(s,p);
+    "blind.describe","","read","Visible-only HUD pilot contract, control runs, replay, anonymous evidence and limitations" => Ok(blind::describe());
+    "blind.run","id map policy plugin? frames? seed? size? start? interval? markers? focus? destination?","test","Play a compiled package through actual HUD clicks using only visible text" => blind::play(s,p,false);
+    "blind.control","id map inputs plugin? frames? seed? size?","test","Run an explicitly authored reference route separately from blind play" => blind::play(s,p,true);
+    "blind.open","id map plugin? frames? seed? size? start? interval? markers? focus? destination?","session","Start one hidden game and issue a separate playtester token, with no debug or source access" => blind::open(s,p);
+    "blind.observe","","read","Read only the current public screen of the live blind match" => blind::observe(s);
+    "blind.act","turn choice? wait?","session","Choose a displayed button or wait on the current public turn" => blind::act(s,p);
+    "blind.finish","abort?","session","Collect a finished match or explicitly abort only the private blind match" => blind::finish(s,p);
+    "blind.list","limit?","read","Local anonymous blind and control match summaries" => blind::list(s,p);
+    "blind.report","id trace?","read","Inspect the sealed playback and post-game diagnostics as coordinator" => blind::report(s,p);
+    "blind.replay","id","test","Reissue the recorded public button ordinals and verify the visible journey and game outcome" => blind::replay(s,p);
+    "blind.assess","ids route? hints? alternatives?","read","Compare blind and authored journeys on identical content. Test static barriers independently." => blind::assess(s,p);
+    "roadmap.describe","","read","Project requirements, milestone and work-group contracts, evidence and handoff" => director::roadmap::run(s,"describe",p);
+    "roadmap.create","agent secret reviewer base title goal milestones groups requirements","write","Create a project plan with stable requirement IDs and dependencies" => director::roadmap::run(s,"create",p);
+    "roadmap.list","limit?","read","List project plans, coverage and recommended next actions" => director::roadmap::run(s,"list",p);
+    "roadmap.status","id","read","Resume from current project objects, applied director work, coverage and evidence" => director::roadmap::run(s,"status",p);
+    "roadmap.next","id","read","Compact handoff with the next actionable task and what is missing" => director::roadmap::run(s,"next",p);
+    "roadmap.impact","id base changes? edits?","read","Preview requirement revisions or candidate edits and trace unmet dependencies without saving" => director::roadmap::run(s,"impact",p);
+    "roadmap.revise","id version agent secret base changes reason","write","Revise requirement contracts by stable ID, preserving history and invalidating dependent evidence" => director::roadmap::run(s,"revise",p);
+    "roadmap.start","id version agent secret base group templates? defer? retries? baseline? qualityBaseline?","write","Open one eligible batch through director.create, preserving valid work" => director::roadmap::run(s,"start",p);
+    "roadmap.record","id version agent secret base goal evidence","write","Check and record the linked applied director goal on this exact revision" => director::roadmap::run(s,"record",p);
+    "roadmap.reaffirm","id version agent secret base requirement goal job evidence reason","write","Independently recheck an unchanged implementation after its dependencies changed, with current full-suite evidence" => director::roadmap::run(s,"reaffirm",p);
+    "roadmap.abandon","id version agent secret base goal reason withdraw? goalVersion?","write","Detach stale or rolled back goals, or explicitly withdraw an idle unpublished goal as read-only" => director::roadmap::run(s,"abandon",p);
+    "roadmap.retest","id version agent secret base qualityBaseline?","build","Recheck retained work on this revision through an isolated full-suite job without rewriting the project" => director::roadmap::run(s,"retest",p);
+    "roadmap.collect","id version agent secret base job","test","Verify the exact retest results, runtime and quality, or acknowledge a failed or interrupted run" => director::roadmap::run(s,"collect",p);
+    "repair.describe","","read","Offline failure classification, immutable checks, bounded candidate verification and review" => director::repair::run(s,"describe",p);
+    "repair.check","probe package?","test","Inspect one protected simulation, input journey or material binding" => director::repair::probe(s,p);
+    "repair.create","agent secret key base title reviewer executor? allow primary related criteria attempts? seconds? minimize? qualityBaseline?","build","Record an immutable scope and reproduce a failure without requiring any client to stay connected" => director::repair::run(s,"create",p);
+    "repair.list","limit?","read","Local repair queue and next actions" => director::repair::run(s,"list",p);
+    "repair.status","id","read","Failure signatures, job receipts, prior hypotheses, next action and remaining budget" => director::repair::run(s,"status",p);
+    "repair.assign","id version agent secret executor","write","Connect one registered implementer to the failed task" => director::repair::run(s,"assign",p);
+    "repair.propose","id version agent secret base options","build","Queue scoped alternatives in isolation. First reproduce the failure, then run regressions and package checks" => director::repair::run(s,"propose",p);
+    "repair.plan","id candidate","read","Retrieve the exact candidate edits and file deltas for inspection" => director::repair::run(s,"plan",p);
+    "repair.resume","id version agent secret","build","Recover the existing attempt after an interruption without merging or submitting twice" => director::repair::run(s,"resume",p);
+    "repair.cancel","id version agent secret reason","write","Cancel pending or running attempts, preserving evidence" => director::repair::run(s,"cancel",p);
+    "repair.review","id version agent secret candidate evidence checks reason","write","Independently check every requirement and the exact receipts" => director::repair::run(s,"review",p);
+    "repair.apply","id version agent secret candidate evidence","write","Explicit coordinator decision, publish exactly the approved bytes under a journal" => director::repair::run(s,"apply",p);
+    "repair.rollback","id version agent secret candidate undo","write","Undo only the exact unchanged repair transaction" => director::repair::run(s,"rollback",p);
+
     "director.describe","","read","Structured work templates, identities, dependencies and acceptance" => director::run(s,"describe",p);
     "director.register","agent secret?","write","Register one local collaborator. Keep the returned secret private." => director::run(s,"register",p);
-    "director.create","agent secret reviewer base goal criteria requirements decisions? baseline? retries? quality? qualityBaseline?","write","Pin a design, constraints and a generated work plan on the current project" => director::run(s,"create",p);
+    "director.create","agent secret reviewer base goal criteria requirements decisions? baseline? retries? autonomous? quality? qualityBaseline?","write","Pin a design, constraints and a generated work plan on the current project" => director::run(s,"create",p);
     "director.list","limit?","read","Project goals, progress, stale versions and next steps" => director::run(s,"list",p);
     "director.context","id","read","Resume with decisions, tasks, owners, dependencies, tests and handoff. No credentials or edit payloads." => director::run(s,"context",p);
     "director.plan","id task?","read","Read the saved task template or exact combined edits for inspection" => director::run(s,"plan",p);
@@ -233,6 +285,8 @@ routes! {s,p;
         let (bytes,report)=maps::generate_with_data(&p["spec"],dir.as_deref())?;
         Ok(json!({"bytes":bytes.len(),"sha256":sha256_hex(&bytes),"base64":base64::engine::general_purpose::STANDARD.encode(&bytes),"report":report}))
     };
+    "map.search","name spec attempts? base?","read","Rank up to eight landform seeds using actual map surveys, returning a revision-bound new-map proposal." => maps::search(&s.ws,s.data.as_deref(),p);
+    "map.surface","map? spec? name? surface constraints? expected? base? includeBase64?","read","Preview an OreoTerrain-only change. Set surface to null to turn off the material pass." => maps::restyle(&s.ws,s.data.as_deref(),p);
     "map.patch","map? spec? name? region changes seed? constraints? expected? base? includeBase64?","read","Preview a deterministic region edit on a project map or a v1 recipe. Submit the returned edit through project.plan." => maps::revise(&s.ws,s.data.as_deref(),p,false);
     "map.decorate","map? spec? name? region style? count? spacing? seed? constraints? expected? base? includeBase64?","read","Place a deterministic protected grove, verge or sparse scatter and preview the resulting map transaction." => maps::revise(&s.ws,s.data.as_deref(),p,true);
     "map.playability","map checks base? expected? seed? verifyReplay? includeReplay?","test","Run independent headless player orders for movement, mining, naval production or loss of a bridge. Check ok and evidence per case." => simulation::playability(&s.ws,s.data.as_deref(),p);

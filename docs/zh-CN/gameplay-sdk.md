@@ -231,12 +231,17 @@ end)
 | 计分 | `Mode.award(house, delta)` 增减分数。`Mode.score(house)` 和 `Mode.teamScore(team)` 分别读个人及队伍分数 |
 | 结算 | `engine` 使用默认判定。`score` 按队伍总分达到 `scoreLimit`，`lastTeam` 由 `Mode.eliminate(house)` 淘汰到剩一队。`survive` 到 `duration` 帧时由首个仍存活的参与者所在队胜出，适合单队合作防守。多队计时排名宜用 `script`，由 `Mode.finish(winnerHouse)` 决定胜方。传 `nil` 表示所有参与者失败 |
 | 视野 | `vision` 支持 `map`、`fog`、`shroud` 和 `revealed`，`sharedVision` 可省略。地图初始化前生效，变更后重开 |
+| 车灯 | `Mode.headlight(house, unit)` 将常亮车灯绑定到该玩家的一辆己方体素载具。仅在本地绘制这辆车时生效，跟随车体实际位置和朝向。省略 `unit` 或传 `nil` 关灯。这个接口不改变视野、侦测或控制权，玩法规则由脚本自行处理。单次闪光仍用 `vera.light`。 |
 | 英雄 | `Mode.hero(house, actor, homeCell)` 指定单位和可选复活点，`Mode.actor(house)` 读当前引用。`heroOnly` 限制玩家指挥范围。`followCamera` 跟随本地玩家的受控对象。`respawnFrames` 为正时，死亡或失去所有权后在家附近尝试同型号重建，占用时每 15 帧重试。新对象有新引用，在 `OnRespawn` 重新绑定加成和订阅 |
 | 生成 | `Mode.spawn(house, "MTNK", cell, mission)` 返回引擎创建结果和状态，先检查有效引用再交给行为树。地形、格子占用和类型会影响结果 |
 | 建造与经济 | `baseBuilding`、`production`、`harvest` 设为 `false` 可限制相应的常规控制路径。地图脚本仍能按玩法规则创建对象 |
 | 资源 | `Resources.define(name, def)`、`open(house)`、`get(house,name)`、`add(house,name,delta)`、`canPay(house,cost)`、`pay(house,cost)`、`transfer(from,to,name,amount)`。`cost` 形如 `{energy=35, ore=2}`，全部足额才扣账。资源上限和收入由本插件管理，独立于原有资金 |
 
 自动提供的 HUD 字段包括 `house.active`、`house.score`、`house.teamScore`、`house.team`、`house.hero`、`house.respawn`、`house.resource.energy`、`house.limit.energy`、`global.deadline` 和 `unit.attr.power`。绑定在所属插件内解析。跨插件数据请显式读取公开接口，再用 `View.set` 发布给自己的界面。
+
+### 控制低木桥
+
+在模拟阶段可以读取格子的 `BridgeState` 并执行 `DestroyBridge`、`RepairBridge`。只处理三格宽普通低木桥，指定中线桥身或断口。请先检查返回状态。[《断桥撤离》](../../examples/gameplay/Crossing/README.md#脚本桥梁接口)给出 Lua 调用、WASM 动作号和边界条件。
 
 ## 五、调试与联机
 

@@ -741,3 +741,34 @@ fn vxl_surface_resolves_palette_colours_and_respects_normals() {
     assert!(pixels[0][0] > 0 && pixels[0][2] > 0 && pixels[0][1] < 20, "{pixels:?}");
     assert!(pixels[0][0] > pixels[pixels.len() - 1][0]);
 }
+
+#[test]
+#[ignore = "requires a wgpu adapter"]
+fn smooth_radiation_reaches_pixels_inside_a_single_tmp_diamond() {
+    use crate::map::lighting::{
+        LightingConfig, accumulate_point_lights, build_cell_light_grid_from_heights,
+        radiation_point_light,
+    };
+    let mut grid = build_cell_light_grid_from_heights(
+        (1..=10).flat_map(|x| (1..=10).map(move |y| ((x, y), 0))),
+        &LightingConfig::default(),
+    );
+    accumulate_point_lights(
+        &mut grid,
+        &[radiation_point_light(3, 3, 4 * 256, 450, [-450, 950, -450])],
+    );
+    let mut ground = Layer::solid(Shader::Terrain, [90, 90, 90, 255], -30.0);
+    ground.instance.palette_light = super::palette_light::PaletteLight::cell(&grid, (5, 4), false);
+    ground.instance.size = [60.0, 30.0];
+    let gpu = Gpu::new();
+    let flat = gpu.render_sized(&[ground.clone()], [60, 30]);
+    assert_eq!(flat[15 * 60 + 30], flat[10 * 60 + 30]);
+    super::terrain_light::apply(&mut ground.instance, &grid, (5, 4));
+    let curved = gpu.render_sized(&[ground], [60, 30]);
+    let green: Vec<_> = (3..27).map(|y| curved[y * 60 + 30][1]).collect();
+    assert!(green[0] > green[23] + 4, "{green:?}");
+    assert!(
+        green.windows(2).all(|w| w[0].abs_diff(w[1]) <= 3),
+        "{green:?}"
+    );
+}

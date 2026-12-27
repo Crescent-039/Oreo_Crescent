@@ -145,7 +145,6 @@ impl TileIds {
     }
 
     /// Sand-terrain membership: the sand base tile or its LAT range.
-    #[cfg(any(test, feature = "test-support"))]
     pub fn is_sand_lat(&self, tile: i32) -> bool {
         base_or_lat(tile, self.sand, self.sand_lat)
     }

@@ -220,6 +220,11 @@ pub(crate) fn install_world_presentation(
     match_state.match_presentation.super_timer_dock.reset();
     sync_in_game_options_speed_from_sim(match_state);
 
+    match_state.match_presentation.landscape_style = assets
+        .tile_atlas
+        .as_ref()
+        .and_then(|a| a.landscape.as_ref())
+        .map(|surface| surface.profile());
     match_state.match_presentation.tile_atlas = assets.tile_atlas;
     match_state.match_presentation.building_zshape = assets.building_zshape;
     // Growths prepared against the outgoing atlases never publish into these,

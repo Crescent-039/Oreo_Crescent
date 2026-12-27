@@ -84,6 +84,10 @@ fn parameter(method: &str, k: &str, marked: bool) -> Value {
             p["defaultFrom"] = json!("vera.get(unit,'Cell')");
             Some(Value::Null)
         }
+        ("Mode.headlight", "unit") => {
+            p["whenOmitted"] = json!("switch off");
+            Some(Value::Null)
+        }
         ("Mode.finish", "owner") => {
             p["whenOmitted"] = json!("no winning team");
             Some(Value::Null)
@@ -292,8 +296,8 @@ pub(super) fn returns(method: &str) -> &'static [&'static str] {
         | "vera.attach_anim" | "vera.detach_anim" | "vera.particles" | "vera.voxel_anim"
         | "vera.light" | "vera.bolt" | "vera.reduce_ore" => &["integer|nil", "status"],
         "AI.register" | "Attributes.define" | "Attributes.clear" | "Commands.register"
-        | "Entity.define" | "Events.emit" | "Mode.eliminate" | "Mode.hero" | "Mode.join"
-        | "Plugin.log" | "Plugin.trace" | "Plugin.provide" | "Resources.define"
+        | "Entity.define" | "Events.emit" | "Mode.eliminate" | "Mode.headlight" | "Mode.hero"
+        | "Mode.join" | "Plugin.log" | "Plugin.trace" | "Plugin.provide" | "Resources.define"
         | "Resources.open" | "State.restore" | "State.set" | "UI.bind" | "UI.on" | "UI.set"
         | "View.set" | "vera.log" => &[],
         _ => &["unknown"],
@@ -342,6 +346,10 @@ pub(super) fn details(db: &mut Value) {
         (
             "Mode.hero",
             "Register a live unit belonging to a participating house.",
+        ),
+        (
+            "Mode.headlight",
+            "Attach a steady local light to one owned, visible voxel vehicle. Omit unit to turn it off. This does not reveal terrain or affect detection.",
         ),
         (
             "Mode.actor",

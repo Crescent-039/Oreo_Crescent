@@ -46,6 +46,7 @@ pub(crate) mod minimap_transaction;
 mod object_stages;
 #[cfg(all(test, tests_app_presentation_render))]
 mod object_stages_gpu_tests;
+mod surface_contacts;
 pub(crate) mod terrain_picture;
 mod visual_owners;
 
@@ -412,6 +413,19 @@ pub(crate) fn render_game(
         poses: zooms_in || surface,
     };
     state.renderer.unit_frame.set_hd_switches(hd);
+    let player = state.match_state.input.follow_target;
+    let follow = match state.match_state.ui_modules.as_mut() {
+        Some(ui) => ui.picture_follow(player),
+        None => player.map(crate::app::input::camera::FollowTarget::Player),
+    };
+    crate::app::input::camera::align_follow_camera(
+        &state.platform,
+        &state.renderer,
+        &state.frontend.screen,
+        &mut state.match_state,
+        &state.settings,
+        follow,
+    );
     crate::app::input::camera::clamp_camera_to_playable_area(
         &state.platform,
         &state.renderer,
@@ -1129,6 +1143,7 @@ pub(crate) fn render_game(
                 presentation.in_game_options.detail_level != 0
             }
         },
+        state.external_launch.trial.visual().map(|v| &mut v.lines),
     );
     let tactical_lines = terrain.prepare_surface_lines(
         gpu.device(),

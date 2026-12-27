@@ -58,6 +58,7 @@ impl Studio {
         let d = &self.desk;
         let (title, v) = match key {
             "production" => ("检查与交接明细", &d.info),
+            "research" => ("验证记录", d.research_detail()),
             "policy" => ("交付验收计划", &d.data()["control"]),
             "object" => ("字段类型、引用与限制", &d.info),
             "delta" => ("版本差异", &d.compare),
@@ -82,6 +83,11 @@ impl Studio {
         self.message(w, title, &body);
     }
     fn desk_select(&mut self, w: &Editor, id: &str) -> Result<()> {
+        if self.desk.page == "production"
+            && let Some(action) = id.strip_prefix("land/")
+        {
+            return self.landscape_action(w, action);
+        }
         if self.desk.page == "home" {
             if let Some(key) = id.strip_prefix("goto/") {
                 return self.desk_do(w, key);
@@ -91,6 +97,9 @@ impl Studio {
         let d = &mut self.desk;
         if d.page == "production" {
             return d.production_select(w, id);
+        }
+        if d.page == "research" {
+            return d.research_select(w, id);
         }
         d.select(id, w);
         match d.page.as_str() {
@@ -109,6 +118,8 @@ impl Studio {
                 return self.desk_action(w, op, "");
             }
             "prod" => return self.production_action(w, arg),
+            "land" => return self.landscape_action(w, arg),
+            "research" => return self.research_action(w, arg),
             "section" => return self.desk_action(w, "page", arg),
             "more" => {
                 let d = &mut self.desk;
@@ -221,7 +232,7 @@ impl Studio {
             }
             "flow" => {
                 let (action, id) = arg.split_once('/').unwrap_or((arg, ""));
-                self.flow_action(action, id)?;
+                self.flow_action(w, action, id)?;
             }
             "run" => {
                 let (recipe, id) = arg.split_once('/').unwrap_or((arg, ""));
@@ -271,6 +282,15 @@ impl Studio {
                     "next":text.trim(),"author":"Studio"}),
                 )?;
             }
+            "desk-frame" => {
+                let frame = text
+                    .trim()
+                    .parse::<u32>()
+                    .context("请输入帧号，范围为 1 到 3598。")?;
+                ensure!((1..=3598).contains(&frame), "请输入 1 到 3598 内的帧号。");
+                self.desk_submit("capture", &frame.to_string())?;
+            }
+            "terrain-value" => self.terrain_confirm(w, text)?,
             "prod-apply" | "prod-undo" | "prod-region" => self.production_confirm(id, text)?,
             "job-stop" => self
                 .desk

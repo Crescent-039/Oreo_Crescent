@@ -144,6 +144,14 @@ pub(in super::super) fn revise(
     p: &Value,
     automatic: bool,
 ) -> Result<Value> {
+    preview(ws, data, p, if automatic { "decorate" } else { "patch" })
+}
+
+pub(in super::super) fn restyle(ws: &Workspace, data: Option<&Path>, p: &Value) -> Result<Value> {
+    preview(ws, data, p, "surface")
+}
+
+fn preview(ws: &Workspace, data: Option<&Path>, p: &Value, operation: &str) -> Result<Value> {
     let image = content::Image::read(ws)?;
     let base = image.revision();
     if p.get("base").is_some() {
@@ -183,13 +191,12 @@ pub(in super::super) fn revise(
     for key in ["map", "spec", "name", "expected", "base", "includeBase64"] {
         fields.remove(key);
     }
-    let operation = if automatic { "decorate" } else { "patch" };
     let expected = p
         .get("expected")
         .map(|_| field(p, "expected"))
         .transpose()?;
     let dir = resolve_terrain(ws, data)?;
-    let generated = produce(
+    let mut generated = produce(
         &image,
         dir.as_deref(),
         &source,
@@ -203,6 +210,15 @@ pub(in super::super) fn revise(
         "sourceSha256":generated.source_sha,"operation":operation,"options":options,"resultSha256":result_sha}});
     if replace {
         edit["expected"] = json!(generated.source_sha);
+    }
+    // An unchanged source can still be copied to a new destination. Only
+    // an in-place update would be rejected as an empty transaction.
+    if replace && operation == "surface" && generated.source_sha == result_sha {
+        generated.report["ok"] = json!(false);
+        generated.report["unchanged"] = json!(true);
+        generated.report["issues"]
+            .as_array_mut().context("map report")?
+            .push(json!("Surface settings are already applied."));
     }
     let ok = generated.report["ok"] == true;
     let mut reply = json!({"ok":ok,"saved":false,"base":base,"map":output,"replace":replace,
@@ -258,6 +274,64 @@ fn objects(map: &MapFile, stock: Option<&Catalog>) -> Result<BTreeSet<Point>> {
     Ok(blocked)
 }
 
+/// Place scenery against the passability of the finished layout. Keep
+/// authored units, routes and actual ore deposits clear of obstructions.
+pub(super) fn populate_scenery(
+    map: &mut MapFile,
+    stock: &Catalog,
+    s: &Recipe,
+    form: &terrain::Landform,
+) -> Result<Value> {
+    let starts = start_list(map, s.players)?;
+    let paths =
+        survey::Grid::from_map(map, Some(stock))?.preserve_paths(&starts, &s.constraints)?;
+    let mut fixed = reserved(map, &starts)?;
+    let r = u16::from(form.base_radius);
+    for &[x, y] in &starts {
+        fixed.extend(layout::rect(
+            [x.saturating_sub(r), y.saturating_sub(r)],
+            [2 * r + 1, 2 * r + 1],
+        ));
+    }
+    let occupied = objects(map, Some(stock))?;
+    let protection = decorate::Protection {
+        starts: &starts,
+        paths: &paths,
+        fixed: &fixed,
+        occupied: &occupied,
+    };
+    let mut result = json!({"protectedPathCells":paths.len()});
+    for (name, count, style, seed) in [
+        ("trees", form.trees, "grove", s.seed),
+        ("rocks", form.rocks, "scatter", s.seed ^ 0x73bc),
+    ] {
+        let placed = if count == 0 {
+            0
+        } else {
+            let opts = json!({"count":count, "spacing":form.spacing, "style":style});
+            let report = decorate::place(
+                map,
+                Some(stock),
+                Region([0, 0, 512, 512]),
+                seed,
+                &opts,
+                protection,
+                name == "rocks",
+            )?;
+            report["placed"]
+                .as_u64()
+                .context("missing placement count")?
+        };
+        result[name] = json!({"requested":count, "placed":placed});
+    }
+    Ok(result)
+}
+
+fn surface_fits(map: &MapFile) -> bool {
+    use vera20k_core::map::landscape::MAX_GRID_SIDE;
+    map.cells.iter().all(|c| c.rx < MAX_GRID_SIDE && c.ry < MAX_GRID_SIDE)
+}
+
 fn produce(
     image: &content::Image,
     data: Option<&Path>,
@@ -267,12 +341,18 @@ fn produce(
     opts: &Value,
 ) -> Result<Product> {
     match mode {
+        "surface" => object(opts, "surface constraints?")?,
         "patch" => object(opts, "region changes seed? constraints?")?,
         "decorate" => object(opts, "region seed? style? count? spacing? constraints?")?,
         _ => bail!("unrecognized map operation"),
     }
-    let region: Region = serde_json::from_value(opts["region"].clone()).context("region")?;
-    region.validate()?;
+    let region = if mode == "surface" {
+        None
+    } else {
+        let area: Region = serde_json::from_value(opts["region"].clone()).context("region")?;
+        area.validate()?;
+        Some(area)
+    };
     let seed = number(
         opts,
         "seed",
@@ -308,6 +388,38 @@ fn produce(
     );
     let stock = data.map(|d| Catalog::open(d, &theater)).transpose()?;
     let stock = stock.as_ref();
+    let Some(region) = region else {
+        let surface: Option<Surface> =
+            serde_json::from_value(opts["surface"].clone()).context("surface")?;
+        let proposed = physical::Source::parse(&bytes)?.surface(surface.as_ref())?;
+        if surface.as_ref().is_some_and(|s| s.strength != 0) {
+            use vera20k_core::map::landscape::MAX_GRID_SIDE;
+            ensure!(
+                surface_fits(&original),
+                "terrain grid exceeds {MAX_GRID_SIDE} cells per side"
+            );
+        }
+        // Even a non-canonical input with an identical style is a no-op.
+        // Always run strict physical validation before choosing its bytes.
+        let output = if Surface::parse(&original.ini).as_ref() == Ok(&surface) {
+            bytes
+        } else {
+            proposed
+        };
+        let decoded = MapFile::from_bytes(&output).context("read resurfaced map")?;
+        ensure!(
+            Surface::parse(&decoded.ini).map_err(|e| anyhow!("surface: {e}"))? == surface,
+            "surface readback mismatch"
+        );
+        let mut report = inspect(&decoded, stock, &limits, &output)?;
+        report["operation"] = json!("surface");
+        report["changes"] = json!({"cells":0,"layers":["OreoTerrain"]});
+        return Ok(Product {
+            bytes: output,
+            report,
+            source_sha,
+        });
+    };
     let grid = survey::Grid::from_map(&original, stock)?;
     let protected = reserved(&original, &starts)?;
     let occupied = objects(&original, stock)?;

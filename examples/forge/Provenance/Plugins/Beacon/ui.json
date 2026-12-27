@@ -1,0 +1,7 @@
+[
+  {"id":"plate","kind":"panel","x":18,"y":16,"w":245,"h":186,"color":"#59777C","background":"#0E242EEE"},
+  {"id":"readout","kind":"label","x":33,"y":28,"w":212,"h":24,"text":"信标测试   已触发 {value} 次","bind":"global.pulses","color":"#DEEAF1"},
+  {"id":"lamp","kind":"button","x":33,"y":62,"w":210,"h":36,"text":"C    发射脉冲","command":"lamp","color":"#FFE392","background":"#36404A","hotkey":"C","capture_hotkey":true},
+  {"id":"laser","kind":"button","x":33,"y":108,"w":210,"h":36,"text":"L    发射激光","command":"laser","color":"#C0EAFA","background":"#214464","hotkey":"L","capture_hotkey":true},
+  {"id":"flash","kind":"button","x":33,"y":153,"w":210,"h":36,"text":"F    测试爆炸","command":"flash","color":"#FFC69B","background":"#49312F","hotkey":"F","capture_hotkey":true}
+]

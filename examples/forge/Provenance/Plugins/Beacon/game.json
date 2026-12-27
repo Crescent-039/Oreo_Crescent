@@ -1,0 +1,11 @@
+{
+  "mode":{"id":"beacon","victory":"script","vision":"revealed","heroOnly":true,"followCamera":true,"baseBuilding":false,"production":false,"harvest":false},
+  "archetypes":{"Relay":{"type":"APOC","abilities":["Pulse"]}},
+  "tags":["Lit"],
+  "effects":{"Charge":{"kind":"tag","duration":12,"tags":["Lit"]}},
+  "abilities":{"Pulse":{"command":"lamp","cooldown":24,"effects":["Charge"]}},
+  "timelines":{"Flash":{"duration":22,"keys":[{"at":0,"kind":"anim","asset":"TWLT070","anchor":"cell"}]},"Crossing":{"duration":12,"keys":[
+    {"at":0,"kind":"bolt","anchor":"target"},
+    {"at":0,"kind":"light","size":"small","anchor":"target"}
+  ]}}
+}

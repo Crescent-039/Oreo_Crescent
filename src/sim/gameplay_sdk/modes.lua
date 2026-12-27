@@ -154,6 +154,7 @@ local function mode(p,env,data)
         publish(owner,p.id..":respawn",nil)
         if options.heroOnly then controlled[owner]=0 publish(owner,"@controlled",0) end
         if options.followCamera then publish(owner,"@follow",0) end
+        publish(owner,"@headlight",nil)
         publish(owner,p.id..":active",0)
         local remaining,team
         for h,t in sorted_pairs(members) do
@@ -178,6 +179,14 @@ local function mode(p,env,data)
         heroes[owner]={id=unit,kind=kind & 0xffffffff,home=home}
         publish(owner,p.id..":respawn",nil)
         set_actor(owner,unit)
+    end
+    -- One local presentation request, independent of control and fog of war.
+    function M.headlight(owner,unit)
+        assert(entry(owner).alive,"expected an active player")
+        if unit~=nil then
+            assert(live_unit(unit) and vera.get(unit,"Owner")==owner,"expected a live owned unit")
+        end
+        publish(owner,"@headlight",unit)
     end
     function M.actor(owner)
         return heroes[owner] and heroes[owner].id

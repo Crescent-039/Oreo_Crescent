@@ -1,0 +1,10 @@
+[plugin]
+id = "test.beacon"
+version = "1.0.0"
+api = "1.0"
+critical = true
+
+[runtime]
+simulation = "logic.lua"
+layout = "ui.json"
+data = "game.json"

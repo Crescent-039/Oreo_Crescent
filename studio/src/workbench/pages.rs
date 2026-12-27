@@ -99,6 +99,7 @@ impl Desk {
                 "来自本机不同开发会话的任务。查看队列、执行进度和结果。",
             ),
         ]);
+        let priority = self.home_requirements(p);
         if self.jobs().is_empty() {
             p.list("从这里开始", "暂无任务", "运行一次测试即可在这里查看结果。");
             if goals > 0 {
@@ -161,6 +162,13 @@ impl Desk {
             for job in self.jobs().iter().take(8) {
                 self.job_row(p, job)
             }
+        }
+        if priority {
+            p.list(
+                "待验证要求与项目任务",
+                "尚未添加要求",
+                "在研发验证里查看完整计划。",
+            );
         }
         let note = &self.data()["notes"]["notes"][0];
         if campaign {

@@ -933,6 +933,10 @@
     "Mode.finish": [
       "owner"
     ],
+    "Mode.headlight": [
+      "owner",
+      "unit"
+    ],
     "Mode.hero": [
       "owner",
       "unit",

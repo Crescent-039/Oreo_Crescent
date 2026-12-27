@@ -3,6 +3,7 @@
 //! code. No render loop or client transports are needed.
 mod cartography;
 mod player;
+mod probe;
 pub(super) use cartography::playability;
 mod replay;
 use super::*;
@@ -170,7 +171,10 @@ impl Recipe {
             case,
         })
     }
-    fn start(&self) -> Result<HeadlessScenario> {
+    fn start_observed(
+        &self,
+        probe: Option<&mut headless_scenario::RuleObservation>,
+    ) -> Result<HeadlessScenario> {
         let mut config = headless_scenario::battle_session(
             &self.path,
             &[(LaunchCountry::Yuri, AiDifficulty::Hard)],
@@ -197,13 +201,24 @@ impl Recipe {
             );
             player::configure(&mut config, battle)?;
         }
-        let mut session = headless_scenario::load_with_mod_folder(
-            &self.data,
-            &self.path,
-            self.seed,
-            config,
-            &self.project,
-        )
+        let mut session = if let Some(probe) = probe {
+            headless_scenario::load_with_mod_folder_observed(
+                &self.data,
+                &self.path,
+                self.seed,
+                config,
+                &self.project,
+                probe,
+            )
+        } else {
+            headless_scenario::load_with_mod_folder(
+                &self.data,
+                &self.path,
+                self.seed,
+                config,
+                &self.project,
+            )
+        }
         .map_err(anyhow::Error::msg)?;
         vera20k_core::sim::runtime::configure_match_execution(&mut session.runtime.simulation);
         Ok(session)
@@ -226,6 +241,8 @@ pub(super) struct Room {
     commands: BTreeMap<u32, std::sync::Arc<[Value]>>,
     marks: BTreeMap<String, Mark>,
     events: VecDeque<Value>,
+    history: probe::History,
+    sources: headless_scenario::RuleObservation,
     dropped: u64,
     event_hash: [u8; 32],
     seen: u64,
@@ -294,19 +311,22 @@ fn event(scene: &HeadlessScenario, n: u32, e: ObservedEvent) -> Value {
 impl Room {
     pub fn open(ws: &Workspace, data: &Path, p: &Value) -> Result<Self> {
         let recipe = Recipe::prepare(ws, data, p)?;
-        let world = recipe.start()?;
         let record = match p.get("trace") {
             Some(x) => x.as_bool().context("expected boolean trace")?,
             None => true,
         };
+        let mut sources = headless_scenario::RuleObservation::default();
+        let world = recipe.start_observed(record.then_some(&mut sources))?;
         Ok(Self {
             task: ws.task.clone(),
+            sources,
             recipe,
             world,
             frame: 0,
             commands: BTreeMap::new(),
             marks: BTreeMap::new(),
             events: VecDeque::new(),
+            history: probe::History::default(),
             dropped: 0,
             event_hash: [0; 32],
             seen: 0,
@@ -326,27 +346,20 @@ impl Room {
         sha.update(evt.to_string().as_bytes());
         self.event_hash = sha.finalize();
         self.seen += 1;
+        self.history_event(&evt);
         if self.events.len() >= EVENTS {
             self.events.pop_front();
             self.dropped += 1;
         }
         self.events.push_back(evt);
     }
-    fn tick(&mut self, cmd: &[CommandEnvelope]) -> Result<()> {
+    fn tick(&mut self, cmd: &[CommandEnvelope], orders: &[Value]) -> Result<()> {
         ensure!(self.frame < MAX_FRAMES, "frame limit");
         ensure!(
             self.failed.is_none(),
             "simulation ended, restore or start over"
         );
-        let mut observed = vec![];
-        let mut skipped = 0u64;
-        let mut on_event = |e| {
-            if observed.len() < 1024 {
-                observed.push(e)
-            } else {
-                skipped += 1
-            }
-        };
+        let mut observed = probe::Capture::default();
         // The ordinary offline queue carries semantic envelopes. A native
         // record listener does not receive them. Match each submitted slot
         // once, even if two orders are identical or a receiver refuses one.
@@ -371,7 +384,7 @@ impl Room {
             effects = effects.with_local_order_observer(&mut observe);
         }
         if self.record {
-            effects = effects.with_event_observer(&mut on_event);
+            effects = effects.with_event_observer(&mut observed);
         }
         let before = Instant::now();
         ensure!(!self.ended, "match already ended");
@@ -400,8 +413,8 @@ impl Room {
         self.elapsed_us += elapsed;
         self.peak_us = self.peak_us.max(elapsed);
         self.frame += u32::from(output.tick.frame_committed);
-        self.dropped += skipped;
-        self.omitted += skipped;
+        self.dropped += observed.skipped;
+        self.omitted += observed.skipped;
         self.receipt = receipts
             .into_iter()
             .enumerate()
@@ -412,8 +425,8 @@ impl Room {
                 })
             })
             .collect();
-        for e in observed {
-            self.raw_event(event(&self.world, self.frame, e));
+        if self.record {
+            self.record_events(observed, orders);
         }
         let ext = self.world.sim().ext_modules();
         let disabled = ext.status().into_iter().find_map(|(_, why)| why);
@@ -452,6 +465,9 @@ impl Room {
                         "subject":text.split_whitespace().last().and_then(|k|k.parse::<u64>().ok())}));
                 }
             }
+        }
+        if self.record {
+            self.history.published(&self.world);
         }
         Ok(())
     }
@@ -504,7 +520,7 @@ impl Room {
         if !cmds.is_empty() {
             self.commands.insert(self.frame + 1, orders.into());
         }
-        self.tick(cmds)?;
+        self.tick(cmds, orders)?;
         let first_receipts = self.receipt.clone();
         let mut last_progress = Instant::now();
         for advanced in 1..n {
@@ -520,7 +536,7 @@ impl Room {
                     self.task.check_cancel()?;
                 }
             }
-            self.tick(&[])?;
+            self.tick(&[], &[])?;
         }
         Ok(first_receipts)
     }
@@ -646,11 +662,15 @@ impl Room {
         // Never deserialize a foreign world or duplicate resource ownership.
         // Replay the pinned mod/map and commands in a fresh simulation. Verify
         // BEFORE swapping; a diverging branch can't destroy the live one.
-        let fresh = self.recipe.start()?;
+        let mut sources = headless_scenario::RuleObservation::default();
+        let fresh = self
+            .recipe
+            .start_observed(self.record.then_some(&mut sources))?;
         let original = std::mem::replace(&mut self.world, fresh);
         let original_frame = std::mem::take(&mut self.frame);
         let originally_ended = std::mem::take(&mut self.ended);
         let events = std::mem::take(&mut self.events);
+        let observations = std::mem::take(&mut self.history);
         let trace = std::mem::take(&mut self.trace_writes);
         let receipt = std::mem::take(&mut self.receipt);
         let failed = self.failed.take();
@@ -678,7 +698,7 @@ impl Room {
                     .iter()
                     .map(|v| order(&self.world, &self.recipe.slots, v))
                     .collect::<Result<Vec<_>>>()?;
-                self.tick(&cmds)?;
+                self.tick(&cmds, orders)?;
             }
             ensure!(
                 self.ended == ending
@@ -702,6 +722,7 @@ impl Room {
             self.frame = original_frame;
             self.ended = originally_ended;
             self.events = events;
+            self.history = observations;
             self.trace_writes = trace;
             self.receipt = receipt;
             self.failed = failed;
@@ -711,6 +732,7 @@ impl Room {
             self.peak_us = peak;
             return Err(e);
         }
+        self.sources = sources;
         self.commands = mark.commands;
         Ok(self.status())
     }
@@ -805,7 +827,7 @@ impl Room {
             if self.ended || verdict["observedFrame"].as_u64() == Some(u64::from(end)) {
                 break;
             }
-            self.tick(&[])?;
+            self.tick(&[], &[])?;
             verdict = self.verdict()?;
         }
         Ok(verdict)

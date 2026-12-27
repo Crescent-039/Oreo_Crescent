@@ -165,3 +165,77 @@ fn unsupported_sources_are_refused_without_regenerating_the_map() -> Result<()> 
     }
     Ok(())
 }
+
+#[test]
+fn changing_surface_preserves_gameplay_packs_and_mod_extensions() -> Result<()> {
+    let (mut bytes, _) = generate(&example())?;
+    let suffix = b";note\n[ModExtension]\nName=\x81\x89\nNumber=7\n";
+    bytes.extend_from_slice(suffix);
+    let image = image_with(bytes.clone())?;
+    let opts = json!({"surface":{"biome":"tundra","seed":123,"snow":39}});
+    let a = existing(&image, opts.clone(), "surface")?;
+    assert!(a.bytes.starts_with(&bytes));
+    assert_eq!(a.report["surface"]["seed"], 123);
+    let image = image_with(a.bytes.clone())?;
+    let b = existing(&image, opts, "surface")?;
+    assert_eq!(b.bytes, a.bytes);
+    let off = existing(&image, json!({"surface":null}), "surface")?;
+    assert!(off.bytes.starts_with(&bytes));
+    assert!(off.report.get("surface").is_none());
+    assert_eq!(off.report["terrain"], b.report["terrain"]);
+    assert_eq!(off.report["routes"], b.report["routes"]);
+    assert_eq!(off.report["items"], b.report["items"]);
+    assert!(
+        existing(
+            &image,
+            json!({"surface":{"layers":{"base":"../oops.dds"}}}),
+            "surface"
+        )
+        .is_err()
+    );
+    let mut unknown = b.bytes;
+    unknown.extend_from_slice(b"ModKey=opaque\n");
+    assert!(existing(&image_with(unknown)?, json!({"surface":null}), "surface").is_err());
+    Ok(())
+}
+
+#[test]
+fn paused_layers_are_retained_and_can_be_applied_again() -> Result<()> {
+    let (mut raw, _) = generate(&example())?;
+    let section = b"[OreoTerrain]\r\n Enabled = yes  ; manual\r\nBiome=Tundra\r\nSeed=792\r\nBaseDDS=MyGrass.dds\r\nWeather=Rain\r\n";
+    raw.extend_from_slice(section);
+    let old = image_with(raw.clone())?;
+    let off = existing(&old, json!({"surface":null}), "surface")?;
+    let expected = String::from_utf8(raw.clone())?.replace("= yes  ; manual", "= no  ; manual");
+    assert_eq!(off.bytes, expected.as_bytes());
+    let style = &off.report["pausedSurface"];
+    assert_eq!(style["seed"], 792);
+    assert_eq!(style["layers"]["base"], "MyGrass.dds");
+    assert_eq!(style["weather"], "rain");
+    let paused = image_with(off.bytes.clone())?;
+    assert_eq!(
+        existing(&paused, json!({"surface":null}), "surface")?.bytes,
+        off.bytes
+    );
+    assert_eq!(
+        existing(&old, json!({"surface":style}), "surface")?.bytes,
+        raw
+    );
+    let resumed = existing(&paused, json!({"surface":style}), "surface")?;
+    assert_eq!(resumed.report["surface"], *style);
+    raw.extend_from_slice(b"enABLED=no\n");
+    assert!(existing(&image_with(raw)?, json!({"surface":null}), "surface").is_err());
+    Ok(())
+}
+
+#[test]
+fn surface_grid_limit_uses_resolved_coordinates() -> Result<()> {
+    let (bytes, _) = generate(&example())?;
+    let mut map = MapFile::from_bytes(&bytes)?;
+    map.cells[0].rx = 511;
+    map.cells[0].ry = 511;
+    assert!(surface_fits(&map));
+    map.cells[0].ry = 512;
+    assert!(!surface_fits(&map));
+    Ok(())
+}

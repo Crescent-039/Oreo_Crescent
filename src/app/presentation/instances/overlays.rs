@@ -587,6 +587,7 @@ pub(crate) fn build_display_effect_instances_with_stats(
             behind,
             explosion,
             fire_or_smoke,
+            burns_ground,
         } = anim_types.of(anim.type_id(), type_name);
         if config
             .is_some_and(|config| !config.art_body_read && config.raw_shp_frame_count.is_none())
@@ -853,6 +854,7 @@ pub(crate) fn build_display_effect_instances_with_stats(
                 && !config.is_some_and(|c| c.tiled || c.flat)
             {
                 planned.effect_anchor = Some(drawn_coord);
+                planned.burns_ground = burns_ground;
                 if explosion && let Some(entry) = entry {
                     planned.impact = Some(Box::new(crate::render::impact::Impact {
                         anchor: drawn_coord,
@@ -956,10 +958,14 @@ pub(super) fn anim_instance_flags(
     result.draw.then_some(result.flags)
 }
 
-fn fire_or_smoke_art(name: &str) -> bool {
-    ["FIRE", "BURN-", "FLAME", "SMOKE", "SMK"]
+fn fire_art(name: &str) -> bool {
+    ["FIRE", "BURN-", "FLAME"]
         .iter()
         .any(|prefix| name.starts_with(prefix))
+}
+
+fn fire_or_smoke_art(name: &str) -> bool {
+    fire_art(name) || name.starts_with("SMOKE") || name.starts_with("SMK")
 }
 
 // Preserve the explosion fallback when there is no visible building.
@@ -990,6 +996,7 @@ pub(super) struct AnimTypeArt<'a> {
     pub(super) behind: bool,
     explosion: bool,
     fire_or_smoke: bool,
+    burns_ground: bool,
 }
 
 /// Each Anim type's [`AnimTypeArt`], read once per draw: the free Anims'
@@ -1022,6 +1029,7 @@ impl<'a> AnimTypeArts<'a> {
                 frame_count: presentation_anim_frame_count(frame_counts, name),
                 explosion: explosion_art(name) || explosion_art(&image),
                 fire_or_smoke: fire_or_smoke_art(name) || fire_or_smoke_art(&image),
+                burns_ground: fire_art(name) || fire_art(&image),
                 behind: rules
                     .general
                     .behind

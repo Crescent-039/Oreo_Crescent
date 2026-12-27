@@ -1,0 +1,11 @@
+[plugin]
+id = "pass.convoy"
+version = "1.0.0"
+api = "1.0"
+critical = true
+budget = 165000
+
+[runtime]
+simulation = "logic.lua"
+layout = "ui.json"
+data = "game.json"

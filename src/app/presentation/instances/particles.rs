@@ -146,8 +146,7 @@ pub(super) fn build_particle_system_instance(
         &mut input.detail.borrow_mut(),
         input.rules.ares(),
     );
-    if let Some(mut record) = record {
-        record.coord = crate::sim::projectile::ProjectileCoord::new(coord.x, coord.y, coord.z);
+    if let Some(record) = record {
         objects.object(parent, []).body_draw = Some(ObjectBodyDraw::CombatLight(record));
     }
 }
