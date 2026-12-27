@@ -42,7 +42,11 @@ fn recipe(dir: &Path, t: &Repair, n: usize, img: &Image) -> Result<Value> {
             steps.push(json!({"method":"pack.play","params":{"id":"$build","map":case["map"],"frames":90}}));
         }
         if img.files.contains_key(quality::POLICY) {
-            steps.push(json!({"method":"quality.run","params":{"id":"$build"}}));
+            let mut params = json!({"id":"$build"});
+            if let Some(baseline) = &t.quality_baseline {
+                params["baseline"] = json!(baseline);
+            }
+            steps.push(json!({"method":"quality.run","params":params}));
         }
     }
     let key = fingerprint(&(
@@ -235,7 +239,7 @@ fn advance(s: &Service, dir: &Path, root: &Path, t: &mut Repair) -> Result<()> {
     while t.active() {
         if now() >= t.deadline {
             if let Some(row) = t.pending() {
-                let _ = jobs::run(s, "cancel", &json!({"id":row.id}));
+                jobs::cancel_repair(s, &t.id, &row.id, &row.digest)?;
                 t.runs.last_mut().unwrap().outcome = "timeout".into();
             }
             t.stop("timeout", "repair deadline reached");
@@ -246,6 +250,13 @@ fn advance(s: &Service, dir: &Path, root: &Path, t: &mut Repair) -> Result<()> {
             board::runtime(s, &img)? == t.runtime,
             "conflict: repair runtime changed"
         );
+        if t.phase == Phase::Testing && img.files.contains_key(quality::POLICY) {
+            ensure!(
+                quality::goal_baseline(&s.ws, &img, None, t.quality_baseline.as_deref())?
+                    == t.quality_baseline,
+                "conflict: quality baseline changed"
+            );
+        }
         let n = t.runs.len() + usize::from(t.pending().is_none());
         ensure!(n <= 20, "repair attempt limit");
         let payload = recipe(dir, t, n, &img)?;

@@ -117,6 +117,16 @@ pub(super) fn create(s: &Service, dir: &Path, root: &Path, p: &Value) -> Result<
     let base = field(p, "base")?;
     let img = transaction::snapshot(&s.ws, base)?;
     let scope = scope(&img, &p["allow"])?;
+    let requested = p
+        .get("qualityBaseline")
+        .map(|_| field(p, "qualityBaseline"))
+        .transpose()?;
+    let quality_baseline = if img.files.contains_key(quality::POLICY) {
+        quality::goal_baseline(&s.ws, &img, None, requested)?
+    } else {
+        ensure!(requested.is_none(), "qualityBaseline requires Quality.json");
+        None
+    };
     let criteria = contract_list(&p["criteria"], 16, 512)?;
     let primary = p["primary"].clone();
     let related = p["related"]
@@ -153,6 +163,7 @@ pub(super) fn create(s: &Service, dir: &Path, root: &Path, p: &Value) -> Result<
         title: text(&p["title"], 160)?,
         base: base.to_owned(),
         acceptance: img.acceptance(),
+        quality_baseline,
         runtime: String::new(),
         owner: owner.to_owned(),
         reviewer: reviewer.to_owned(),
@@ -209,6 +220,7 @@ pub(super) fn view(t: &Repair, rev: &str, detail: bool) -> Value {
         out["primary"] = t.primary.clone();
         out["related"] = json!(t.related);
         out["acceptance"] = json!(t.acceptance);
+        out["qualityBaseline"] = json!(t.quality_baseline);
         out["diagnostic"] = t.diagnostic.clone();
         out["review"] = t.review.clone();
         out["jobs"] = json!(t.runs);

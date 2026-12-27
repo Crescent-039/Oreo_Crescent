@@ -17,6 +17,7 @@ python -m tools.forge_examples.provenance --studio D:\Kit\OreoStudio.exe --data 
 | 现象 | 查阅文件 | 核对内容 |
 | --- | --- | --- |
 | 成品里有 DDS，按钮没有图标 | `orphan.json`、`binding-plan.json`、`bound-binding.json` | 配方、注册、实际引用、成品、图集提交和最终像素 |
+| 技能改名后仍能看到旧包中的同一图标 | `fixed.json`、`renamed-skill.json` | 比较技能名、命令、按钮和 `skill.packageGameplay`。例中把 `Pulse` 改为 `NewPulse`，保留 `lamp` 命令和 DDS |
 | 武器声明伤害 90，实际扣血 59 | `beacon-laser-rules.json`、`beacon-laser-sim.json`、`beam-frame.json` | 地图将伤害改成 79，AP 对 light 的倍率为 0.75，实际从 200 扣至 141 |
 | 建筑边缘的电弧有一段消失 | `bound-frame.json`、`moved-frame.json`、`beam-frame.json` | 同坐标的电弧经深度判定受阻，移开建筑后通过。L 键另测前景激光 |
 | 光束末端不见了 | `endpoint-frame.json` | 在宽屏视口对齐光束目标与实际弹体落点，再核对末端前一逻辑像素的动画、单位、深度与爆炸遮罩 |
@@ -78,6 +79,13 @@ assert after["binding"]["packageMatched"]
 | 单位 | `kind=unit, section, modelSize?` | 项目自有的 rulesmd.ini 与 artmd.ini。SHP 需要已有兼容 ART 节。VXL 需同名且部件名和顺序一致的已注册 HVA。GLB 需指定长度 modelSize，单位为 leptons，范围 1 到 1536。拒绝改写冲突的共享 ART 节 |
 
 `binding.actual` 是当前项目的槽位，`matched` 同时考虑文件、声明和槽位。`packageActual` 与 `packageMatched` 核对指定成品的槽位及项目文件摘要，VXL 同时检查 `companion`，可按 HVA 文件名反查 `unit-pose` 所属单位。项目后续变动会影响比较基准。只检查旧包时务必保留其对应项目修订。
+
+查询 `kind=skill` 时，工坊先从指定插件的 `data.abilities` 查找技能及其命令。指定成品后，可在 `binding.skill` 查看解析出的 `ability`、`command`、`widget` 和 `packageGameplay`。成品的 HUD 仅记录按钮与命令，工坊还需比对整个 `Gameplay.ogc` 才能确认技能身份。
+
+- `identical` 表示当前工程生成的规则记录与包内记录逐字节相同。工坊继续核对包内同一插件的按钮 ID、控件类型、命令、图像名和文件摘要。
+- `different` 表示规则记录不同，其他技能的改动也可能导致这种结果。`unavailable` 表示无法从当前工程生成可比较的规则记录。这两种情况下，`packageActual`、`packageMatched` 和 `packageDrawn` 均为 `null`。即使 `drawn=true`，也只能确认该按钮提交过这张图像。若只关心按钮，可改用 `kind=ui` 查询。
+
+技能图像和成品都匹配后，工坊还会查这一帧的 `hud.hits`，确认 Lua 是否改动了按钮类型或命令。若 `binding.skill.frameCommand` 为 `different`，则 `packageDrawn=false`。若缺少该控件的交互记录，例如采样被截断，结果为 `unavailable` 和 `packageDrawn=null`。这项核对不能证明玩家已施放技能。
 
 传入 `trial` 和 `frame` 后，HUD 的 `submission` 包含目标、提交矩形和图像摘要。`drawn=true` 表示图集上传记录及该控件的绘制提交均匹配，最终可见性还要查看像素。`packageDrawn` 同时要求这次采样实际运行指定成品。缺少证据会返回 `null`，包与采样冲突会被拒绝。模型使用独立的 `modelEvidence`，核对游戏已选主体、实机查到的文件、提交页类别和对象覆盖像素。覆盖值可能包含炮塔等部件，无法据此拆分每种材质的可见像素。主体未解析、水面换模、SHP 等情况按已有证据报告，模型不会借用 HUD 上传结论。
 

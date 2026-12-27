@@ -70,7 +70,7 @@ pub(super) fn start(
     img: &Image,
     index: &contracts::Inputs,
     p: &Value,
-) -> Result<Value> {
+) -> Result<(Value, tempfile::TempPath)> {
     plan.idle()?;
     let group = field(p, "group")?;
     let audit = evidence::audit(s, plan, img, index)?;
@@ -109,17 +109,21 @@ pub(super) fn start(
         );
     }
     let generated = template(plan, group, &ids, p)?;
-    let goal = planning::create(s, dir, &generated)?;
-    let id = field(&goal, "id")?;
+    let mut goal = planning::prepare(s, dir, &generated)?;
+    let (intent, file) = launch::stage(dir, plan, &mut goal, p)?;
     plan.active = Some(Batch {
         group: group.into(),
-        goal: id.to_owned(),
+        goal: goal.id.clone(),
         ids: ids.clone(),
+        launch: Some(intent),
     });
     // Preserve semantic invalidation even when repairing the provider makes
     // its own fingerprint look current again on the next read.
     plan.invalid.extend(audit.dirty);
-    Ok(json!({"group":group,"goal":id,"requirements":ids,"deferred":deferred,"base":p["base"]}))
+    Ok((
+        json!({"group":group,"goal":goal.id,"requirements":ids,"deferred":deferred,"base":p["base"]}),
+        file,
+    ))
 }
 
 pub(super) fn record(
@@ -129,26 +133,28 @@ pub(super) fn record(
     img: &Image,
     index: &contracts::Inputs,
     p: &Value,
+    linked: &(Record, Goal),
 ) -> Result<Value> {
     let batch = plan.active.take().context("no active work group")?;
     ensure!(
         field(p, "goal")? == batch.goal,
         "conflict: wrong active director goal"
     );
-    let g = storage::read(dir, &s.ws.name, &batch.goal)?;
+    let (_, g) = linked;
+    launch::verify_link(plan, &batch, g)?;
     ensure!(
         g.tasks.len() == batch.ids.len()
             && g.evidence.as_deref() == Some(field(p, "evidence")?)
             && g.candidate()? == img.revision(),
         "conflict: wrong applied revision or evidence"
     );
-    let coverage = evidence::applied(s, dir, plan, &g)?;
-    evidence::current(s, dir, &g, img)?;
+    let coverage = evidence::applied(s, dir, plan, g)?;
+    evidence::current(s, dir, g, img)?;
     let audit = evidence::audit(s, plan, img, index)?;
     plan.invalid.extend(audit.dirty);
     for (id, t) in batch.ids.iter().zip(&g.tasks) {
         let r = plan.get(id)?;
-        evidence::contract(plan, &g, r, &t.id)?;
+        evidence::contract(plan, g, r, &t.id)?;
         let proof = Proof {
             goal: g.id.clone(),
             task: t.id.clone(),
@@ -187,13 +193,10 @@ pub(super) fn abandon(
     let batch = plan.active.take().context("no active work group")?;
     let (record, g) = linked;
     ensure!(
-        field(p, "goal")? == batch.goal
-            && g.id == batch.goal
-            && g.coordinator == plan.coordinator
-            && g.coordinator_hash == plan.coordinator_hash
-            && g.decisions.first() == Some(&evidence::marker(plan, &batch.group)),
+        field(p, "goal")? == batch.goal,
         "conflict: wrong active director goal"
     );
+    launch::verify_link(plan, &batch, g)?;
     let base = field(p, "base")?;
     let expected = if g.phase == Phase::Applied {
         g.candidate()?.to_owned()

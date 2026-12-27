@@ -3,11 +3,16 @@
 use super::*;
 use vera20k_core::sim::gameplay_sdk::presentation::{Hud, Kind};
 
+pub(super) struct Skill {
+    pub(super) ability: String,
+    pub(super) command: String,
+}
+
 pub(super) enum Slot {
     Widget {
         plugin: String,
         widget: String,
-        command: Option<String>,
+        skill: Option<Skill>,
     },
     Unit {
         section: String,
@@ -84,17 +89,21 @@ impl Slot {
                 Ok(Self::Widget {
                     plugin: part(t, "plugin")?,
                     widget: part(t, "widget")?,
-                    command: None,
+                    skill: None,
                 })
             }
             "skill" => {
                 object(t, "kind plugin ability widget?")?;
                 let plugin = part(t, "plugin")?;
                 let ability = part(t, "ability")?;
-                let Some(command) = g
-                    .definitions
-                    .get(&format!("{plugin}/abilities/{ability}"))
-                    .and_then(|a| a["command"].as_str())
+                // Read the actual nested declaration. An arbitrary top-level
+                // data key like "abilities/Pulse" is not a registered ability.
+                if image.role(&plugin, "data").is_err() {
+                    return Ok(Self::Missing);
+                }
+                let data = image.json(&plugin, "data")?;
+                let Some(command) = data["abilities"][&ability]["command"]
+                    .as_str()
                     .and_then(nonempty)
                 else {
                     return Ok(Self::Missing);
@@ -123,7 +132,10 @@ impl Slot {
                 Ok(Self::Widget {
                     plugin,
                     widget,
-                    command: Some(command.into()),
+                    skill: Some(Skill {
+                        ability,
+                        command: command.into(),
+                    }),
                 })
             }
             "unit" => {
@@ -159,13 +171,13 @@ impl Slot {
             Self::Widget {
                 plugin,
                 widget,
-                command,
+                skill,
             } => {
                 let w = g.definitions.get(&format!("{plugin}/@layout/{widget}"))?;
                 if !w["kind"].as_str().is_some_and(widget_kind)
-                    || command
+                    || skill
                         .as_ref()
-                        .is_some_and(|c| w["kind"] != "button" || w["command"] != *c)
+                        .is_some_and(|s| w["kind"] != "button" || w["command"] != s.command)
                 {
                     return None;
                 }
@@ -252,7 +264,7 @@ impl Slot {
             Self::Widget {
                 plugin,
                 widget,
-                command,
+                skill,
             } => {
                 let Some(w) = huds
                     .iter()
@@ -262,9 +274,9 @@ impl Slot {
                     return Ok(None);
                 };
                 if !matches!(w.kind, Kind::Button | Kind::Image)
-                    || command
+                    || skill
                         .as_ref()
-                        .is_some_and(|c| w.kind != Kind::Button || w.command != *c)
+                        .is_some_and(|s| w.kind != Kind::Button || w.command != s.command)
                 {
                     return Ok(None);
                 }

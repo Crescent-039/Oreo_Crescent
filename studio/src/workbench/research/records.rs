@@ -280,11 +280,27 @@ impl Desk {
                 "可见文字与按钮",
                 "隐藏命令、目标坐标、敌人位置和验收路线。",
             );
+            let settings = &self.index()["blindSurveys"][map];
+            let (interval, frames) = if settings.is_object() {
+                (
+                    settings["interval"].as_u64().unwrap_or(60),
+                    settings["frames"].as_u64().unwrap_or(1800),
+                )
+            } else {
+                (50, 1860)
+            };
             p.fact(
                 "观察间隔",
-                "50 帧",
-                "每局最多 1860 帧，终局后可查看真实输入与干预点。",
+                &format!("{interval} 帧"),
+                &format!("每局上限 {frames} 帧，终局后可查看真实输入与干预点。"),
             );
+            if let Some(marker) = settings["markers"][0].as_str() {
+                p.fact(
+                    "首次达标提示",
+                    marker,
+                    "只在赛后查找这条提示，不会把目标答案交给试玩者。",
+                );
+            }
             p.body("新手优先听从提示，谨慎玩家权衡风险，抢时间的玩家优先找快路。\n\n这是界面可理解性测试。是否确实无路，还需核对地图、参考路线和实测结果。");
             p.primary(
                 "refresh",

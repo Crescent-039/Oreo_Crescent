@@ -8,7 +8,7 @@
 python -B -m tools.forge_examples.blind --studio D:\Oreo\OreoStudio.exe --game D:\Oreo\Oreo.exe --data D:\GameData --work D:\QA\Blind
 ```
 
-请从仓库根目录执行，指定同次构建的两个程序、完整外部游戏数据和一个新目录。[脚本](../../tools/forge_examples/blind.py)在四个静音副本运行标准关、去掉绕行指引、遮住风险提示、封死目的地。每个副本分别跑新手、谨慎探索、抢时间，再运行修桥和绕行两条对照路线。默认还会回放第一个策略。可指定 `--variant covered`、`--policy cautious`，或在只需快速检查时用 `--no-replay`。
+请从仓库根目录执行，指定同次构建的两个程序、完整外部游戏数据和一个新目录。[脚本](../../tools/forge_examples/blind.py)在四个静音副本运行标准关、去掉绕行指引、遮住风险提示、封死目的地。封路版只在交接区外围新增 50 个占地物。生成后逐段核对，保留原有地形、树木、路灯、车队和事件。每个副本分别跑新手、谨慎探索、抢时间，再运行修桥和绕行两条对照路线。默认还会回放第一个策略。可指定 `--variant covered`、`--policy cautious`，或在只需快速检查时用 `--no-replay`。
 
 工坊「研发验证」里可查看盲测记录并对指定地图发起试玩或复盘。结果保存在项目的工坊输出目录。可以在开发工程的 `Quality.json` 内配置 `blindSurveys`，以地图名为键。值与下例相同，去掉 `id`、`map` 和 `policy`。工坊按所选地图读取采样设置。`quality.plan` 返回这些值，供外部调用方使用。最多配置 12 张地图。此项不允许预置策略、操作序列或答案，不会进入成品或自动改变成品验收等级。对照组和外部参加者通过下列服务接口单独运行。
 
@@ -38,7 +38,15 @@ python -B -m tools.forge_examples.blind --studio D:\Oreo\OreoStudio.exe --game D
 
 ## 请独立的 AI 试玩
 
-由主持人启动只监听本机的常驻工坊，保管控制令牌。请新开没有读过关卡资料的会话，仅交给它隔离的访客接口和一条中性的游玩任务。访问者不需要源文件、攻略、项目路径或验收标准。
+使用[主持脚本](../../tools/forge_examples/host.py)可以一次准备全新的静音副本、构建、临时访客和赛后回放。`--work` 与 `--visitor` 选两个独立的新目录。只向首次玩家提供后一个目录。默认运行《断桥撤离》。主持人也可以指定 `--project` 和 `--map`，或针对《断桥撤离》做 `--variant missing`、`covered`、`blocked` 的单因素测试。访客界面不说明做了哪项变化。
+
+```powershell
+python -B -m tools.forge_examples.host --studio D:\Oreo\OreoStudio.exe --game D:\Oreo\Oreo.exe --data D:\GameData --work D:\QA\Run01 --visitor D:\QA\Seat01
+```
+
+输出 `Guest ready` 后，访客在单独的 Seat01 目录执行 `python guest.py session.json`。操作后，访客脚本会自动经过最多四次无按钮的画面，并把可见文字附在 `observed` 中。加 `--step-empty` 可以逐次停留。会话结束后主持人目录内的 `visitor.json`、`analysis.json`、`replay.json` 保留本次观察和复盘，访客临时令牌会被收回。单独一局的失败不能证明没有路线。需要对照路线时再使用同一工程的 `blind.control`。
+
+手动接入时，由主持人启动只监听本机的常驻工坊，保管控制令牌。请新开没有读过关卡资料的会话，仅交给它隔离的访客接口和一条中性的游玩任务。访问者不需要源文件、攻略、项目路径或验收标准。
 
 1. 主持人以同一参数调用 `blind.open`，去掉 `policy`。为访客新建只含 `port` 和返回的临时 `token` 的 `session.json`。与[访客工具](../../tools/forge_examples/guest.py)一起置于单独的可访问目录。令牌约束本地 RPC 权限，无法限制同一操作系统账号读取磁盘，严格隔离需由调用方限制外部工具。
 2. 访客可调用 `blind.observe`，或运行 `python guest.py session.json`。等待 `state=decision`，从 `buttons` 选择可用序号，以 `blind.act` 传回 `turn`、`choice` 和可选的 `wait`。例子 `python guest.py session.json --turn 3 --choice 2 --wait 2` 表示当前选第二项，间隔两次观察再决定。省略 `choice` 就等待，`wait` 范围 1 至 64。过期回合、越界序号、不可用按钮、额外命令、管理接口都被拒绝。超时或丢失应答时只重新读取当前画面。
@@ -58,5 +66,7 @@ python -B -m tools.forge_examples.blind --studio D:\Oreo\OreoStudio.exe --game D
 | `coveredSamples`、`hiddenWidgets` | 决策时刻因裁切或遮盖不可读的控件样本与名称。`hints` 另外区分文字缺失、被遮挡、可见与未观测。 |
 
 主持人可用 `blind.control` 提供同包的普通按键或鼠标输入作为对照。`blind.assess` 传 `ids`、可选的 `hints`（`widget` 与 `contains`）和 `route`（`from`、`to`，可加 `destination`）。对照必须使用相同的包、地图、插件、分辨率、种子和时长。`reference` 不计入玩家人数。
+
+区分路线时另传 `alternatives`。每项由 `name`、`command`、`arg`、`widget` 和 `text` 组成。`command + arg` 指当局实际发出的选路指令，`widget + text` 指此后在画面中验明的独特路线标志。每条对照需在指令后用 `check` 验证可读的非交互标志，例如「大桥已修复    驶向东岸」。多切一次灯不会变成另一条路线。未声明分支、指令冲突、缺少标志或标志被遮挡均不计作已证实的路线。`controlWins` 和 `controlLosses` 统计对照局数，`wonRoutes` 和 `lostRoutes` 按验明的路线去重。只有声明的全部路线都已验证失败，才可能根据静态占地认为道路中断。
 
 若对照可通关而访客没有完成，报告 `route_exists_not_completed`，不能由此认定玩家没有理解规则。只有受支持的固定建筑占地在乐观通行图上仍封闭目标，且至少两种不同的对照路线都失败时，才报告 `blocked_under_static_footprints`。该结论有静态占地假设，不能外推到拆墙、传送或动态地形。证据不足与证据冲突单独返回。最后仍需要人类根据实际画面和目标判断是否调整玩法。

@@ -25,7 +25,7 @@ def save(file, data):
     file.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf8")
 
 
-def exercise(studio, game, data, folder, sample, fault):
+def exercise(studio, game, data, folder, sample, fault, check_baseline=False):
     folder.mkdir(exist_ok=False)
     exe, project = prepare(studio, data, folder, sample, game)
     launch = lambda: connect(exe, data, project, game=folder / "Oreo.exe")
@@ -35,6 +35,23 @@ def exercise(studio, game, data, folder, sample, fault):
         require(all(key in (folder / ini).read_text() for key in
                     ["SoundVolume=0", "VoiceVolume=0", "ScoreVolume=0",
                      "MusicVolume=0", "InGameMusic=no"]), "sound enabled")
+
+    baseline = None
+    if fault == "binding" and check_baseline:
+        # Seal the known-good project before the fault exists. Only this
+        # disposable copy is required to use its external comparison.
+        with launch() as call:
+            base = call("project.index")["revision"]
+            pack = call("pack.build", dict(base=base))
+            measured = call("quality.run", dict(base=base, id=pack["id"]))
+            require(measured["passed"] and measured["ok"], "failed to establish a baseline")
+            save(report / "00-baseline.json", measured)
+            baseline = measured["receipt"]
+        profile = project / "Quality.json"
+        policy = json.loads(profile.read_text(encoding="utf-8-sig"))
+        policy["requireSameLogic"] = True
+        save(profile, policy)
+        print("binding established external QA baseline", flush=True)
 
     # Never change the authoring project. The injected mistake becomes an
     # ordinary, valid, failing base in a separate copy.
@@ -82,6 +99,9 @@ def exercise(studio, game, data, folder, sample, fault):
         request = dict(owner, key="convoy-" + fault, title="断桥撤离 · " + fault,
                        base=base, reviewer=critic["agent"], allow=allowed,
                        primary=primary, related=[related], criteria=titles, attempts=3, seconds=1800)
+        if baseline is not None:
+            call("repair.create", request, reject=True)
+            request["qualityBaseline"] = baseline
         call("repair.create", dict(request, key="weaken", allow=["Acceptance/dispatch.json"]), reject=True)
         call("repair.create", dict(request, key="self", reviewer=owner["agent"]), reject=True)
         t = call("repair.create", request)
@@ -142,6 +162,15 @@ def exercise(studio, game, data, folder, sample, fault):
         t = call("repair.status", ident)
         save(report / "04-tested.json", t)
         require(t["phase"] == "review", t)
+        if baseline is not None:
+            require(t["qualityBaseline"] == baseline, "authorised comparison changed")
+            job = t["jobs"][-1]["id"]
+            steps = call("job.status", dict(id=job))["results"]
+            i = next(i for i, row in enumerate(steps) if row["method"] == "quality.run")
+            proof = call("job.result", dict(id=job, step=i))["result"]
+            require(proof["passed"] and proof["baseline"] == baseline,
+                    "repair lost its external comparison")
+            save(report / "04-quality.json", proof)
         require(hashes(project) == broken, "worker published without approval")
         require(t["attempt"] == len(options), "candidate progression failed")
         require(call("repair.plan", dict(**ident, candidate=t["candidate"]))["edits"] == options[-1][1],
@@ -177,11 +206,13 @@ def main():
         parser.add_argument("--" + opt, required=True, type=Path)
     parser.add_argument("--project", type=Path, default=GAME)
     parser.add_argument("--fault", action="append", choices=("stuck", "button", "binding"))
+    parser.add_argument("--check-baseline", action="store_true",
+                        help="also require the original logic receipt when repairing the image binding")
     args = parser.parse_args()
     args.work.mkdir(parents=True, exist_ok=False)
     for fault in args.fault or ("stuck", "button", "binding"):
         exercise(args.studio.resolve(), args.game.resolve(), args.data.resolve(),
-                 args.work.resolve() / fault, args.project.resolve(), fault)
+                 args.work.resolve() / fault, args.project.resolve(), fault, args.check_baseline)
 
 
 if __name__ == "__main__":

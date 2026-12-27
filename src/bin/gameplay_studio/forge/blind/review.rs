@@ -1,6 +1,7 @@
 //! Analysis consumes the completed private trace, never the other way around.
 //! Content-based record identifiers avoid collecting player names or tokens.
 use super::*;
+mod branches;
 use std::cmp::Reverse;
 
 fn folder(ws: &Workspace) -> Result<PathBuf> {
@@ -412,8 +413,11 @@ pub(in super::super) fn assess(s: &Service, p: &Value) -> Result<Value> {
     let mut key = None;
     let mut results = vec![];
     let mut passing = 0;
-    let mut wins = BTreeSet::new();
-    let mut losses = BTreeSet::new();
+    let branches = branches::parse(p)?;
+    let mut wins = 0;
+    let mut losses = 0;
+    let mut proven_wins = BTreeSet::new();
+    let mut proven_losses = BTreeSet::new();
     let mut route = Value::Null;
     for id in ids {
         let id = id.as_str().context("expected playback identifier")?;
@@ -451,17 +455,19 @@ pub(in super::super) fn assess(s: &Service, p: &Value) -> Result<Value> {
         );
         let rows = run["trace"].as_array().context("missing playback")?;
         if item["mode"] == "reference" {
-            let sent = rows
-                .iter()
-                .flat_map(|r| r["sent"].as_array().into_iter().flatten())
-                .map(|v| json!([v["command"], v["arg"]]))
-                .collect::<Vec<_>>();
-            ensure!(!sent.is_empty(), "empty reference");
-            let group = sha256_hex(&serde_json::to_vec(&sent)?);
+            ensure!(
+                rows.iter()
+                    .any(|r| r["sent"].as_array().is_some_and(|xs| !xs.is_empty())),
+                "empty reference"
+            );
+            let verified = branches::confirmed(&branches, &setup.plugin, rows);
+            item["confirmedRoute"] = json!(verified);
             if item["won"] == true {
-                wins.insert(group);
+                wins += 1;
+                proven_wins.extend(verified);
             } else if item["outcome"] == "lost" {
-                losses.insert(group);
+                losses += 1;
+                proven_losses.extend(verified);
             }
         } else {
             passing += usize::from(item["won"] == true);
@@ -482,16 +488,21 @@ pub(in super::super) fn assess(s: &Service, p: &Value) -> Result<Value> {
             row["finding"] = json!(classify(
                 row["won"] == true,
                 route["footprintBarrier"] == true,
-                wins.len(),
-                losses.len(),
+                wins,
+                if proven_losses.len() == branches.len() {
+                    proven_losses.len()
+                } else {
+                    0
+                },
                 passing
             ));
         }
     }
     Ok(
-        json!({"ok":true,"players":blind,"wins":passing,"controlWins":wins.len(),"controlLosses":losses.len(),
+        json!({"ok":true,"players":blind,"wins":passing,"controlWins":wins,"controlLosses":losses,
+        "wonRoutes":proven_wins,"lostRoutes":proven_losses,"requiredRoutes":branches.len(),
         "route":route,"runs":results,"automaticChanges":false,
-        "limits":"A win proves possibility, not why another player failed. A fixed building barrier plus two distinct lost control journeys only supports a conclusion under the stated movement model."}),
+        "limits":"A win proves possibility, not why another player failed. A barrier requires all declared routes (at least two) to lose, with a sent action and a separate visible confirmation per route. Static footprints only, under the stated movement model."}),
     )
 }
 

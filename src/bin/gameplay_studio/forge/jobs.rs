@@ -6,7 +6,9 @@ use std::{
     fs::OpenOptions,
     time::{Duration, Instant},
 };
+mod control;
 mod records;
+pub(super) use control::cancel_repair;
 mod worker;
 pub(crate) use worker::{Task, work};
 
@@ -403,7 +405,8 @@ fn submit(s: &Service, request: &Value, parent: Option<&str>) -> Result<Value> {
     let rev = field(request, "base")?;
     let revision = request["candidate"].as_str().unwrap_or(rev);
     let mut state = json!({"id":id,"label":sessions::label(request)?,"state":"queued","base":rev,"revision":revision,
-        "digest":hash,"created":now(),"attemptOf":parent,"rendered":rendered,"finished":0,
+        "digest":hash,"created":now(),"attemptOf":parent,
+        "coordinator":request["continuation"]["kind"],"rendered":rendered,"finished":0,
         "total":request["steps"].as_array().unwrap().len(),"results":[],"saved":false});
     let tmp = tempfile::tempdir_in(&root)?;
     put_file(tmp.path(), Path::new("request.json"), &bytes)?;
@@ -452,28 +455,9 @@ pub(super) fn run(s: &Service, op: &str, p: &Value) -> Result<Value> {
                     ensure!(sha256_hex(&bytes) == hash, "step receipt changed");
                     Ok(serde_json::from_slice(&bytes)?)
                 }
-                "cancel" => {
-                    if active(&status) {
-                        match File::create_new(dir.join("cancel")) {
-                            Ok(_) => {}
-                            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                            Err(e) => return Err(e.into()),
-                        }
-                    }
-                    public(&dir)
-                }
+                "cancel" => control::cancel(&dir, &status, None),
                 "retry" => {
-                    ensure!(!active(&status), "conflict: original job is still active");
-                    let bytes = read_bounded(&dir.join("request.json"), MAX_RESULT)?;
-                    ensure!(sha256_hex(&bytes) == status["digest"], "recipe changed");
-                    let mut next: Value = serde_json::from_slice(&bytes)?;
-                    ensure!(
-                        next.get("continuation").is_none(),
-                        "use the owning coordinator to resume this job"
-                    );
-                    next.as_object_mut()
-                        .context("invalid recipe")?
-                        .remove("key");
+                    let mut next = control::retry(&dir, &status)?;
                     if let Some(key) = p.get("key") {
                         next["key"] = key.clone()
                     }

@@ -198,6 +198,7 @@ impl Plan {
             ensure!(
                 self.pending.is_none()
                     && hex(&b.goal, 32)
+                    && b.launch.as_ref().is_none_or(launch::Intent::valid)
                     && (1..=MAX_TASKS).contains(&b.ids.len())
                     && b.ids.iter().collect::<BTreeSet<_>>().len() == b.ids.len(),
                 "invalid active batch"

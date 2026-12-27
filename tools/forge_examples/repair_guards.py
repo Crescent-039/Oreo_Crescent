@@ -43,6 +43,10 @@ def exercise(studio, game, data, work, sample):
 
         call("job.submit", dict(base=base, steps=[dict(method="project.check")],
                                 continuation=dict(kind="repair", id="0"*32)), reject=True)
+        call("repair.create", dict(owner, key="missing-baseline", title="不可用的外部基线",
+                                  base=base, reviewer=reviewer["agent"], primary=probe,
+                                  related=[DRIVE], allow=[UI], criteria=["已有质量基线"],
+                                  qualityBaseline="0"*64), reject=True)
         options = []
         for i in range(3):
             edit = dict(op="set", target=PROJECT + "/@layout/lamp", path="/tooltip",
@@ -51,12 +55,17 @@ def exercise(studio, game, data, work, sample):
             options.append(dict(hypothesis=f"文本假设 {i}", edits=[edit], candidate=proposal["candidate"]))
         pending = {key: new(key, **k)["id"] for key, k in [
             ("timeout", dict(seconds=10, primary=DISPATCH)),
-            ("cancelled", {}), ("clean", dict(primary=DRIVE, related=[probe])),
+            ("cancelled", dict(primary=DISPATCH)), ("clean", dict(primary=DRIVE, related=[probe])),
             ("repeated", {}), ("exhausted", dict(attempts=1)), ("changed", {})]}
-        def version(key):
-            v = call("repair.status", dict(id=pending[key]))
-            return dict(id=v["id"], version=v["version"])
-        row = version("cancelled")
+
+        running = call("repair.status", dict(id=pending["cancelled"]))
+        row = dict(id=running["id"], version=running["version"])
+        job = dict(id=running["job"])
+        require(call("job.status", job)["coordinator"] == "repair", "unowned repair job")
+        call("job.cancel", job, reject=True)
+        call("job.retry", job, reject=True)
+        require(call("job.status", job)["state"] in ("queued", "waiting", "working"),
+                "ordinary job operation interrupted an authorized repair")
         call("repair.cancel", dict(executor, **row, reason="not the coordinator"), reject=True)
         call("repair.cancel", dict(owner, **row, reason="仅撤销本次试验"))
         require(len(set(pending.values())) == len(pending), "repair keys collided")

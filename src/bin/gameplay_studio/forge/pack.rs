@@ -379,6 +379,40 @@ pub(super) fn path(ws: &Workspace, id: &str) -> Result<PathBuf> {
     Ok(packages(ws)?.join(format!("{id}.oreopak")))
 }
 
+fn source_key(source: &Image) -> String {
+    digest([
+        runtime::compiler_id(false),
+        runtime::compiler_id(true),
+        source.capture(published),
+    ])
+}
+
+fn compile(source: &Image, root: &Path) -> Result<runtime::Records> {
+    let project = Project::read(root).map_err(anyhow::Error::msg)?;
+    let legacy = source.files.get("rules.lua").map(AsRef::as_ref);
+    match flow::owner(source)? {
+        Some(plugin) => runtime::compile_campaign(&project, legacy, &plugin),
+        None => runtime::compile(&project, legacy),
+    }
+    .map_err(anyhow::Error::msg)
+}
+
+/// Compare the exact rules record without rebuilding a package. A cold read
+/// needs only the SDK plugin files from this snapshot, never the loose assets.
+pub(super) fn same_gameplay(s: &Service, source: &Image, archive: &Image) -> Result<bool> {
+    let game = archive.files.get(GAME).context("no gameplay")?;
+    if s.packages.sources == source_key(source) {
+        return Ok(s.packages.game == *game);
+    }
+    let tmp = s.ws.validation_dir(&std::env::temp_dir())?;
+    for (key, bytes) in &source.files {
+        if key.starts_with("Plugins/") && published(key) {
+            put_file(tmp.path(), Path::new(key), bytes)?;
+        }
+    }
+    Ok(compile(source, tmp.path())?.game.as_slice() == game.as_ref())
+}
+
 fn build(s: &mut Service, p: &Value) -> Result<Value> {
     let ws = &s.ws;
     let _lock = lock(ws)?;
@@ -386,11 +420,7 @@ fn build(s: &mut Service, p: &Value) -> Result<Value> {
     flow::validate(&source)?;
     let base = source.revision();
     ensure!(field(p, "base")? == base, "conflict: project changed");
-    let hit_key = digest([
-        runtime::compiler_id(false),
-        runtime::compiler_id(true),
-        source.capture(published),
-    ]);
+    let hit_key = source_key(&source);
     let reuse = s.packages.sources == hit_key;
     if !reuse {
         let tmp = ws.validation_dir(&std::env::temp_dir())?;
@@ -399,13 +429,7 @@ fn build(s: &mut Service, p: &Value) -> Result<Value> {
             put_file(&root, Path::new(key), b)?;
         }
         validate_directory(&root).map_err(anyhow::Error::msg)?;
-        let project = Project::read(&root).map_err(anyhow::Error::msg)?;
-        let legacy = source.files.get("rules.lua").map(AsRef::as_ref);
-        let compiled = match flow::owner(&source)? {
-            Some(plugin) => runtime::compile_campaign(&project, legacy, &plugin),
-            None => runtime::compile(&project, legacy),
-        }
-        .map_err(anyhow::Error::msg)?;
+        let compiled = compile(&source, &root)?;
         s.packages = Cache {
             sources: hit_key,
             game: compiled.game.into(),

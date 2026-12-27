@@ -5,6 +5,8 @@ use super::*;
 mod board;
 mod evidence;
 mod probe;
+#[cfg(test)]
+mod restart;
 mod runner;
 
 pub(super) use probe::classify;
@@ -60,6 +62,8 @@ struct Repair {
     phase: Phase,
     base: String,
     acceptance: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quality_baseline: Option<String>,
     runtime: String,
     title: String,
     owner: String,
@@ -165,6 +169,7 @@ fn describe() -> Value {
     "allow":"Exact existing project file paths. Scenarios, Acceptance, manifests, Quality.json and editor metadata are always protected.",
     "options":[{"hypothesis":"one testable explanation","edits":"project.plan edits array","candidate":"project.plan candidate revision"}],
     "bounds":{"attempts":[1,8],"seconds":[10,86400],"minimize":[1,32],"related":[1,8],"identicalFailedPatches":2,"transientRetries":1},
+    "qualityBaseline":"Optional reviewed baseline for Quality.json. Resolved at creation and fixed throughout every candidate and review.",
     "continuation":"Job completion drives isolated verification. Missing AI pauses without overwriting the source. A dead worker can be resumed. Deadline covers waiting for proposals and test execution, not human review. Review never releases a package.",
     "outcomes":["content","transient","dependency","conflict","inconclusive","timeout","cancelled","clean","repeated","exhausted","passed"]})
 }
@@ -222,7 +227,7 @@ pub(in super::super) fn run(s: &mut Service, op: &str, p: &Value) -> Result<Valu
             );
             let reason = text(&p["reason"], 384)?;
             if let Some(row) = t.pending() {
-                let _ = jobs::run(s, "cancel", &json!({"id":row.id}));
+                jobs::cancel_repair(s, &t.id, &row.id, &row.digest)?;
                 t.runs.last_mut().unwrap().outcome = "cancelled".into();
             }
             t.stop("cancelled", &reason);

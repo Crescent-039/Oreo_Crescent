@@ -5,20 +5,8 @@ use super::*;
 
 pub(super) fn journal(ws: &Workspace, g: &Goal) -> Result<()> {
     let key = g.undo.as_deref().context("missing director undo ID")?;
-    ensure!(hex(key, 64), "invalid journal identity");
-    let root = transaction::home(ws)?;
-    let path = Path::new("history").join(key).join("journal.json");
-    check_path(&root, &path, false)?;
-    let raw = read_bounded(&root.join(path), 1 << 20)?;
-    ensure!(sha256_hex(&raw) == key, "transaction journal was altered");
-    let value: Value = serde_json::from_slice(&raw)?;
-    ensure!(
-        value["project"] == g.project
-            && value["base"] == g.base
-            && value["next"] == g.candidate()?,
-        "conflict: unexpected transaction journal"
-    );
-    Ok(())
+    ensure!(ws.name == g.project, "conflict: different project");
+    transaction::checked_journal(ws, key, &g.base, g.candidate()?)
 }
 
 pub(super) fn recover(ws: &Workspace, g: &mut Goal) -> Result<()> {
@@ -26,9 +14,9 @@ pub(super) fn recover(ws: &Workspace, g: &mut Goal) -> Result<()> {
         matches!(g.phase, Phase::Applying | Phase::Reverting),
         "no interrupted transaction"
     );
-    let _guard = transaction::lock(ws)?;
-    journal(ws, g)?;
-    let rev = Image::read(ws)?.revision();
+    let key = g.undo.as_deref().context("missing director undo ID")?;
+    ensure!(ws.name == g.project, "conflict: different project");
+    let rev = transaction::reconcile(ws, key, &g.base, g.candidate()?, None)?;
     if rev == g.candidate()? {
         g.phase = Phase::Applied;
     } else if rev == g.base {
@@ -38,10 +26,6 @@ pub(super) fn recover(ws: &Workspace, g: &mut Goal) -> Result<()> {
         } else {
             g.phase = Phase::RolledBack;
         }
-    } else {
-        bail!(
-            "conflict: project matches neither side of this journal, inspect project.history. No recovery write performed"
-        )
     }
     Ok(())
 }

@@ -236,6 +236,25 @@ fn inside(hit: &Value, [px, py]: [i32; 2]) -> bool {
     rect(hit).is_ok_and(|[x, y, w, h]| px >= x && py >= y && px < x + w && py < y + h)
 }
 
+fn on_screen(hit: &Value, size: [u32; 2]) -> Result<bool> {
+    let [x, y, w, h] = rect(hit)?;
+    Ok(w > 0
+        && h > 0
+        && x >= 0
+        && y >= 0
+        && x.saturating_add(w) <= size[0] as i32
+        && y.saturating_add(h) <= size[1] as i32)
+}
+
+// Both the blind pilot and scripted checks read the font-fitted paint result.
+// The source text may include a suffix which never appeared on screen.
+fn visible_caption(hit: &Value) -> Option<&str> {
+    if hit["obscured"] != false {
+        return None;
+    }
+    hit["caption"].as_str().filter(|s| !s.trim().is_empty())
+}
+
 fn resolve(
     e: &Edge,
     plugin: &str,
@@ -256,22 +275,28 @@ fn resolve(
         ensure!(it.next().is_none(), "ambiguous_widget_specify_item");
         Ok(first)
     };
-    let hit = lookup(e.item)?;
+    let Some(hit) = lookup(e.item)? else {
+        ensure!(e.visible == Some(false), "widget_not_visible");
+        return Ok((None, None));
+    };
+    let interactive = hit["interactive"] == true;
+    // Textless decorations have no glyphs to test. The source distinguishes
+    // them from transparent text, for which the projected caption is null.
+    let passive_text = !interactive && hit["world"] != true && hit["text"].is_string();
+    let in_view = on_screen(hit, size)?;
+    let caption = visible_caption(hit);
     if e.visible == Some(false) {
-        ensure!(hit.is_none(), "unexpected_visible_widget");
+        ensure!(
+            passive_text && (!in_view || caption.is_none()),
+            "unexpected_visible_widget"
+        );
         return Ok((None, None));
     }
-    let hit = hit.context("widget_not_visible")?;
     row["hit"] = hit.clone();
-    let [x, y, w, h] = rect(hit)?;
-    ensure!(
-        w > 0 && h > 0 && x >= 0 && y >= 0 && x + w <= size[0] as i32 && y + h <= size[1] as i32,
-        "widget_clipped"
-    );
+    ensure!(in_view, "widget_clipped");
     let point = e.point.unwrap_or(center(hit)?);
     ensure!(inside(hit, point), "point_outside_widget");
     ensure!(hit["world"] != true, "world_label_not_screen_widget");
-    let interactive = hit["interactive"] == true;
     if interactive {
         let top = hits
             .iter()
@@ -288,8 +313,13 @@ fn resolve(
             "widget_not_interactive"
         );
     }
+    if passive_text || e.text.is_some() {
+        ensure!(hit["obscured"] != true, "widget_occluded");
+    }
     if let Some(text) = &e.text {
-        ensure!(hit["text"] == *text, "caption_mismatch")
+        ensure!(caption == Some(text.as_str()), "caption_mismatch")
+    } else if passive_text {
+        ensure!(caption.is_some(), "widget_not_visible");
     }
     let want_enabled = e
         .enabled
@@ -383,4 +413,80 @@ fn key_code(byte: u8) -> Result<KeyCode> {
         b @ b'0'..=b'9' => DIGITS[usize::from(b - b'0')],
         _ => anyhow::bail!("invalid_key"),
     })
+}
+
+#[cfg(all(test, tests_app))]
+mod tests {
+    use super::*;
+
+    fn check(hit: &Value, visible: bool, text: Option<&str>) -> Result<()> {
+        let step: Edge = serde_json::from_value(json!({
+            "op":"check","frame":20,"widget":"hint","visible":visible,"text":text
+        }))?;
+        let hud = json!({"truncated":false,"hits":[hit]});
+        let mut row = json!({});
+        let (point, _) = resolve(&step, "game", &hud, [800, 600], &mut row)?;
+        assert_eq!(point.is_some(), visible);
+        Ok(())
+    }
+
+    fn hint() -> Value {
+        json!({"plugin":"game","id":"hint","rect":[10,12,100,24],"interactive":false,
+            "text":"Move to the bridge","caption":"Move to...","obscured":false})
+    }
+
+    #[test]
+    fn scripted_checks_only_match_visible_painted_captions() {
+        let mut hit = hint();
+        for interactive in [false, true] {
+            hit["interactive"] = json!(interactive);
+            check(&hit, true, Some("Move to...")).unwrap();
+            assert_eq!(
+                check(&hit, true, Some("Move to the bridge"))
+                    .unwrap_err()
+                    .to_string(),
+                "caption_mismatch"
+            );
+            hit["obscured"] = json!(true);
+            assert_eq!(
+                check(&hit, true, Some("Move to..."))
+                    .unwrap_err()
+                    .to_string(),
+                "widget_occluded"
+            );
+            hit["obscured"] = json!(false);
+        }
+    }
+
+    #[test]
+    fn scripted_passive_hint_visibility_tracks_readability_without_text_assertions() {
+        let mut hit = hint();
+        check(&hit, true, None).unwrap();
+        assert_eq!(
+            check(&hit, false, None).unwrap_err().to_string(),
+            "unexpected_visible_widget"
+        );
+        for (field, value, reason) in [
+            ("obscured", json!(true), "widget_occluded"),
+            ("caption", Value::Null, "widget_not_visible"),
+            ("caption", json!("   "), "widget_not_visible"),
+            ("rect", json!([795, 12, 100, 24]), "widget_clipped"),
+        ] {
+            hit = hint();
+            hit[field] = value;
+            assert_eq!(check(&hit, true, None).unwrap_err().to_string(), reason);
+            check(&hit, false, None).unwrap();
+        }
+    }
+
+    #[test]
+    fn scripted_textless_decorations_and_pointer_targets_keep_geometry_checks() {
+        let mut hit = hint();
+        hit["text"] = Value::Null;
+        hit["caption"] = Value::Null;
+        check(&hit, true, None).unwrap();
+        hit["interactive"] = json!(true);
+        check(&hit, true, None).unwrap();
+        assert!(check(&hit, false, None).is_err());
+    }
 }

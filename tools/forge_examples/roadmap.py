@@ -253,18 +253,23 @@ def revalidate(call, critic, state, owner, reviewer, project, log):
     require(retained["summary"]["retained"] == state["summary"]["total"] and
             retained["next"]["method"] == "roadmap.retest", "Retained implementation was lost")
     save(log / "retained.json", retained)
-    # Simulate a collaborator changing an upstream layout in this disposable
-    # copy. Its linked flow stage is still byte-identical and needs a review,
-    # not another write. Other independent widgets keep their own proof.
+    # The stage and the quota scenario both reference this plugin's
+    # manifest, which includes the layout. Unrelated individual widgets
+    # keep their implementation proof. No content gets re-applied here.
     layout = project / "Plugins/Convoy/ui.json"
     rows = read(layout)
     accent = next(row for row in rows if row["id"] == "accent")
     accent["background"] = "#FFB85F" if accent["background"] != "#FFB85F" else "#FFBD5B"
     save(layout, rows)
     changed = call("roadmap.status", dict(id=state["id"]))
-    require({item["id"] for item in changed["requirements"] if item["state"] == "stale"} == {"R-PROGRESS"}
-            and changed["next"]["method"] == "roadmap.retest", "Layout change invalidated the wrong objects")
     save(log / "changed-input.json", changed)
+    indirect = {"R-PROGRESS": "flow.json/pass", "R-TEST": "Scenarios/quota.json"}
+    layout_ref = call("project.index", dict(target="pass.convoy/@layout/accent"))
+    save(log / "layout-dependencies.json", layout_ref)
+    require(set(indirect.values()) <= set(layout_ref["impact"]["affected"]) and
+            {item["id"] for item in changed["requirements"] if item["state"] == "stale"} == set(indirect)
+            and changed["summary"]["retained"] == len(changed["requirements"]) - len(indirect)
+            and changed["next"]["method"] == "roadmap.retest", "Layout change invalidated the wrong objects")
     require(call("project.history")["total"] == before["total"], "A read created a transaction")
     before = call("project.history")
     pending = update(call, "retest", changed, owner)
@@ -276,23 +281,38 @@ def revalidate(call, critic, state, owner, reviewer, project, log):
             raise TimeoutError(job)
         time.sleep(0.25)
     observed = update(call, "collect", pending, owner, job=job)
-    next_step = observed["next"]
-    require(next_step["method"] == "roadmap.reaffirm" and next_step["requirement"] == "R-PROGRESS",
-            f"Missing review for unchanged implementation: {observed['history'][-1]}")
-    item = next(row for row in observed["requirements"] if row["id"] == "R-PROGRESS")
-    evidence = item["evidence"]
-    original = critic("director.plan", dict(id=evidence["goal"], task=evidence["task"]))["edits"]
-    goal = critic("project.index", dict(target=item["target"]))["value"]
+    fresh = observed
     tests = critic("job.result", dict(id=job, step=0))["result"]
-    require(original[0]["value"] == goal["objective"] and goal["map"] == "project/pass.map" and
-            tests["ok"] and tests["scenarios"]["resume.json"]["assertions"][0]["actual"] == 2,
-            "The unchanged stage or its current threshold does not match")
-    approval = dict(goal=evidence["goal"], requirement=item["id"], job=job,
-                    evidence=next_step["evidence"], reason="复核关卡目标、地图和新场景实测，布局依赖的变更不要求改写关卡。")
-    update(call, "reaffirm", observed, owner, reject=True, **approval)
-    update(critic, "reaffirm", observed, reviewer, reject=True, **dict(approval, evidence=FAILED))
-    fresh = update(critic, "reaffirm", observed, reviewer, **approval)
-    update(critic, "reaffirm", observed, reviewer, reject=True, **approval)
+    require(tests["ok"] and all(tests["scenarios"][key]["assertions"][0]["actual"] == 2
+                                for key in ("resume.json", "quota.json")), "The live threshold has changed")
+    while indirect:
+        next_step = fresh["next"]
+        require(next_step["method"] == "roadmap.reaffirm" and next_step["requirement"] in indirect,
+                f"Missing review for unchanged implementation: {fresh['history'][-1]}")
+        key = next_step["requirement"]
+        item = next(row for row in fresh["requirements"] if row["id"] == key)
+        require(indirect.pop(key) == item["target"], "Wrong requirement target")
+        evidence = item["evidence"]
+        original = critic("director.plan", dict(id=evidence["goal"], task=evidence["task"]))["edits"]
+        now = critic("project.index", dict(target=item["target"]))
+        if key == "R-PROGRESS":
+            goal = now["value"]
+            require(original[0]["value"] == goal["objective"] and goal["map"] == "project/pass.map",
+                    "The campaign stage or its map changed")
+            reason = "核对关卡目标、地图和新场景中的抵达门槛。布局配色变化无需改写关卡。"
+        else:
+            require(original[0]["scenario"] == now["scenario"] and
+                    now["scenario"]["assertions"][0]["value"] == 2,
+                    "The threshold case differs from the approved version")
+            reason = "已核对原门槛断言和两个实测观测值。界面配色变化无需改写门槛用例。"
+        approval = dict(goal=evidence["goal"], requirement=key, job=job,
+                        evidence=next_step["evidence"], reason=reason)
+        update(call, "reaffirm", fresh, owner, reject=True, **approval)
+        update(critic, "reaffirm", fresh, reviewer, reject=True, **dict(approval, evidence=FAILED))
+        renewed = update(critic, "reaffirm", fresh, reviewer, **approval)
+        update(critic, "reaffirm", fresh, reviewer, reject=True, **approval)
+        save(log / f"reaffirm-{key}.json", renewed)
+        fresh = renewed
     require(fresh["complete"] and fresh["verified"]["job"] == job and call("project.history") == before,
             f"Reaffirmation did not restore coverage: {fresh['history'][-1]}")
     save(log / "retested.json", fresh)

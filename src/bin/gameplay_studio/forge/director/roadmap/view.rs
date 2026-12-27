@@ -168,9 +168,40 @@ fn action(r: &Requirement, method: &str, reason: &str) -> Value {
         "scenario":r.scenario,"acceptance":r.acceptance,"reason":reason})
 }
 
-fn active(s: &Service, plan: &Plan, b: &Batch) -> Result<Value> {
+fn active(s: &Service, plan: &Plan, b: &Batch, revision: &str) -> Result<Value> {
     let dir = storage::directory(&s.ws)?;
+    if launch::pending(&dir, plan)? {
+        let intent = b.launch.as_ref().context("missing start intent")?;
+        let stale = intent.base != revision;
+        let (method, reason) = if !intent.intact(&dir, plan)? {
+            (
+                "roadmap.abandon",
+                "暂存目标校验失败，请用 withdraw=true、goalVersion=0 撤回未发布的批次",
+            )
+        } else if stale {
+            (
+                "roadmap.abandon",
+                "工程已变化，请用 withdraw=true、goalVersion=0 撤回未发布的批次",
+            )
+        } else {
+            (
+                "roadmap.start",
+                "目标尚未发布，由原协调者重送相同参数；若需更改，先用 withdraw=true、goalVersion=0 撤回",
+            )
+        };
+        let mut next = action(plan.get(&b.ids[0])?, method, reason);
+        next["goal"] = json!(b.goal);
+        next["goalVersion"] = json!(0);
+        next["phase"] = json!("starting");
+        next["stale"] = json!(stale);
+        next["requirements"] = json!(b.ids);
+        if method == "roadmap.abandon" {
+            next["withdraw"] = json!(true);
+        }
+        return Ok(next);
+    }
     let g = storage::read(&dir, &s.ws.name, &b.goal)?;
+    launch::verify_link(plan, b, &g)?;
     let c = board::context(&s.ws, &g)?;
     let method = match g.phase {
         _ if g.withdrawn() => "roadmap.abandon",
@@ -234,9 +265,38 @@ fn active(s: &Service, plan: &Plan, b: &Batch) -> Result<Value> {
     Ok(next)
 }
 
-fn recommend(s: &Service, plan: &Plan, rows: &[Row], audit: &evidence::Audit) -> Result<Value> {
+// An interrupted apply/rollback can leave an unreadable project or index.
+// Give the coordinator the exact recovery target, never an estimated audit,
+// a new write or an instruction to detach a partially applied transaction.
+pub(super) fn interrupted(s: &Service, plan: &Plan, problem: anyhow::Error) -> Result<Value> {
+    let Some(batch) = &plan.active else {
+        return Err(problem);
+    };
+    let mut next = active(s, plan, batch, "")?;
+    if next["method"] != "director.recover" {
+        return Err(problem);
+    }
+    next["version"] = json!(plan.version);
+    next["base"] = Value::Null;
+    let brief = format!(
+        "{} · 计划 {} v{}\n工程暂不可读，核对目标 {} v{} 的中断事务。先用 director.recover，无法安全恢复时检查 project.history。",
+        plan.title, plan.id, plan.version, batch.goal, next["goalVersion"]
+    );
+    Ok(
+        json!({"id":plan.id,"version":plan.version,"title":plan.title,"revision":null,
+        "summary":null,"next":next,"brief":brief}),
+    )
+}
+
+fn recommend(
+    s: &Service,
+    plan: &Plan,
+    rows: &[Row],
+    audit: &evidence::Audit,
+    revision: &str,
+) -> Result<Value> {
     if let Some(b) = &plan.active {
-        return active(s, plan, b);
+        return active(s, plan, b, revision);
     }
     if let Some(pending) = &plan.pending {
         let id = &pending.run.id;
@@ -369,7 +429,7 @@ pub(super) fn status(
     let audit = evidence::audit(s, plan, img, index)?;
     let rows = checklist(plan, index, &audit)?;
     let rev = img.revision();
-    let mut next = recommend(s, plan, &rows, &audit)?;
+    let mut next = recommend(s, plan, &rows, &audit, &rev)?;
     next["base"] = json!(rev);
     next["version"] = json!(plan.version);
     let mut reqs = vec![];

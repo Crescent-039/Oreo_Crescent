@@ -385,7 +385,13 @@ impl Desk {
                 &stage["detail"],
                 "任务正在执行，可以切换页面继续其他工作。",
             ));
-            if j["state"] != "cancelling" {
+            if j["coordinator"] == "repair" {
+                p.fact(
+                    "修复队列",
+                    "由协调者管理",
+                    "请由修复协调者在修复记录中发起取消。",
+                );
+            } else if j["state"] != "cancelling" {
                 p.action(
                     "cancel-job",
                     "取消此任务",
@@ -422,7 +428,7 @@ impl Desk {
                 );
             }
             p.body(body.trim());
-            if curr {
+            if curr && !j["coordinator"].is_string() {
                 p.action(
                     "retry-job",
                     if failed {

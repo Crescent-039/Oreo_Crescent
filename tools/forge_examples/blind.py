@@ -22,6 +22,10 @@ HINTS = [dict(widget="routeHint", contains="绕"), dict(widget="lightHint", cont
          dict(widget="detour", contains="绕")]
 VARIANTS = ("standard", "missing", "covered", "blocked")
 POLICIES = ("novice", "cautious", "rush")
+ALTERNATIVES = [
+    dict(name="repair", command="repair", arg=0, widget="direct", text="大桥已修复    驶向东岸"),
+    dict(name="detour", command="detour", arg=0, widget="mountain", text="绕行中    沿山路去东岸"),
+]
 
 
 def read(path):
@@ -40,18 +44,35 @@ def ablate(call, project, variant, recipe):
         # route already exists obviously does not apply to this negative fixture.
         spec = read(recipe)
         spec["constraints"]["paths"] = spec["constraints"]["paths"][1:]
-        # Invisible lamps on the perimeter let trucks pass. Replace them,
-        # preserving all original structures inside the delivery zone.
-        for lamp in spec["objects"]:
-            if lamp["type"] == "INGRNLMP" and lamp["at"] in ([79, 64], [79, 68]):
-                lamp["at"][0] -= 1
-        for x in range(79, 91):
-            for y in range(59, 74):
-                if x in (79, 90) or y in (59, 73):
+        # Retain every tree from the decorated level. The two gate lights
+        # are passable, so place the new perimeter outside both of them.
+        path = project / "Maps/pass.map"
+        previous = path.read_bytes()
+
+        def sections(data):
+            lines = data.decode("utf8").replace("\r\n", "\n").strip()
+            return dict(section.split("]\n", 1) for section in lines[1:].split("\n["))
+
+        source = sections(previous)
+        for row in source["Terrain"].splitlines():
+            if row.strip():
+                pos, name = row.strip().split("=", 1)
+                spec["objects"].append(dict(type=name, kind="tree", at=[int(pos) % 1000, int(pos) // 1000]))
+        for x in range(78, 91):
+            for y in range(59, 73):
+                if x in (78, 90) or y in (59, 72):
                     spec["objects"].append(dict(type="CAURB01", kind="building", at=[x, y]))
         result = call("map.generate", dict(spec=spec))
         require(result["report"]["ok"], result["report"]["issues"])
-        (project / "Maps/pass.map").write_bytes(base64.b64decode(result["base64"], validate=True))
+        blocked = base64.b64decode(result["base64"], validate=True)
+        changed = sections(blocked)
+        require(source.keys() == changed.keys() and
+                all(source[k].strip() == changed[k].strip() for k in source if k not in ("PreviewPack", "Structures")),
+                "blocked experiment changed unrelated map content")
+        require(changed["Structures"].strip().startswith(source["Structures"].strip() + "\n")
+                and len(changed["Structures"].strip().splitlines()) == len(source["Structures"].strip().splitlines()) + 50,
+                "unexpected barrier change")
+        path.write_bytes(blocked)
         return
     path = project / "Plugins/Convoy/ui.json"
     ui = read(path)
@@ -71,6 +92,22 @@ def ablate(call, project, variant, recipe):
     else:
         raise ValueError(variant)
     save(path, ui)
+
+
+def check_covered(call, project, reports):
+    # The same fault must break authored visibility checks even when the
+    # widget still exists and its underlying text property is unchanged.
+    case = read(project / "Acceptance/dispatch.json")
+    case.update(frames=128, captures=[16, 22], resolutions=[[1280, 720]])
+    for key in ("inputs", "assertions"):
+        case[key] = [item for item in case[key] if item["frame"] <= 124]
+    probe = call("acceptance.run", dict(case=case))
+    save(reports / "covered-acceptance.json", probe)
+    steps = probe["runs"][0]["input"]["steps"]
+    hint = next(step for step in steps if step["widget"] == "lightHint")
+    require(not probe["ok"] and not hint["passed"] and hint["error"] == "widget_occluded"
+            and hint["hit"]["obscured"] and hint["hit"]["cover"] == "notice",
+            "authored test passed despite a covered caption")
 
 
 def run(studio, game, data, work, sample, variant, recipe, policies, replay):
@@ -112,19 +149,31 @@ def run(studio, game, data, work, sample, variant, recipe, policies, replay):
                 # The label was intentionally removed. Require its replacement
                 # and the original command, payload, widget and outcome.
                 inputs = [dict(e, text="X   ？") if e.get("widget") == "detour" else e for e in inputs]
+            sign = next(item for item in ALTERNATIVES if item["name"] == entry["id"])
+            inputs.append(dict(frame=220, op="check", widget=sign["widget"], text=sign["text"]))
             proof = call("blind.control", dict(BASIC, id=archive, inputs=inputs))
             save(reports / ("control-" + entry["id"] + ".json"), proof)
             ids.append(proof["id"])
             print(variant, "control", entry["id"], proof["outcome"], proof["frames"], flush=True)
-        result = call("blind.assess", dict(ids=ids, route=ROUTE, hints=HINTS))
+        result = call("blind.assess", dict(ids=ids, route=ROUTE, hints=HINTS, alternatives=ALTERNATIVES))
         save(reports / "comparison.json", result)
         require(not result["automaticChanges"], "live project modified")
         require(result["players"] == len(policies), "blind participants and controls mixed")
         require(result["route"]["footprintBarrier"] == (variant == "blocked"), result["route"])
         if variant == "blocked":
-            require(result["controlLosses"] == 2 and not result["wins"], "cut was ineffective")
+            require(result["controlLosses"] == 2 and not result["wins"] and
+                    result["lostRoutes"] == ["detour", "repair"], "cut was ineffective")
+            partial = call("blind.assess", dict(ids=ids[:-1], route=ROUTE, alternatives=ALTERNATIVES))
+            require(all(r.get("finding") in (None, "undetermined") for r in partial["runs"]),
+                    "one failed control does not establish that the route is blocked")
+            unsigned = call("blind.assess", dict(ids=ids, route=ROUTE))
+            require(not unsigned["lostRoutes"] and
+                    all(r.get("finding") in (None, "undetermined") for r in unsigned["runs"]),
+                    "unidentified control variants are not separate confirmed routes")
+            save(reports / "negative-claims.json", dict(partial=partial, unsigned=unsigned))
         else:
-            require(result["controlWins"] == 2, "lost a reachable control")
+            require(result["controlWins"] == 2 and result["wonRoutes"] == ["detour", "repair"],
+                    "lost a reachable control")
         for play in result["runs"]:
             if play["mode"] == "reference":
                 continue
@@ -139,6 +188,8 @@ def run(studio, game, data, work, sample, variant, recipe, policies, replay):
                 require(route["status"] == "missing_text" and detour["status"] == "missing_text", play["hints"])
             else:
                 require(route["status"] == "visible" and detour["status"] == "visible", play["hints"])
+        if variant == "covered":
+            check_covered(call, project, reports)
         require(hashes(sample) == original and hashes(project) == current, "testing changed content")
         print("PASS", variant, result["wins"], "/", result["players"], flush=True)
         return result

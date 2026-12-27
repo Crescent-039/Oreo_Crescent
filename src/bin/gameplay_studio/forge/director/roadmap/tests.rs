@@ -1,5 +1,7 @@
 use super::*;
 
+mod launch_recovery;
+
 fn fixture() -> (tempfile::TempDir, Service, Value) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("Mods/Plan");

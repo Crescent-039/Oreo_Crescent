@@ -240,7 +240,13 @@ pub(super) fn seal(s: &Service, t: &Repair, img: &Image) -> Result<(String, Valu
                     verified && v["id"] == id && v["ok"] == true && v["passed"] == true,
                     "quality gate rejected the candidate"
                 );
-                quality::current(s, field(v, "receipt")?, img)?;
+                let quality = quality::current(s, field(v, "receipt")?, img)?;
+                ensure!(
+                    v["baseline"] == json!(t.quality_baseline)
+                        && quality["baseline"] == v["baseline"]
+                        && quality["id"] == id,
+                    "quality receipt does not use the authorized package and baseline"
+                );
             }
             _ => bail!("unexpected repair result"),
         }
@@ -260,20 +266,13 @@ pub(super) fn seal(s: &Service, t: &Repair, img: &Image) -> Result<(String, Valu
 
 fn journal(s: &Service, t: &Repair) -> Result<()> {
     let key = t.undo.as_deref().context("missing undo ID")?;
-    ensure!(hex(key, 64), "invalid repair journal ID");
-    let root = transaction::home(&s.ws)?;
-    let path = Path::new("history").join(key).join("journal.json");
-    check_path(&root, &path, false)?;
-    let raw = read_bounded(&root.join(path), 1 << 20)?;
-    ensure!(sha256_hex(&raw) == key, "repair journal changed");
-    let j: Value = serde_json::from_slice(&raw)?;
-    ensure!(
-        j["base"] == t.base
-            && j["next"] == t.patch().context("missing option")?.candidate
-            && j["project"] == t.project,
-        "unrelated journal"
-    );
-    Ok(())
+    ensure!(t.project == s.ws.name, "conflict: different project");
+    transaction::checked_journal(
+        &s.ws,
+        key,
+        &t.base,
+        &t.patch().context("missing option")?.candidate,
+    )
 }
 
 pub(super) fn recover(s: &Service, t: &mut Repair) -> Result<()> {
@@ -281,10 +280,15 @@ pub(super) fn recover(s: &Service, t: &mut Repair) -> Result<()> {
         matches!(t.phase, Phase::Applying | Phase::Reverting),
         "no interrupted transaction"
     );
-    let _lock = transaction::lock(&s.ws)?;
-    journal(s, t)?;
-    let revision = Image::read(&s.ws)?.revision();
-    if revision == t.patch().context("missing option")?.candidate {
+    let key = t.undo.as_deref().context("missing undo ID")?;
+    let patch = t.patch().context("missing option")?;
+    ensure!(
+        t.project == s.ws.name && patch.paths.iter().all(|k| t.scope.contains(k)),
+        "conflict: repair scope changed"
+    );
+    let revision =
+        transaction::reconcile(&s.ws, key, &t.base, &patch.candidate, Some(&patch.paths))?;
+    if revision == patch.candidate {
         t.phase = Phase::Applied;
     } else if revision == t.base {
         if t.phase == Phase::Applying {
@@ -293,8 +297,6 @@ pub(super) fn recover(s: &Service, t: &mut Repair) -> Result<()> {
         } else {
             t.phase = Phase::RolledBack;
         }
-    } else {
-        bail!("conflict: partial/external edits, inspect project.history")
     }
     t.reason.clear();
     Ok(())

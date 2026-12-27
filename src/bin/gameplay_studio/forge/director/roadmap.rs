@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod batches;
 mod contracts;
 mod evidence;
+mod launch;
 mod reaffirm;
 mod repository;
 mod retest;
@@ -69,6 +70,9 @@ struct Batch {
     group: String,
     goal: String,
     ids: Vec<String>,
+    // Absent on plans created before staged publication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    launch: Option<launch::Intent>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -162,7 +166,7 @@ fn describe() -> Value {
         "revision":"Preview changes or edits with roadmap.impact. Revise has no write access to project content. Existing IDs stay in their group; new contracts may join a group with room.",
         "withdraw":"A coordinator can explicitly withdraw unpublished work using roadmap.abandon with withdraw=true and goalVersion. No active leases, live jobs or publication intents. The original director goal becomes permanently read-only.",
         "reaffirm":"After a dependency change, defer unchanged tasks with existing proofs. The original reviewer may reaffirm one only after its providers and a different, fresh, full-suite job pass. New targets, criteria or test definitions need a new director task.",
-        "handoff":"Read status/next. Resume the exact director goal. After director.apply call roadmap.record. Re-test retained work with retest/collect, never by replaying edits.",
+        "handoff":"Read status/next. In phase starting the coordinator may repeat the same roadmap.start or abandon with withdraw=true and goalVersion=0. Resume published goals by ID. After director.apply call roadmap.record. Re-test retained work with retest/collect, never by replaying edits.",
         "states":["ready","blocked","active","passed","retained","stale","uncovered"],
         "limits":{"milestones":MAX_GROUPS,"groups":MAX_GROUPS,"tasksPerGroup":MAX_TASKS,
             "requirements":MAX_REQUIREMENTS,"watch":16,"events":MAX_EVENTS}
@@ -202,25 +206,33 @@ fn new_plan(s: &Service, dir: &Path, p: &Value) -> Result<Plan> {
     Ok(plan)
 }
 
+// Match director.apply/rollback's lock order. In particular, rollback can
+// save its intent before it takes the project lock. Pin the applied goal
+// throughout record's evidence checks and the final plan replacement.
+fn lock_active(s: &Service, dir: &Path, p: &Value) -> Result<Option<(Record, Goal)>> {
+    let observed = repository::load(&s.ws, field(p, "id")?)?;
+    let id = field(p, "goal")?;
+    ensure!(
+        observed.active.as_ref().is_some_and(|b| b.goal == id)
+            && field(p, "agent")? == observed.coordinator
+            && storage::authenticate(dir, p)? == observed.coordinator_hash,
+        "unknown active batch or unauthorized coordinator"
+    );
+    if launch::pending(dir, &observed)? {
+        return Ok(None);
+    }
+    Ok(Some(Record::open(dir, &s.ws.name, id)?))
+}
+
 fn mutate(s: &Service, op: &str, p: &Value) -> Result<Value> {
-    // Match director.apply's lock order. Withdrawal is the only operation
-    // that updates an existing goal. Check permission before waiting on it,
-    // then recheck plan identity/version under the project write lock.
     let dir = storage::directory(&s.ws)?;
-    let mut linked = if op == "abandon" {
-        let observed = repository::load(&s.ws, field(p, "id")?)?;
-        let id = field(p, "goal")?;
-        ensure!(
-            observed.active.as_ref().is_some_and(|b| b.goal == id)
-                && field(p, "agent")? == observed.coordinator
-                && storage::authenticate(&dir, p)? == observed.coordinator_hash,
-            "unknown active batch or unauthorized coordinator"
-        );
-        Some(Record::open(&dir, &s.ws.name, id)?)
+    let mut linked = if matches!(op, "abandon" | "record") {
+        lock_active(s, &dir, p)?
     } else {
         None
     };
     let _lock = transaction::lock(&s.ws)?;
+    let mut resume = false;
     let mut plan = if op == "create" {
         new_plan(s, &dir, p)?
     } else {
@@ -237,8 +249,10 @@ fn mutate(s: &Service, op: &str, p: &Value) -> Result<Value> {
                 && storage::identity(&dir, &plan.reviewer)? == plan.reviewer_hash,
             "wrong roadmap role or registration"
         );
+        resume = op == "start" && launch::pending(&dir, &plan)?;
         ensure!(
-            p["version"].as_u64() == Some(plan.version),
+            p["version"].as_u64() == Some(plan.version)
+                || (resume && p["version"].as_u64() == plan.version.checked_sub(1)),
             "conflict: plan version changed, refresh roadmap.status"
         );
         plan
@@ -246,12 +260,30 @@ fn mutate(s: &Service, op: &str, p: &Value) -> Result<Value> {
     let base = field(p, "base")?;
     let img = transaction::snapshot(&s.ws, base)?;
     let index = contracts::Inputs::new(&img)?;
+    if resume {
+        launch::resume(&dir, &plan, p)?;
+        return view::status(s, &plan, &img, &index);
+    }
+    let mut staged = None;
     let event = match op {
         "create" => json!({"base":base}),
         "revise" => contracts::revise(&mut plan, &index, p)?,
-        "start" => batches::start(s, &dir, &mut plan, &img, &index, p)?,
-        "record" => batches::record(s, &dir, &mut plan, &img, &index, p)?,
+        "start" => {
+            let (event, file) = batches::start(s, &dir, &mut plan, &img, &index, p)?;
+            staged = Some(file);
+            event
+        }
+        "record" => batches::record(
+            s,
+            &dir,
+            &mut plan,
+            &img,
+            &index,
+            p,
+            linked.as_ref().context("goal publication pending")?,
+        )?,
         "reaffirm" => reaffirm::accept(s, &mut plan, &img, &index, p)?,
+        "abandon" if linked.is_none() => launch::cancel(&dir, &mut plan, p)?,
         "abandon" => batches::abandon(
             s,
             &mut plan,
@@ -264,6 +296,11 @@ fn mutate(s: &Service, op: &str, p: &Value) -> Result<Value> {
     };
     transaction::snapshot(&s.ws, base)?;
     repository::save(&s.ws, &mut plan, op, event)?;
+    if let Some(file) = staged {
+        launch::publish(&dir, &plan, file)?;
+    } else if op == "abandon" && linked.is_none() {
+        launch::discard(&dir, &plan);
+    }
     view::status(s, &plan, &img, &index)
 }
 
@@ -273,8 +310,14 @@ pub(in super::super) fn run(s: &Service, op: &str, p: &Value) -> Result<Value> {
         "list" => view::list(s, p),
         "status" | "next" | "impact" => {
             let plan = repository::load(&s.ws, field(p, "id")?)?;
-            let img = Image::read(&s.ws)?;
-            let index = contracts::Inputs::new(&img)?;
+            let inspected = Image::read(&s.ws).and_then(|img| {
+                let index = contracts::Inputs::new(&img)?;
+                Ok((img, index))
+            });
+            let (img, index) = match inspected {
+                Err(problem) if op == "next" => return view::interrupted(s, &plan, problem),
+                other => other?,
+            };
             if op == "impact" {
                 return contracts::impact(s, &plan, &img, &index, p);
             }

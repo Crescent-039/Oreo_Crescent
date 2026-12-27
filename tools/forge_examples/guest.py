@@ -40,6 +40,8 @@ def main():
     parser.add_argument("--turn", type=int)
     parser.add_argument("--choice", type=int)
     parser.add_argument("--wait", type=int, default=1)
+    parser.add_argument("--step-empty", action="store_true",
+                        help="pause also on observations without any buttons")
     a = parser.parse_args()
     if a.turn is None and (a.choice is not None or a.wait != 1):
         parser.error("missing turn")
@@ -54,6 +56,19 @@ def main():
             args["choice"] = a.choice
         rpc(guest["port"], guest["token"], "blind.act", args)
     screen = wait_screen(guest["port"], guest["token"])
+    if a.turn is not None and not a.step_empty:
+        # No buttons means there is no decision. Keep the last visible
+        # information for the visitor, even if the match ends on its own.
+        observed = []
+        for _ in range(4):
+            if screen["state"] != "decision" or screen["buttons"] or screen["limited"]:
+                break
+            if not observed or observed[-1]["labels"] != screen["labels"]:
+                observed.append(dict(frame=screen["frame"], labels=screen["labels"]))
+            rpc(guest["port"], guest["token"], "blind.act", dict(turn=screen["turn"], wait=1))
+            screen = wait_screen(guest["port"], guest["token"])
+        if observed:
+            screen["observed"] = observed
     display = json.dumps(screen, ensure_ascii=False, indent=2)
     print(display, flush=True)
     if screen["state"] == "ended":

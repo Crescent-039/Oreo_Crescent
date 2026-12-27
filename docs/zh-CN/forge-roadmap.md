@@ -76,6 +76,19 @@
 
 `next.version` 属于项目计划。`next.goalVersion` 属于协作目标。`next.tasks` 给出已启动批次的要求编号到短任务编号的映射。编辑过程中使用最新的 `director.context`，不要混用这两种版本。
 
+### 启动时中断
+
+重开后先查 `roadmap.next`。工坊先暂存目标，再把目标编号和启动请求的摘要随计划一起保存，最后发布目标。只有发布后的目标才会出现在 `director.list` 中，编辑者才能领取。
+
+| 读到的进度 | 如何接续 |
+| --- | --- |
+| 计划版本未变，仍提示普通的 `roadmap.start` | 计划尚未保存这次启动。按当前计划重新启动即可。 |
+| `next.phase` 为 `starting`，提示 `roadmap.start` | 目标编号已经确定。由原协调者重送同一请求，使用原计划版本或最新的 `next.version` 均可。组、模板、暂缓项、基线、重试选项和工程版本都要保持原样。续发沿用原目标和计划版本，启动记录只写一次。 |
+| `next.phase` 为 `starting`，提示 `roadmap.abandon` | 工程已经变化或暂存目标校验失败。由协调者按下方说明撤回，再核对当前工程。 |
+| 已显示协作目标的任务或事务进度 | 目标已经发布。按 `next.goal` 和 `next.method` 继续，旧版启动请求会被拒绝。 |
+
+若原参数丢失或确实要更改计划，协调者可在 `starting` 阶段调用 `roadmap.abandon`，传入最新公共写入字段、`next.goal` 对应的 `goal`、`reason`、`withdraw: true` 和 `goalVersion: 0`。版本 0 仅表示尚未发布。若另一进程已完成发布，请刷新后按实际目标版本处理。
+
 ## 接手和证据
 
 | 状态 | 含义 |
@@ -88,7 +101,9 @@
 | `stale` | 条件、对象、依赖或原始证据已变化。先看 `reason`。 |
 | `uncovered` | 尚未绑定用例、缺少文件或缺乏要求的完整通关证据。 |
 
-- 在 `director.apply` 后中断，下次读到 `roadmap.record` 就核对回执并登记。处在事务中间时先执行 `director.recover`。若工程版本已错开或目标已回滚，可用 `roadmap.abandon` 提供 `goal` 和 `reason` 解除关联。原始目标和事务继续保留。
+- 在 `director.apply` 后中断，下次读到 `roadmap.record` 就核对回执并登记。登记期间工坊会锁定同一个目标，避免与回滚同时改动状态。若工程版本已错开或目标已回滚，可用 `roadmap.abandon` 提供 `goal` 和 `reason` 解除关联。原始目标和事务继续保留。
+- `roadmap.record` 会重新核对原始回执和验证环境。若更新了 Studio、更换了数据目录或更换了图形验收使用的游戏程序，请先恢复验证时的环境。证据无法找回时，不要重放编辑。协调者可核对原目标的候选和撤销编号，确认允许撤销后再执行 `director.rollback` 并解除关联。
+- 写入或回滚尚未结束时，按 `roadmap.next` 的提示，将 `next.goal` 和 `next.goalVersion` 分别作为 `id` 和 `version` 交给 `director.recover`。若工坊可打开项目，但无法读完整工程或索引，交接仍会指出中断的目标，`revision` 和 `summary` 暂为 `null`。混合状态下只有原有文件的内容和备份均可核对时，才会恢复原版本。遇到第三方改动、清单不可读或涉及新建文件的部分写入时，请保留现场并按[协作目标说明](forge-director.md)检查事务日志。若项目无法打开，日志位于项目输出目录下的 `history`。
 - 其他人编辑项目后，工坊按对象和关联输入确定失效项。已验证的相邻控件可继续沿用实施记录。只有整体版本变化时，用 `roadmap.retest` 提交隔离复测，按 `job.status` 查询，结束后用 `roadmap.collect` 加上 `job` 归档。失败和中断不会产生通过证据。原有任务没有被重新提交，也不会在玩家档案中结算奖励。
 - `requirements[].evidence.job` 指向原始实施时的验证任务。`verifiedBy` 指向当前工程的验证任务。用 `job.result` 查实际观测，用 `quality.report` 查构建质量。回执中的用例名称能证明该用例执行过，具体是否覆盖自然语言里的每个条件仍由复核者核实。
 - 数据位于工坊输出目录下各项目的 `roadmaps`、`director`、`jobs`、`history` 等子目录。要让另一进程接手，保持同一项目和同一工坊输出目录。计划文件使用校验和、项目写锁、版本比较与原子替换。它适用于互信的本地协作者。拥有系统写权限的人仍能改动本地文件。不要单独清理正在使用的验证目录。

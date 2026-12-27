@@ -116,20 +116,14 @@ fn project(hud: &Value, size: [u32; 2]) -> Result<Projection> {
         if node["world"] == true {
             continue;
         }
-        let [x, y, w, h] = super::rect(node)?;
-        let on_screen = w > 0
-            && h > 0
-            && x >= 0
-            && y >= 0
-            && x.saturating_add(w) <= size[0] as i32
-            && y.saturating_add(h) <= size[1] as i32;
+        let on_screen = super::on_screen(node, size)?;
         if !on_screen || node["obscured"] != false {
             if hidden.len() < 24 && (node["text"].is_string() || node["button"] == true) {
                 hidden.push(json!({"widget":node["id"],"plugin":node["plugin"],"rect":node["rect"],"reason":if !on_screen{"clipped"}else{"covered"},"by":node["cover"]}));
             }
             continue;
         }
-        let Some(caption) = node["caption"].as_str().filter(|s| !s.trim().is_empty()) else {
+        let Some(caption) = super::visible_caption(node) else {
             continue;
         };
         if bytes + caption.len() > 3072 || labels.len() >= 72 || buttons.len() >= 48 {

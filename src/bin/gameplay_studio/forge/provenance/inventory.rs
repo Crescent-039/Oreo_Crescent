@@ -105,6 +105,24 @@ fn draw_status(hud: &Value, draw: Option<&Value>, hash: Option<&str>, file: &str
     )
 }
 
+fn comparison(same: Option<bool>) -> &'static str {
+    match same {
+        Some(true) => "identical",
+        Some(false) => "different",
+        None => "unavailable",
+    }
+}
+
+// UI.set can change the button's command after the initial HUD was decoded.
+// The image receipt alone does not include that frame's interaction target.
+fn frame_command(hud: &Value, plugin: &str, widget: &str, command: &str) -> Option<bool> {
+    let hit = hud["hits"]
+        .as_array()?
+        .iter()
+        .find(|row| row["plugin"] == plugin && row["id"] == widget)?;
+    Some(hit["kind"].as_str()? == "Button" && hit["command"].as_str()? == command)
+}
+
 /// A bound model, resolver identity and submitted page can corroborate
 /// each other. None is a HUD atlas-upload receipt or proof of visibility.
 fn model_rows(sample: &Value, name: &str, expected: Option<&str>) -> Vec<Value> {
@@ -164,6 +182,7 @@ fn paired_pose<'a>(image: &'a Image, file: &str) -> Option<(&'a str, String)> {
 }
 
 fn binding(
+    s: &Service,
     image: &Image,
     g: &Graph,
     file: &str,
@@ -220,12 +239,31 @@ fn binding(
         }
     }
     if let Some(checked) = build {
+        result["packageFile"] = json!(resource_key(&checked.archive.image, file));
+        if let Slot::Widget {
+            skill: Some(skill),
+            widget,
+            ..
+        } = &slot
+        {
+            // The package's HUD contains the command, but no ability ID.
+            // Only an identical compiled rules record lets us use the
+            // snapshot's typed ability -> command declaration as evidence.
+            let same = pack::same_gameplay(s, image, &checked.archive.image).ok();
+            result["skill"] = json!({
+                "ability":skill.ability, "command":skill.command, "widget":widget,
+                "packageGameplay":comparison(same)
+            });
+            if same != Some(true) {
+                result["packageActual"] = Value::Null;
+                return Ok(result);
+            }
+        }
         let in_archive = slot.packed(&checked.huds, &checked.archive.image, file)?;
         let verified = hash
             .as_deref()
             .is_some_and(|sha| Some(sha) == checked.hash(file));
         result["packageActual"] = json!(in_archive);
-        result["packageFile"] = json!(resource_key(&checked.archive.image, file));
         result["packageMatched"] = json!(
             verified
                 && (!requires_pose
@@ -236,8 +274,18 @@ fn binding(
                     .is_some_and(|n| n.eq_ignore_ascii_case(file))
         );
         if sample["package"] == checked.archive.descriptor["id"] && sample["compiled"] == true {
-            result["packageDrawn"] =
-                json!(drawn.map(|yes| yes && result["packageMatched"] == true));
+            let mut submitted = drawn.map(|yes| yes && result["packageMatched"] == true);
+            if submitted == Some(true)
+                && let Slot::Widget {
+                    plugin,
+                    widget,
+                    skill: Some(skill),
+                } = &slot
+            {
+                submitted = frame_command(hud, plugin, widget, &skill.command);
+                result["skill"]["frameCommand"] = json!(comparison(submitted));
+            }
+            result["packageDrawn"] = json!(submitted);
         }
     }
     Ok(result)
@@ -320,6 +368,7 @@ pub(super) fn query(s: &mut Service, p: &Value) -> Result<Value> {
     let registered = targets::registration(&image)?;
     let target = if let Some(t) = p.get("target") {
         binding(
+            s,
             &image,
             &graph,
             file.context("target requires file or id")?,
@@ -404,13 +453,148 @@ pub(super) fn query(s: &mut Service, p: &Value) -> Result<Value> {
         json!({"base":image.revision(),"files":items,"total":names.len(),"limited":names.len()>limit,
         "requestedFile":p.get("file"),"binding":target,"package":p.get("package"),"trial":p.get("trial"),"frame":p.get("frame"),
         "capturePackage":sample["package"],"recipe":recipe.get("recipe"),"recipeDiagnostics":recipe.get("diagnostics"),
-        "scope":"Project declarations and typed slots. Unbound means no recognized authored consumer. Lua, archive fallbacks, skin swaps and logical effect names can select other files. Package match verifies slot and bytes. Model evidence pairs the loaded body catalog with a resolver lookup and page kind, not the uploaded pixels. Drawn verifies an atlas upload and submitted HUD node, not final pixel visibility."}),
+        "scope":"Project declarations and typed slots. Unbound means no recognized authored consumer. Lua, archive fallbacks, skin swaps and logical effect names can select other files. Package match verifies slot and bytes. Skills require an identical compiled gameplay record to verify the ability and command. Model evidence pairs the loaded body catalog with a resolver lookup and page kind, not the uploaded pixels. Drawn verifies an atlas upload and submitted HUD node, not final pixel visibility."}),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provenance_skill_package_requires_the_same_ability_even_when_the_button_was_drawn()
+    -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("Mods/Beacon");
+        create_project(&root)?;
+        let data = |ability: &str, command: &str| {
+            json!({"files":["beacon.dds"],"tags":["Lit"],
+                "effects":{"Charge":{"kind":"tag","tags":["Lit"],"duration":12}},
+                "abilities":{(ability):{"command":command,"effects":["Charge"]}}})
+        };
+        let path = "Plugins/Main/game.json";
+        fs::write(root.join(path), data("OldPulse", "lamp").to_string())?;
+        fs::write(
+            root.join("Plugins/Main/ui.json"),
+            json!([
+                {"kind":"button","w":64,"h":24,"command":"lamp","id":"lamp","image":"beacon.dds"},
+                {"kind":"button","w":64,"h":24,"command":"other","id":"spare","image":"beacon.dds"}
+            ])
+            .to_string(),
+        )?;
+        fs::write(root.join("beacon.dds"), b"same icon")?;
+        let mut s = Service::new(Workspace::open(&root, None, false)?, None);
+        let original = Image::read(&s.ws)?;
+        let built = s.call("pack.build", &json!({"base":original.revision()}))?;
+        let package = Checked::load(&s.ws, field(&built, "id")?)?;
+        let sample = json!({"package":built["id"],"compiled":true,
+            "hud":{"imageProbe":true,
+                "hits":[{"plugin":"user.main","id":"lamp","kind":"Button","command":"lamp"}],
+                "images":[{"plugin":"user.main","widget":"lamp",
+                "file":"beacon.dds","resolved":"beacon.dds","submitted":true,
+                "sha256":sha256_hex(b"same icon")}]}
+        });
+        let inspect_at = |image: &Image, target: &Value, frame: &Value| {
+            binding(
+                &s,
+                image,
+                &Graph::new(image)?,
+                "beacon.dds",
+                target,
+                Some(&package),
+                frame,
+            )
+        };
+        let inspect = |image: &Image, target: &Value| inspect_at(image, target, &sample);
+        let mut skill = json!({"kind":"skill","plugin":"user.main","ability":"OldPulse"});
+        let valid = inspect(&original, &skill)?;
+        assert_eq!(valid["matched"], true);
+        assert_eq!(valid["packageMatched"], true);
+        assert_eq!(valid["packageDrawn"], true);
+        assert_eq!(valid["skill"]["packageGameplay"], "identical");
+        assert_eq!(valid["skill"]["frameCommand"], "identical");
+
+        let mut changed = sample.clone();
+        changed["hud"]["hits"][0]["command"] = json!("other");
+        let rerouted = inspect_at(&original, &skill, &changed)?;
+        assert_eq!(rerouted["drawn"], true);
+        assert_eq!(rerouted["packageMatched"], true);
+        assert_eq!(rerouted["packageDrawn"], false);
+        assert_eq!(rerouted["skill"]["frameCommand"], "different");
+        changed["hud"]["hits"] = json!([]);
+        let missing = inspect_at(&original, &skill, &changed)?;
+        assert_eq!(missing["packageDrawn"], Value::Null);
+        assert_eq!(missing["skill"]["frameCommand"], "unavailable");
+
+        let mut invalid = original.clone();
+        invalid.put("rules.lua".into(), vec![0xff].into())?;
+        let unknown = inspect(&invalid, &skill)?;
+        assert_eq!(unknown["skill"]["packageGameplay"], "unavailable");
+        assert_eq!(unknown["packageMatched"], Value::Null);
+        assert_eq!(unknown["packageDrawn"], Value::Null);
+
+        // The cached build, command, HUD, DDS and frame are still the old ones.
+        let mut renamed = original.clone();
+        renamed.write_json(path.into(), &data("Pulse", "lamp"))?;
+        skill["ability"] = json!("Pulse");
+        for explicit in [false, true] {
+            if explicit {
+                skill["widget"] = json!("lamp");
+            }
+            let stale = inspect(&renamed, &skill)?;
+            assert_eq!(stale["matched"], true);
+            assert_eq!(stale["drawn"], true);
+            assert_eq!(stale["skill"]["packageGameplay"], "different");
+            for key in ["packageActual", "packageMatched", "packageDrawn"] {
+                assert_eq!(stale.get(key), Some(&Value::Null), "{stale}");
+            }
+        }
+        let ui = inspect(
+            &renamed,
+            &json!({"kind":"ui","plugin":"user.main","widget":"lamp"}),
+        )?;
+        assert_eq!(ui["packageDrawn"], true);
+
+        // Same ability ID, different command. The old button must not
+        // establish the new binding even if explicitly requested.
+        renamed.write_json(path.into(), &data("OldPulse", "other"))?;
+        skill["ability"] = json!("OldPulse");
+        let wrong = inspect(&renamed, &skill)?;
+        assert_eq!(wrong["status"], "missing-target");
+        assert!(wrong["packageMatched"] != true);
+        assert!(wrong["packageDrawn"] != true);
+
+        // A HUD-only change keeps the game record identical, so compare
+        // the actual packaged button and command independently.
+        let mut moved = original.clone();
+        moved.write_json(
+            "Plugins/Main/ui.json".into(),
+            &json!([
+                {"kind":"button","w":64,"h":24,"command":"lamp","id":"spare","image":"beacon.dds"}
+            ]),
+        )?;
+        skill["widget"] = json!("spare");
+        let moved = inspect(&moved, &skill)?;
+        assert_eq!(moved["matched"], true);
+        assert_eq!(moved["skill"]["packageGameplay"], "identical");
+        assert_eq!(moved["packageMatched"], false);
+        assert_eq!(moved["packageDrawn"], false);
+        Ok(())
+    }
+
+    #[test]
+    fn provenance_skill_requires_a_nested_ability_declaration() -> Result<()> {
+        let mut image = Image::default();
+        image.edit(&json!({"op":"plugin","id":"lab","folder":"Arc",
+            "data":{"abilities/Pulse":{"command":"lamp"}},
+            "layout":[{"kind":"button","id":"lamp","command":"lamp","image":"a.dds"}]}))?;
+        let target = json!({"kind":"skill","plugin":"lab","ability":"Pulse"});
+        assert!(matches!(
+            Slot::resolve(&image, &Graph::new(&image)?, &target)?,
+            Slot::Missing
+        ));
+        Ok(())
+    }
 
     #[test]
     fn provenance_key_keeps_case_and_never_strips_a_directory() {

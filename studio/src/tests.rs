@@ -106,7 +106,9 @@ fn desktop_editor() -> Result<()> {
             w.get_feedback()
         );
     };
-    wait_desk(|v| !v.revision.is_empty());
+    // The loading placeholder is non-empty. Wait for the project digest
+    // before comparing the revision across theme changes.
+    wait_desk(|v| v.revision.len() == 10 && v.revision.bytes().all(|b| b.is_ascii_hexdigit()));
     assert_eq!(w.get_work().nav.row_count(), 10);
     // Actual footer, hover, cancel and selection events in a private profile.
     let pref = base.path().join("settings/appearance.txt");

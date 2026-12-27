@@ -491,6 +491,31 @@ def edit(plan_result):
     return {k: plan_result[k] for k in ("base", "candidate", "edits")}
 
 
+def renamed_skill(call, project, base, package, shot):
+    """Probe a new ability ID against the old package, keeping the same lamp and DDS."""
+    game = json.loads((project / "Plugins/Beacon/game.json").read_text(encoding="utf8"))
+    candidate = plan(call, base, [
+        dict(op="set", target="test.beacon/abilities", expected=game["abilities"],
+             value={"NewPulse": game["abilities"]["Pulse"]}),
+        dict(op="set", target="test.beacon/archetypes/Relay", path="/abilities",
+             expected=["Pulse"], value=["NewPulse"]),
+    ])
+    args = dict(file=BINDING["file"], target=SKILL, package=package)
+    if shot:
+        args.update(trial=shot["trial"], frame=shot["frame"])
+        current = call("provenance.assets", args)["binding"]
+        require(current["packageDrawn"] is True and current["skill"]["frameCommand"] == "identical",
+                current)
+    args["target"] = dict(SKILL, ability="NewPulse")
+    stale = call("project.probe", dict(candidate, method="provenance.assets", params=args))["result"]
+    binding = stale["binding"]
+    require(stale["files"][0]["packageSameBytes"] and binding["matched"]
+            and binding["skill"]["packageGameplay"] == "different"
+            and binding["packageActual"] is None and binding["packageMatched"] is None
+            and binding["packageDrawn"] is None and (not shot or binding["drawn"]), stale)
+    return stale
+
+
 def exercise(root, studio, data, game):
     exe, project = build_fixture(root, studio, data, game)
     folder = root / "Evidence"
@@ -561,6 +586,8 @@ def exercise(root, studio, data, game):
             shots["endpoint"] = endpoint(call, root, new)
             call("provenance.assets", dict(BINDING, trial=shots["bound"]["trial"],
                                            frame=13, package=pkg), reject=True)
+        save(folder / "renamed-skill.json",
+             renamed_skill(call, project, tx["revision"], new, shots.get("bound")))
         undo = call("project.undo", dict(base=tx["revision"], undo=tx["undo"]))
         require(hashes(project) == original and call("project.index")["revision"] == base, undo)
         summary.update(originalPackage=pkg, fixedPackage=new, rolledBack=True)

@@ -203,7 +203,7 @@ local function checkPosts()
 end
 
 -- The road bends twice. Bearings in the HUD follow the isometric projection.
-local function signs(open)
+local function signs(open,stuck)
     local nextSign=0
     for _,v in ipairs(trucks) do
         if open and not v.outcome and depart then
@@ -258,7 +258,7 @@ local function signs(open)
     View.set("postCells",closest and (closest+255)//256 or 0)
     View.set("showDistance",flag(closest~=nil))
     View.set("showLightHint",flag(open and closest==nil))
-    for i=1,5 do View.set("sign"..i,flag(i==nextSign)) end
+    for i=1,5 do View.set("sign"..i,flag(not stuck and i==nextSign)) end
     for i=1,4 do View.set("bearing"..i,flag(i==axis)) end
 end
 
@@ -280,7 +280,8 @@ local function publish()
     end
     local open=closedAt==nil
     local clock=closedAt or now
-    signs(open)
+    local stuck=open and depart and not secure and lastProgress and now-lastProgress>130
+    signs(open,stuck)
     local function stat(key,value)
         Attributes.set(station,key,value)
         View.set(key,value)
@@ -307,8 +308,8 @@ local function publish()
     View.set("approach",flag(open and not blown))
     View.set("ready",flag(open and blown and route==0))
     View.set("repairing",flag(open and route==1 and not depart))
-    View.set("direct",flag(open and route==1 and depart))
-    View.set("mountain",flag(open and route==2))
+    View.set("direct",flag(open and route==1 and depart and not stuck))
+    View.set("mountain",flag(open and route==2 and not stuck))
     View.set("noRoute",flag(not open and route==0))
     View.set("bridgeRoute",flag(not open and route==1))
     View.set("ridgeRoute",flag(not open and route==2))
@@ -324,11 +325,11 @@ local function publish()
     View.set("dark",flag(not illuminated and night()))
     View.set("quiet",flag(contacts==0))
     View.set("seen",flag(contacts>0))
+    View.set("firstCells",(distance+255)//256)
     View.set("seenLight",flag(open and reason==2))
     View.set("seenNear",flag(open and (reason==1 or reason==3)))
     View.set("alerted",flag(not open and contacts>0))
     View.set("serviceReady",flag(open and stores>0 and damaged()))
-    local stuck=open and depart and not secure and lastProgress and now-lastProgress>130
     local travel=open and depart and not stuck and not secure
     View.set("travel",flag(travel))
     View.set("serviceHint",flag(travel and stores>0))
@@ -338,6 +339,7 @@ local function publish()
     View.set("deficit",flag(deficit))
     View.set("expired",flag(not open and not secure and not deficit))
     View.set("stuck",flag(stuck))
+    View.set("heldSeconds",stuck and (now-lastProgress)//15 or 0)
     local recent=open and receipt and now<receipt.untilFrame
     local count,total=0,0
     for i,v in ipairs(trucks) do
