@@ -94,6 +94,7 @@ fn keep_desktop_refresh_when_possible() {
     assert_eq!(best(144), Some(144));
     assert_eq!(best(59), Some(60));
     assert_eq!(best(132), Some(144));
+    assert_eq!(best(240), Some(165));
 }
 
 /// Run explicitly on a Windows desktop using its current, supported mode.
@@ -146,11 +147,11 @@ fn native_window_roundtrip() {
     // supported mode, exercise the actual fallback instead of forcing it.
     let kind = match &mode {
         Fullscreen::Exclusive(video) => {
-            assert_eq!(
-                Some(video.refresh_rate_millihertz()),
-                monitor.refresh_rate_millihertz()
-            );
+            // The driver can reject the desktop rate while accepting a
+            // lower refresh rate at this resolution.
+            assert_eq!(video.monitor(), monitor);
             assert_eq!(video.size(), size);
+            assert!(video.refresh_rate_millihertz() >= 30_000);
             "exclusive"
         }
         Fullscreen::Borderless(Some(output)) => {
