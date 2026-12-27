@@ -153,6 +153,34 @@ def exercise(studio, game, data, folder, sample, fault, check_baseline=False):
         weakened.pop("base")
         call("repair.propose", dict(args, options=[weakened]), reject=True)
         call("repair.propose", dict(args, options=[candidates[0]] * 2), reject=True)
+        if baseline is not None:
+            # Only touch the disposable baseline produced by this run. Reuse
+            # the exact proposal and version after restoring the original.
+            record = folder / "StudioOutput/Forge" / project.name / "quality" / (baseline + ".json")
+            snapshot = record.read_bytes()
+            saved = report / "held-baseline.json"
+            rejections = []
+            for fault_kind in ("missing", "damaged"):
+                if fault_kind == "missing":
+                    record.rename(saved)
+                else:
+                    record.write_bytes(snapshot + b"\n")
+                try:
+                    error = call("repair.propose", args, reject=True)
+                    if fault_kind == "damaged":
+                        require("quality receipt damaged" in str(error), "unexpected baseline error")
+                    still = call("repair.status", ident)
+                    require(still["phase"] == "waiting" and still["version"] == t["version"]
+                            and not still["options"] and still["attempt"] == 0,
+                            "failed baseline check consumed a candidate")
+                    rejections.append(dict(reason=fault_kind, rejected=True, used=still["attempt"]))
+                finally:
+                    if fault_kind == "missing":
+                        saved.rename(record)
+                    else:
+                        record.write_bytes(snapshot)
+            require(record.read_bytes() == snapshot, "baseline restoration failed")
+            save(report / "02-baseline-guards.json", rejections)
         t = call("repair.propose", args)
         save(report / "03-candidates.json", t)
         call("repair.propose", args, reject=True)

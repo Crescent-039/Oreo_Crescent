@@ -13,6 +13,7 @@ mod director;
 pub(crate) mod flow;
 mod index;
 pub(crate) mod jobs;
+mod journal;
 pub(super) mod map_choice;
 mod maps;
 mod pack;

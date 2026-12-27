@@ -213,10 +213,7 @@ pub(in super::super) fn run(s: &mut Service, op: &str, p: &Value) -> Result<Valu
                 transaction::snapshot(&s.ws, &t.base)?;
                 t.assign(&dir, p)?;
             } else {
-                // The first Testing step needs the frozen QA baseline even
-                // though the board still says Waiting at this point.
-                let img = runner::admit(s, &t, Phase::Testing)?;
-                evidence::propose(s, &dir, &mut t, p)?;
+                let img = evidence::propose(s, &dir, &mut t, p)?;
                 board::save(&root, &mut t)?;
                 return runner::drive(s, &dir, &root, &mut t, Some(img));
             }

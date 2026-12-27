@@ -231,7 +231,18 @@ fn reconnect_without_the_pinned_game_preserves_each_between_job_boundary() -> Re
         mut task,
         ..
     } = Fixture::new()?;
-    let mut service = Service::new(ws, None);
+    let trial = json!({"version":1,"plugin":"user.main","map":"sample/breakwater.map",
+        "actors":{"unit":{"owner":"human","type":"APOC"}},"frames":2,
+        "assertions":[{"frame":2,"actor":"unit","metric":"health","op":"gt","value":0}]});
+    put_file(
+        &ws.root,
+        Path::new("Scenarios/test.json"),
+        &serde_json::to_vec(&trial)?,
+    )?;
+    let img = Image::read(&ws)?;
+    task.base = img.revision();
+    task.acceptance = img.acceptance();
+    let mut service = Service::new(ws, Some(_temp.path().to_owned()));
     task.deadline = now() + 60_000;
     task.evidence = None;
     for phase in [Phase::Reproducing, Phase::Confirming, Phase::Testing] {
@@ -242,10 +253,7 @@ fn reconnect_without_the_pinned_game_preserves_each_between_job_boundary() -> Re
         let request = json!({"agent":"lead","secret":&sha256_hex(b"lead")[..32],
             "id":task.id,"version":task.version});
         let failure = run(&mut service, "resume", &request).unwrap_err();
-        assert!(
-            !failure.to_string().contains("not authorized"),
-            "{failure:#}"
-        );
+        assert_eq!(failure.to_string(), "graphical acceptance requires --game");
         let after = board::read(&log, &task.project, &task.id)?;
         assert_eq!(fingerprint(&after)?, before);
         assert!(after.pending().is_none());

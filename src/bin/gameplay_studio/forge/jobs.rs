@@ -95,16 +95,9 @@ fn read_json(path: &Path, limit: usize) -> Result<Value> {
 }
 fn atomic(dir: &Path, leaf: &str, v: &Value) -> Result<()> {
     let path = dir.join(leaf);
-    if fs::symlink_metadata(&path).is_ok() {
-        ensure!(plain(&path)?.is_file(), "expected only regular receipts")
-    }
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     let data = serde_json::to_vec(v)?;
     ensure!(data.len() <= MAX_RESULT, "job receipt exceeds 16 MiB");
-    tmp.write_all(&data)?;
-    tmp.as_file().sync_data()?;
-    tmp.persist(path)?;
-    Ok(())
+    journal::replace(&path, &data)
 }
 fn acquire(dir: &Path, leaf: &str) -> Result<Option<File>> {
     let lock = dir.join(leaf);

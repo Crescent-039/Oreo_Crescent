@@ -90,7 +90,7 @@ pub(super) fn save(ws: &Workspace, plan: &mut Plan, op: &str, mut event: Value) 
             plain(&path)?.is_file() && sha256_hex(&read_bounded(&path, MAX_PLAN)?) == *expected,
             "conflict: roadmap changed outside Studio"
         );
-        replace_file(&path, &bytes)?;
+        journal::replace(&path, &bytes)?;
     } else {
         storage::publish(&path, &bytes)?;
     }

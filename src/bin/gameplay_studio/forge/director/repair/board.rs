@@ -46,11 +46,7 @@ pub(super) fn save(root: &Path, t: &mut Repair) -> Result<()> {
     t.updated = now();
     let bytes = serde_json::to_vec(&json!({"sha256":fingerprint(t)?,"data":&*t}))?;
     ensure!(bytes.len() <= MAX_GOAL_BYTES, "repair journal too large");
-    let mut temp = tempfile::NamedTempFile::new_in(root)?;
-    temp.write_all(&bytes)?;
-    temp.as_file().sync_all()?;
-    temp.persist(root.join(format!("{}.json", t.id)))?;
-    Ok(())
+    journal::replace(&root.join(format!("{}.json", t.id)), &bytes)
 }
 
 fn contract_list(v: &Value, max: usize, chars: usize) -> Result<Vec<String>> {

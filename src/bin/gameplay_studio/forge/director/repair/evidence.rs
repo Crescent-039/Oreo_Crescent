@@ -40,7 +40,7 @@ fn scoped(
     Ok((a, b, paths.into_iter().collect()))
 }
 
-pub(super) fn propose(s: &Service, dir: &Path, t: &mut Repair, p: &Value) -> Result<()> {
+pub(super) fn propose(s: &Service, dir: &Path, t: &mut Repair, p: &Value) -> Result<Image> {
     ensure!(p["base"] == t.base, "conflict: wrong repair base");
     let options = p["options"].as_array().context("expected repair options")?;
     ensure!(
@@ -52,6 +52,7 @@ pub(super) fn propose(s: &Service, dir: &Path, t: &mut Repair, p: &Value) -> Res
         .iter()
         .map(|o| o.candidate.clone())
         .collect::<BTreeSet<_>>();
+    let mut proposals = Vec::with_capacity(options.len());
     for option in options {
         object(option, "hypothesis edits candidate")?;
         let candidate = field(option, "candidate")?;
@@ -61,9 +62,16 @@ pub(super) fn propose(s: &Service, dir: &Path, t: &mut Repair, p: &Value) -> Res
         );
         let hypothesis = text(&option["hypothesis"], 512)?;
         let (_, _, paths) = scoped(s, t, &option["edits"], candidate)?;
+        proposals.push((hypothesis, candidate, paths, &option["edits"]));
+    }
+    // Scope checks may take time. Pin runtime and quality after validating
+    // the entire batch, before recording any edits or charging an attempt.
+    let img = runner::admit(s, t, Phase::Testing)?;
+    ensure!(now() < t.deadline, "repair submission deadline passed");
+    for (hypothesis, candidate, paths, edits) in proposals {
         t.options.push(Patch {
             hypothesis,
-            edits: storage::put_edits(dir, &option["edits"])?,
+            edits: storage::put_edits(dir, edits)?,
             by: field(p, "agent")?.to_owned(),
             candidate: candidate.to_owned(),
             paths,
@@ -72,7 +80,7 @@ pub(super) fn propose(s: &Service, dir: &Path, t: &mut Repair, p: &Value) -> Res
     t.index += 1;
     t.phase = Phase::Testing;
     t.reason.clear();
-    Ok(())
+    Ok(img)
 }
 
 pub(super) fn candidate(s: &Service, dir: &Path, t: &Repair) -> Result<(Image, Image, Value)> {

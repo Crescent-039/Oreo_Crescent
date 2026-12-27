@@ -321,7 +321,7 @@ impl Record {
                 &read_bounded(&self.path, MAX_GOAL_BYTES)? == before,
                 "conflict: goal changed outside the coordinator"
             );
-            replace_file(&self.path, &bytes)?;
+            journal::replace(&self.path, &bytes)?;
         } else {
             publish(&self.path, &bytes)?;
         }
