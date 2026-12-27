@@ -50,7 +50,7 @@
     {"frame":75,"op":"check","widget":"detour","command":"detour","enabled":true},
     {"frame":100,"op":"key","widget":"repair","text":"Z   抢修大桥","command":"repair","arg":0,"key":"Z"},
     {"frame":104,"op":"check","widget":"routeHint","visible":false},
-    {"frame":106,"op":"check","widget":"workHint","visible":true},
+    {"frame":106,"op":"check","widget":"workHint","text":"当前抢修速度 2 倍。按 C 切灯，亮灯加速。完工后自动过桥。"},
     {"frame":109,"op":"check","widget":"detour","command":"detour","enabled":false},
     {"frame":114,"op":"check","widget":"repairing","visible":true},
     {"frame":198,"op":"check","widget":"direct","visible":true},

@@ -235,22 +235,31 @@ fn collect(s: &Service, dir: &Path, t: &mut Repair, stat: &Value, img: &Image) -
     Ok(())
 }
 
-pub(super) fn check_environment(s: &Service, t: &Repair, img: &Image) -> Result<()> {
+/// Rejections during handoff leave the durable board untouched. The first
+/// scheduling step consumes this same validated snapshot under the board lock.
+pub(super) fn admit(s: &Service, t: &Repair, phase: Phase) -> Result<Image> {
+    let img = transaction::snapshot(&s.ws, &t.base)?;
     ensure!(
-        board::runtime(s, img)? == t.runtime,
+        board::runtime(s, &img)? == t.runtime,
         "conflict: repair runtime changed"
     );
-    if t.phase == Phase::Testing && img.files.contains_key(quality::POLICY) {
+    if phase == Phase::Testing && img.files.contains_key(quality::POLICY) {
         ensure!(
-            quality::goal_baseline(&s.ws, img, None, t.quality_baseline.as_deref())?
+            quality::goal_baseline(&s.ws, &img, None, t.quality_baseline.as_deref())?
                 == t.quality_baseline,
             "conflict: quality baseline changed"
         );
     }
-    Ok(())
+    Ok(img)
 }
 
-fn advance(s: &Service, dir: &Path, root: &Path, t: &mut Repair) -> Result<()> {
+fn advance(
+    s: &Service,
+    dir: &Path,
+    root: &Path,
+    t: &mut Repair,
+    mut first: Option<Image>,
+) -> Result<()> {
     while t.active() {
         if now() >= t.deadline {
             if let Some(row) = t.pending() {
@@ -260,8 +269,10 @@ fn advance(s: &Service, dir: &Path, root: &Path, t: &mut Repair) -> Result<()> {
             t.stop("timeout", "repair deadline reached");
             break;
         }
-        let img = transaction::snapshot(&s.ws, &t.base)?;
-        check_environment(s, t, &img)?;
+        let img = match first.take() {
+            Some(checked) => checked,
+            None => admit(s, t, t.phase)?,
+        };
         let n = t.runs.len() + usize::from(t.pending().is_none());
         ensure!(n <= 20, "repair attempt limit");
         let payload = recipe(dir, t, n, &img)?;
@@ -305,10 +316,16 @@ fn advance(s: &Service, dir: &Path, root: &Path, t: &mut Repair) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn drive(s: &Service, dir: &Path, root: &Path, t: &mut Repair) -> Result<Value> {
+pub(super) fn drive(
+    s: &Service,
+    dir: &Path,
+    root: &Path,
+    t: &mut Repair,
+    first: Option<Image>,
+) -> Result<Value> {
     if t.active() {
         let old = t.version;
-        if let Err(err) = advance(s, dir, root, t) {
+        if let Err(err) = advance(s, dir, root, t, first) {
             let error = format!("{err:#}");
             let kind = probe::classify("", &error);
             if error.starts_with("queue full") {
@@ -339,7 +356,7 @@ pub(in super::super::super) fn finish(s: &Service, next: &Value, job: &str) -> R
     let _guard = board::lock(&root, id)?;
     let mut t = board::read(&root, &s.ws.name, id)?;
     if t.active() && t.pending().is_some_and(|r| r.id == job) {
-        drive(s, &dir, &root, &mut t)?;
+        drive(s, &dir, &root, &mut t, None)?;
     }
     Ok(())
 }

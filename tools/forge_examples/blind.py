@@ -110,12 +110,18 @@ def check_perturbation(variant, trace):
         require(hidden == {"lightHint"}, f"risk cover affected {sorted(hidden)}")
         require(all("入夜后亮灯" not in str(row["screen"]) for row in trace), "covered text was leaked")
     elif variant == "missing":
+        offered = False
         for row in trace:
             screen = row["screen"]
-            if any(b["available"] and b["text"].startswith("X") for b in screen["buttons"]):
+            buttons = [b["text"] for b in screen["buttons"] if b["available"]]
+            if any(name.startswith(("Z", "X")) for name in buttons):
+                offered = True
+                require("Z   抢修大桥" in buttons and "X   ？" in buttons,
+                        "missing label changed route availability")
                 labels = " ".join(screen["labels"])
                 require("Z 抢修约" in labels and "含抢修约" in labels and "桥头有敌哨" in labels
                         and "绕" not in str(screen) and "山路" not in str(screen), "unexpected route copy")
+        require(offered, "no sample offered the route choice")
 
 
 def check_covered(call, project, reports):

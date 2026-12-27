@@ -192,7 +192,7 @@ pub(super) fn create(s: &Service, dir: &Path, root: &Path, p: &Value) -> Result<
         Err(e) => task.stop("dependency", &format!("{e:#}")),
     }
     save(root, &mut task)?;
-    runner::drive(s, dir, root, &mut task)
+    runner::drive(s, dir, root, &mut task, Some(img))
 }
 
 pub(super) fn view(t: &Repair, rev: &str, detail: bool) -> Value {

@@ -16,7 +16,7 @@ python -B -m tools.forge_examples.repair_guards @pair --work D:\QA\RepairLimits
 
 `repair` 示例加 `--check-baseline` 会在图片绑定案例注入故障之前封存质量记录。在该隔离副本中启用 `requireSameLogic`，检查无基线时拒绝建单，再核对全程使用同一份记录。
 
-[停止条件脚本](../../tools/forge_examples/repair_guards.py)覆盖未复现、重复同错、次数用尽、超时、取消和工程漂移。一般队列里的 `job.cancel` 和 `job.retry` 不能控制修复任务。需要暂停这个尝试时，由协调者调用 `repair.cancel` 停止并保留证据。重连仍在运行的修复时，使用与创建时相同的工坊、游戏程序和数据目录。环境不一致会拒绝接手，原任务仍可由协调者取消。复核和应用都会重新读取原始失败、确认和最终验证任务的请求文件并校验摘要。不要直接编辑 `StudioOutput` 中的任务记录。
+[停止条件脚本](../../tools/forge_examples/repair_guards.py)覆盖未复现、重复同错、次数用尽、超时、取消和工程漂移。一般队列里的 `job.cancel` 和 `job.retry` 不能控制修复任务。需要暂停这个尝试时，由协调者调用 `repair.cancel` 停止并保留证据。提交候选或重连修复时，使用与创建时相同的工坊、游戏程序和数据目录。进入测试前还会校验指定的质量基线。即使上一次进程停在两个任务之间，环境不一致也只拒绝本次接手，保留原版本和剩余次数。协调者仍可取消。复核和应用都会重新读取原始失败、确认和最终验证任务的请求文件并校验摘要。不要直接编辑 `StudioOutput` 中的任务记录。
 
 ## 接入本地执行者
 

@@ -57,7 +57,6 @@ def play(call, folder, project, visitor, port, map_id, settings, variant):
     data = dict(id=report["id"])
     trace = call("blind.report", dict(data, trace=True))
     save(folder / "visitor.json", trace)
-    check_perturbation(variant, trace["trace"])
     require(trace["mode"] == "guest" and trace["package"] == build["id"], "wrong visitor record")
     require(all(row["observation"]["simulationTick"] == row["frame"] for row in trace["trace"]),
             "observation did not follow committed ticks")
@@ -68,6 +67,7 @@ def play(call, folder, project, visitor, port, map_id, settings, variant):
     replay = call("blind.replay", data)
     save(folder / "replay.json", replay)
     require(replay["ok"], "guest replay diverged")
+    check_perturbation(variant, trace["trace"])
     print("Finished", report["outcome"], report["frames"], folder / "visitor.json", flush=True)
 
 

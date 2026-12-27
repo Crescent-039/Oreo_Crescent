@@ -48,7 +48,7 @@
     {"frame":130,"op":"key","widget":"lamp","text":"C   探照灯","command":"lamp","arg":0,"key":"C"},
     {"frame":141,"op":"check","widget":"lampOff","visible":true},
     {"frame":150,"op":"check","widget":"watch","text":"敌哨当前警戒距离   4 格"},
-    {"frame":385,"op":"check","widget":"turn3","visible":true}
+    {"frame":385,"op":"check","widget":"turn3","text":"   穿过右下山口   队尾还剩约 35 格"}
   ],
   "assertions": [
     {"frame":155,"actor":"base","metric":"attribute","value":2,"name":"route"},

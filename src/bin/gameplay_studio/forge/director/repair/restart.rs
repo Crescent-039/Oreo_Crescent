@@ -221,3 +221,34 @@ fn only_owner_can_reopen_and_finish_partial_writes_in_either_direction() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn reconnect_without_the_pinned_game_preserves_each_between_job_boundary() -> Result<()> {
+    let Fixture {
+        _temp,
+        ws,
+        log,
+        mut task,
+        ..
+    } = Fixture::new()?;
+    let mut service = Service::new(ws, None);
+    task.deadline = now() + 60_000;
+    task.evidence = None;
+    for phase in [Phase::Reproducing, Phase::Confirming, Phase::Testing] {
+        task.phase = phase;
+        task.index = usize::from(phase == Phase::Testing);
+        board::save(&log, &mut task)?;
+        let before = fingerprint(&task)?;
+        let request = json!({"agent":"lead","secret":&sha256_hex(b"lead")[..32],
+            "id":task.id,"version":task.version});
+        let failure = run(&mut service, "resume", &request).unwrap_err();
+        assert!(
+            !failure.to_string().contains("not authorized"),
+            "{failure:#}"
+        );
+        let after = board::read(&log, &task.project, &task.id)?;
+        assert_eq!(fingerprint(&after)?, before);
+        assert!(after.pending().is_none());
+    }
+    Ok(())
+}

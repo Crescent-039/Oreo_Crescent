@@ -209,21 +209,26 @@ pub(in super::super) fn run(s: &mut Service, op: &str, p: &Value) -> Result<Valu
         "assign" | "propose" => {
             ensure!(t.phase == Phase::Waiting, "not waiting for proposals");
             ensure!(now() < t.deadline, "repair submission deadline passed");
-            transaction::snapshot(&s.ws, &t.base)?;
             if op == "assign" {
+                transaction::snapshot(&s.ws, &t.base)?;
                 t.assign(&dir, p)?;
             } else {
+                // The first Testing step needs the frozen QA baseline even
+                // though the board still says Waiting at this point.
+                let img = runner::admit(s, &t, Phase::Testing)?;
                 evidence::propose(s, &dir, &mut t, p)?;
+                board::save(&root, &mut t)?;
+                return runner::drive(s, &dir, &root, &mut t, Some(img));
             }
         }
         "resume" if t.active() => {
-            // An incompatible reconnect must not retire another service's
-            // pending job, even if it completes while we hold the board lock.
-            if t.pending().is_some() && now() < t.deadline {
-                let img = transaction::snapshot(&s.ws, &t.base)?;
-                runner::check_environment(s, &t, &img)?;
-            }
-            return runner::drive(s, &dir, &root, &mut t);
+            // A process may have stopped after saving the next phase but
+            // before recording a job. Reject a mismatched reconnect at either
+            // boundary. An expired ticket can still be stopped without data.
+            let first = (now() < t.deadline)
+                .then(|| runner::admit(s, &t, t.phase))
+                .transpose()?;
+            return runner::drive(s, &dir, &root, &mut t, first);
         }
         "resume" => evidence::recover(s, &mut t)?,
         "cancel" => {
@@ -242,9 +247,5 @@ pub(in super::super) fn run(s: &mut Service, op: &str, p: &Value) -> Result<Valu
         _ => bail!("unknown repair operation"),
     }
     board::save(&root, &mut t)?;
-    if t.active() {
-        runner::drive(s, &dir, &root, &mut t)
-    } else {
-        Ok(board::view(&t, &Image::read(&s.ws)?.revision(), true))
-    }
+    Ok(board::view(&t, &Image::read(&s.ws)?.revision(), true))
 }

@@ -94,6 +94,15 @@ def exercise(studio, game, data, work, sample):
             require(task["phase"] == "waiting", task)
             body = dict(base=base, id=task["id"], version=task["version"],
                         options=options[:task["attempts"]])
+            if key == "repeated":
+                with connect(exe, data, project, game=exe) as wrong:
+                    error = wrong("repair.propose", dict(executor, **body), reject=True)
+                    require("runtime changed" in str(error), "unexpected proposal rejection")
+                still = client("repair.status", dict(id=task["id"]))
+                require(still["phase"] == "waiting" and still["version"] == task["version"]
+                        and not still["options"] and not still["attempt"], "bad proposal consumed a slot")
+                save(report / "wrong-proposal.json", dict(rejected=True, id=task["id"],
+                                                         phase=still["phase"], used=still["attempt"]))
             client("repair.propose", dict(reviewer, **body), reject=True)
             client("repair.propose", dict(executor, **body))
         for key in ("clean","repeated","exhausted","timeout","cancelled"):
