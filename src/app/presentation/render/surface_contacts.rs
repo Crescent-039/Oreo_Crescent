@@ -4,12 +4,23 @@ use crate::app::match_runtime::sim_host::SimHost;
 use crate::app::presentation::instances;
 use crate::map::entities::EntityCategory;
 use crate::render::landscape::Contact;
+use crate::rules::locomotor_type::LocomotorKind;
 use crate::sim::movement::ground_pose::position_world_xy;
 
 // Allow wheel/impact offsets on sloped ground. Compare to the actual
 // local floor, so a high plateau still receives ground impacts.
 fn touches_ground(z: i32, floor: i32) -> bool {
     z.abs_diff(floor) <= 48
+}
+
+// Intact and damaged low spans and their ramps share ground height.
+// Use the live overlay identity, so fallen spans no longer mask the shore.
+fn deck(overlay: Option<u8>) -> bool {
+    matches!(overlay, Some(74..=99 | 205..=230 | 122..=125 | 233..=236))
+}
+
+fn rolls(kind: Option<LocomotorKind>) -> bool {
+    matches!(kind, Some(LocomotorKind::Drive | LocomotorKind::Mech))
 }
 
 pub(super) fn update(
@@ -42,6 +53,7 @@ pub(super) fn update(
         } else {
             let e = frame.object(id)?;
             if e.category() != EntityCategory::Unit
+                || !rolls(e.locomotor.as_ref().map(|m| m.active_kind()))
                 || e.on_bridge()
                 || e.on_carryall
                 || e.seen.translucent_fog_concealed
@@ -74,6 +86,9 @@ pub(super) fn update(
             return None;
         }
         let cell = terrain.cell(rx, ry)?;
+        if deck(sim.overlay_grid().and_then(|g| g.cell(rx, ry).overlay_id)) {
+            return None;
+        }
         let floor =
             crate::util::lepton::ground_height_leptons(cell.level, cell.slope_type, x, y).ok()?;
         touches_ground(z, floor).then_some(contact)
@@ -83,7 +98,27 @@ pub(super) fn update(
 
 #[cfg(all(test, tests_app_presentation_render))]
 mod tests {
-    use super::touches_ground;
+    use super::*;
+
+    #[test]
+    fn live_spans_filter_all_contacts_and_only_ground_movers_leave_tracks() {
+        for id in [74, 88, 99, 122, 125, 205, 224, 230, 233, 236] {
+            assert!(deck(Some(id)));
+        }
+        for id in [24, 73, 100, 101, 204, 231, 232, 237] {
+            assert!(!deck(Some(id)));
+        }
+        assert!(!deck(None));
+        assert!(rolls(Some(LocomotorKind::Drive)));
+        for kind in [
+            LocomotorKind::Hover,
+            LocomotorKind::Ship,
+            LocomotorKind::Jumpjet,
+        ] {
+            assert!(!rolls(Some(kind)));
+        }
+    }
+
     #[test]
     fn accept_offsets_but_reject_airbursts_and_below_surface_effects() {
         for floor in [-104, 0, 416, 832] {

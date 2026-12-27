@@ -10,22 +10,6 @@ struct SurfaceParams {
 @group(2) @binding(4) var geo_sampler: sampler;
 @group(2) @binding(5) var<uniform> geo: SurfaceParams;
 
-// The footprint is measured in map cells. The projected pixel remains
-// anchored to its TMP even if a fractional camera zoom snaps quad corners.
-fn geo_point(input: VertexOutput) -> vec2f {
-    let offset = vec2f((input.diamond.x-30.0)/60.0,input.diamond.y/30.0);
-    let local = vec2f(offset.y+offset.x,offset.y-offset.x);
-    var rise = 0.0;
-    switch (input.fx_flags >> 24u) & 31u {
-        case 1u: {rise = 2.0*local.x;}
-        case 2u: {rise = 2.0*local.y;}
-        case 3u: {rise = (1.0-local.x)/1.5;}
-        case 4u: {rise = (1.0-local.y)/1.5;}
-        default: {}
-    }
-    return input.map_cell + local + vec2f(0.5*saturate(rise));
-}
-
 fn geo_grain(grid:vec2f) -> vec3f {
     var n=vec3u(vec2i(grid).xyx)*vec3u(202159u,369211u,788053u);
     n=(n ^ n.zxy ^ n.yzx ^ (n>>vec3u(13u)))*vec3u(2246822519u,3266489917u,747796405u);
@@ -64,7 +48,7 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
         let wet_links=u32(round(textureLoad(water_material,sample_coord,0).r*255.0));
         if (wet_links & wet_edges)!=0u {return art;}
     }
-    let p=geo_point(input);
+    let p=input.map_cell+geo_footprint(input.diamond,(input.fx_flags>>24u)&31u);
     // Anchor detail in the undistorted projected world plane so it
     // continues across virtual tiles, compound slopes and vertical faces.
     let z=f32((input.fx_flags>>16u)&255u)-128.0;

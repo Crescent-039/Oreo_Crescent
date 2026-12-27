@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 
 pub const SECTION: &str = "OreoTerrain";
+/// This limit is in resolved cell coordinates, not the dimensions in [Map].
+pub const MAX_GRID_SIDE: u16 = 512;
 
 #[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -121,12 +123,21 @@ impl Surface {
     }
 
     pub fn parse(ini: &IniFile) -> Result<Option<Self>, &'static str> {
+        if !ini
+            .section(SECTION)
+            .is_some_and(|s| s.read_bool("Enabled", false))
+        {
+            return Ok(None);
+        }
+        Self::configured(ini)
+    }
+
+    /// The editor may pick up a previously disabled style. The renderer
+    /// always uses parse(), including when the section is absent.
+    pub fn configured(ini: &IniFile) -> Result<Option<Self>, &'static str> {
         let Some(s) = ini.section(SECTION) else {
             return Ok(None);
         };
-        if !s.read_bool("Enabled", false) {
-            return Ok(None);
-        }
         let mut v = Self::default();
         let string = |k| s.read_name(k, 128).map(|x| x.trim().to_owned());
         let layer = |k| string(k).filter(|v| !v.is_empty());
@@ -228,9 +239,14 @@ mod tests {
             };
             s.layers.snow = Some("Snow_1.dds".into());
             let text = s.section().unwrap();
-            assert_eq!(Surface::parse(&IniFile::from_str(&text)).unwrap(), Some(s));
+            assert_eq!(
+                Surface::parse(&IniFile::from_str(&text)).unwrap(),
+                Some(s.clone())
+            );
             let disabled = text.replace("Enabled=yes", "Enabled=no");
-            assert_eq!(Surface::parse(&IniFile::from_str(&disabled)).unwrap(), None);
+            let disabled = IniFile::from_str(&disabled);
+            assert_eq!(Surface::parse(&disabled).unwrap(), None);
+            assert_eq!(Surface::configured(&disabled).unwrap(), Some(s));
         }
         assert_eq!(Surface::parse(&IniFile::from_str("[Basic]")).unwrap(), None);
     }

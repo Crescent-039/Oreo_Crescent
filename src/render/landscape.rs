@@ -6,6 +6,9 @@ mod marks;
 mod materials;
 mod pipeline;
 
+#[cfg(all(test, tests_render_a_r))]
+mod ramp_tests;
+
 use crate::assets::asset_manager::AssetManager;
 use crate::map::landscape::{Biome, Surface, Weather};
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
@@ -19,6 +22,23 @@ pub(crate) use marks::Contact;
 #[derive(Clone)]
 pub(crate) struct LandscapeProfile {
     recipe: Surface,
+}
+
+impl LandscapeProfile {
+    pub(crate) fn recipe(&self) -> &Surface {
+        &self.recipe
+    }
+}
+
+pub(crate) fn restored(style: Option<&Surface>) -> Option<LandscapeProfile> {
+    let recipe = style?;
+    if let Err(error) = recipe.validate() {
+        log::warn!("Saved surface disabled: {error}");
+        return None;
+    }
+    (recipe.strength != 0).then(|| LandscapeProfile {
+        recipe: recipe.clone(),
+    })
 }
 
 pub(crate) fn settings(ini: &IniFile) -> Option<LandscapeProfile> {
@@ -136,7 +156,7 @@ impl Landscape {
         let marks = marks::History::new(size);
         let extent = marks.extent();
         if size.contains(&0)
-            || size.into_iter().max().unwrap_or(0) > 512
+            || size.into_iter().max().unwrap_or(0) > u32::from(crate::map::landscape::MAX_GRID_SIDE)
             || extent.width.max(extent.height) > device.limits().max_texture_dimension_2d
             || device.limits().max_texture_array_layers < 4
         {
@@ -298,6 +318,18 @@ impl Landscape {
 #[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::*;
+    #[test]
+    fn restores_validated_map_settings_only() {
+        assert!(restored(None).is_none());
+        let mut s = Surface::default();
+        assert_eq!(restored(Some(&s)).unwrap().recipe(), &s);
+        s.layers.base = Some("../other.dds".into());
+        assert!(restored(Some(&s)).is_none());
+        s.layers.base = None;
+        s.period = 0;
+        assert!(restored(Some(&s)).is_none());
+    }
+
     #[test]
     fn climate_uses_match_time_and_round_trips() {
         let mut s = Surface {

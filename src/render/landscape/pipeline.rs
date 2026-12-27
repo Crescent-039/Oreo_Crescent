@@ -76,7 +76,11 @@ pub(super) fn create(
         ],
         immediate_size: 0,
     });
-    let text = format!("{ZDEPTH_SHADER}\n{}", include_str!("landscape.wgsl"));
+    let text = format!(
+        "{ZDEPTH_SHADER}\n{}\n{}",
+        include_str!("ramp.wgsl"),
+        include_str!("landscape.wgsl")
+    );
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Landscape material shader"),
         source: wgpu::ShaderSource::Wgsl(
