@@ -199,7 +199,12 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
 
     let relief=shape.r*255.0/128.0;
     let relief_art=select(0.0,0.70*(1.0-background),kind==2u);
-    albedo*=mix(relief,1.0,select(relief_art,0.70,kind==4u));
+    // Snow already uses most of the palette range. Limit only the
+    // additional relief gain, before scene lighting and RGB565 conversion.
+    // Clipping a whole sunlit ramp to white otherwise exposes tile tints.
+    let bright=smoothstep(0.58,0.94,max(albedo.r,max(albedo.g,albedo.b)));
+    let soft=mix(relief,1.0,bright*select(0.28,0.94,relief>1.0));
+    albedo*=mix(soft,1.0,select(relief_art,0.70,kind==4u));
 
     let mdims=vec2f(textureDimensions(geo_marks));
     let markp=clamp(p*geo.climate.w,vec2f(0.5),mdims-0.5);
