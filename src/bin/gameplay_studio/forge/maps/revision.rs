@@ -258,6 +258,59 @@ fn objects(map: &MapFile, stock: Option<&Catalog>) -> Result<BTreeSet<Point>> {
     Ok(blocked)
 }
 
+/// Place scenery against the passability of the finished layout. Keep
+/// authored units, routes and actual ore deposits clear of obstructions.
+pub(super) fn populate_scenery(
+    map: &mut MapFile,
+    stock: &Catalog,
+    s: &Recipe,
+    form: &terrain::Landform,
+) -> Result<Value> {
+    let starts = start_list(map, s.players)?;
+    let paths =
+        survey::Grid::from_map(map, Some(stock))?.preserve_paths(&starts, &s.constraints)?;
+    let mut fixed = reserved(map, &starts)?;
+    let r = u16::from(form.base_radius);
+    for &[x, y] in &starts {
+        fixed.extend(layout::rect(
+            [x.saturating_sub(r), y.saturating_sub(r)],
+            [2 * r + 1, 2 * r + 1],
+        ));
+    }
+    let occupied = objects(map, Some(stock))?;
+    let protection = decorate::Protection {
+        starts: &starts,
+        paths: &paths,
+        fixed: &fixed,
+        occupied: &occupied,
+    };
+    let mut result = json!({"protectedPathCells":paths.len()});
+    for (name, count, style, seed) in [
+        ("trees", form.trees, "grove", s.seed),
+        ("rocks", form.rocks, "scatter", s.seed ^ 0x73bc),
+    ] {
+        let placed = if count == 0 {
+            0
+        } else {
+            let opts = json!({"count":count, "spacing":form.spacing, "style":style});
+            let report = decorate::place(
+                map,
+                Some(stock),
+                Region([0, 0, 512, 512]),
+                seed,
+                &opts,
+                protection,
+                name == "rocks",
+            )?;
+            report["placed"]
+                .as_u64()
+                .context("missing placement count")?
+        };
+        result[name] = json!({"requested":count, "placed":placed});
+    }
+    Ok(result)
+}
+
 fn produce(
     image: &content::Image,
     data: Option<&Path>,

@@ -173,6 +173,18 @@ pub struct MapGeometry {
 }
 
 impl MapGeometry {
+    /// Reuse the theater shore tiler with an explicit Studio interior.
+    /// The padded stride must remain inside the 512-cell backing grid.
+    pub fn for_interior([w, h]: [u16; 2]) -> Option<Self> {
+        if !(32..=224).contains(&w) || !(32..=224).contains(&h) {
+            return None;
+        }
+        Some(Self {
+            gen_w: i32::from(w),
+            gen_h: i32::from(h),
+        })
+    }
+
     pub fn from_options(options: &RmgOptions) -> Self {
         let (gen_w, gen_h) = generated_dimensions(options);
         Self { gen_w, gen_h }

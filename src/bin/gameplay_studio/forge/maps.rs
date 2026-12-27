@@ -6,6 +6,7 @@ use serde::Deserialize;
 use vera20k_core::{
     map::{
         entities::{EntityCategory, MapEntity},
+        landscape::Surface,
         map_export::{ExportPreview, multiplayer_map_text},
         map_file::{MapCell, MapFile},
         overlay::{OverlayEntry, TerrainObject},
@@ -35,6 +36,7 @@ use terrain::{Patch, Road};
 
 type Point = [u16; 2];
 const MAX_BYTES: usize = 8 << 20;
+const WATERSHED: &str = include_str!("../../../../examples/forge/maps/watershed.json");
 const RANGE: &str = include_str!("../../../../examples/forge/maps/range.json");
 const RANDOM: &str = include_str!("../../../../examples/forge/maps/random.json");
 const STRAITS: &str = include_str!("../../../../examples/forge/maps/straits.json");
@@ -52,6 +54,8 @@ struct Recipe {
     players: u8,
     size: Option<Point>,
     random: Option<Random>,
+    landform: Option<terrain::Landform>,
+    surface: Option<Surface>,
     starts: Option<Vec<Point>>,
     home_ore: Option<bool>,
     #[serde(default)]
@@ -137,7 +141,7 @@ fn check_limits(limits: &Limits) -> Result<()> {
 }
 
 fn recipe(v: &Value) -> Result<Recipe> {
-    let s: Recipe = serde_json::from_value(v.clone()).context("map recipe")?;
+    let mut s: Recipe = serde_json::from_value(v.clone()).context("map recipe")?;
     ensure!(s.version == 1, "map version must be 1");
     ensure!((2..=30).contains(&s.players), "players must be 2..30");
     ensure!(
@@ -155,6 +159,15 @@ fn recipe(v: &Value) -> Result<Recipe> {
         "too many map operations"
     );
     check_limits(&s.constraints)?;
+    if let Some(surface) = &mut s.surface {
+        if v["surface"].get("seed").is_none() {
+            surface.seed = s.seed;
+        }
+        surface.validate().map_err(|e| anyhow!("surface: {e}"))?;
+    }
+    if let Some(form) = &s.landform {
+        form.validate(&s)?;
+    }
     if let Some(r) = &s.random {
         ensure!(
             s.starts.is_none()
@@ -222,8 +235,8 @@ fn initial(s: &Recipe, data: Option<&Catalog>) -> Result<MapFile> {
             }
         }
     }
-    terrain::paint(&mut map, s, data)?;
     layout::place_starts(&mut map, s)?;
+    terrain::paint(&mut map, s, data)?;
     Ok(map)
 }
 
@@ -244,6 +257,16 @@ fn compile(spec: &Value, data: Option<&Path>) -> Result<(Vec<u8>, Value)> {
     let stock = data.map(|path| Catalog::open(path, theater)).transpose()?;
     let mut map = initial(&s, stock.as_ref())?;
     layout::populate(&mut map, &s, stock.as_ref())?;
+    let scenery = if let Some(form) = &s.landform {
+        Some(revision::populate_scenery(
+            &mut map,
+            stock.as_ref().context("landform requires --data")?,
+            &s,
+            form,
+        )?)
+    } else {
+        None
+    };
 
     let base = survey::Grid::from_map(&map, stock.as_ref())?;
     let starts = start_list(&map, s.players)?;
@@ -260,7 +283,12 @@ fn compile(spec: &Value, data: Option<&Path>) -> Result<(Vec<u8>, Value)> {
         }),
         Some(&header),
     );
-    let bytes = layout::link_transfers(&map, text)?;
+    let mut bytes = layout::link_transfers(&map, text)?;
+    if let Some(surface) = &s.surface {
+        bytes.extend_from_slice(b"\r\n");
+        let section = surface.section().map_err(|e| anyhow!("surface: {e}"))?;
+        bytes.extend_from_slice(section.replace('\n', "\r\n").as_bytes());
+    }
     ensure!(
         bytes.len() <= MAX_BYTES,
         "map exceeds the lobby limit of 8 MiB"
@@ -288,6 +316,10 @@ fn compile(spec: &Value, data: Option<&Path>) -> Result<(Vec<u8>, Value)> {
             && decoded.tags.len() == trigger_count,
         "map round trip lost trigger data"
     );
+    ensure!(
+        Surface::parse(&decoded.ini).map_err(|e| anyhow!("surface: {e}"))? == s.surface,
+        "map round trip lost surface settings"
+    );
     layout::check_placements(&map, &decoded)?;
     base.check_tiles(&decoded)?;
     let mut report = inspect(&decoded, stock.as_ref(), &s.constraints, &bytes)?;
@@ -298,7 +330,16 @@ fn compile(spec: &Value, data: Option<&Path>) -> Result<(Vec<u8>, Value)> {
     );
     report["seed"] = json!(s.seed);
     report["transfers"] = json!(transfers);
-    report["generator"] = json!(if s.random.is_some() { "rmg" } else { "plan" });
+    report["generator"] = json!(if s.random.is_some() {
+        "rmg"
+    } else if s.landform.is_some() {
+        "landform"
+    } else {
+        "plan"
+    });
+    if let Some(scenery) = scenery {
+        report["scenery"] = scenery;
+    }
     Ok((bytes, report))
 }
 
@@ -325,6 +366,9 @@ fn inspect(map: &MapFile, stock: Option<&Catalog>, limits: &Limits, bytes: &[u8]
     let grid = survey::Grid::from_map(map, stock)?;
     let mut report = grid.report(&starts, limits)?;
     report["theater"] = json!(map.header.theater);
+    if let Some(style) = Surface::parse(&map.ini).map_err(|e| anyhow!("surface: {e}"))? {
+        report["surface"] = json!(style);
+    }
     report["size"] = json!([map.header.local_width, map.header.local_height]);
     report["players"] = json!(starts.len());
     report["items"] = json!({"cells":map.cells.len(),"overlays":map.overlays.len(),"objects":map.entities.len(),
@@ -393,6 +437,13 @@ pub(super) fn describe() -> Value {
         "players":"2..30. Omit starts to generate slots clockwise, or supply exactly this many points.",
         "size":"[32..224,32..224] interior dimensions",
         "random":{"mapType":"0..4","size":"0..3","hills":"0..100","water":"0..100","vegetation":"0..100","resources":"0..3","fair":"bool, optional","limits":"2..8 players. Requires --data. Excludes size, terrain, roads, starts and homeOre."},
+        "landform":{"requires":"--data, 2..8 players, size 64..224, excludes random",
+            "height":"0..8","erosion":"0..24 passes","wavelength":"12..80 cells","baseRadius":"8..16",
+            "river":{"size":"96..224 on both axes","width":"5..16","bend":"0..12","bridges":"1..3"},
+            "cliffs":"0..8 plateaus with opposite ramps","trees":"0..512","rocks":"0..256 TEMPERATE","spacing":"1..8"},
+        "surface":{"biome":["meadow","tundra","badlands","volcanic","coast"],"weather":["clear","rain","snow","seasons"],
+            "percent":["strength","variation","gravel","snow","moisture"],"seed":"u16, inherits map seed","scale":"20..400 percent",
+            "period":"240..216000 frames","tracks":"bool","scars":"bool","layers":"base, soil, rock, snow. Each is a mod-local DDS name."},
         "terrain":{"limit":128,"requires":"--data","rect":["water","pave","green","sand","rough","hill","plateau"],
             "hill":"levels 1..4","plateau":"ramps: one or more of N,E,S,W",
             "stamp":"kind template, at [rx,ry], tile integer and level 0..12"},
@@ -407,7 +458,8 @@ pub(super) fn describe() -> Value {
             "paths":"up to 32. from and to game cells. Optional sea:true for ships, maxSteps for a route budget"},
         "diagnostic":"Static planning only. Verify the actual map in simulations with the target mod and players.",
         "cartography":revision::describe(),
-        "examples":{"range":serde_json::from_str::<Value>(RANGE).unwrap_or(Value::Null),
+        "examples":{"watershed":serde_json::from_str::<Value>(WATERSHED).unwrap_or(Value::Null),
+                    "range":serde_json::from_str::<Value>(RANGE).unwrap_or(Value::Null),
                     "harbor":serde_json::from_str::<Value>(HARBOR).unwrap_or(Value::Null),
                     "random":serde_json::from_str::<Value>(RANDOM).unwrap_or(Value::Null),
                     "straits":serde_json::from_str::<Value>(STRAITS).unwrap_or(Value::Null)}

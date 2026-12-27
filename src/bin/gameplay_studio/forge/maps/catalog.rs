@@ -18,7 +18,7 @@ use vera20k_core::{
 
 pub(super) struct Catalog {
     pub input: ResolvedTheaterInputs,
-    templates: TheaterTileBlocks,
+    pub(super) templates: TheaterTileBlocks,
     lookup: TilesetLookup,
     settings: RmgSettings,
     land: TerrainRules,

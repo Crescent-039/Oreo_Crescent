@@ -3,6 +3,12 @@
 use super::*;
 use vera20k_core::map::lat::{LatConfig, SlopeFixupConfig, apply_load_recalc_sweeps};
 
+mod landform;
+mod relief;
+pub(super) use landform::Landform;
+
+const SLOPES: [u8; 16] = [0, 7, 8, 4, 5, 18, 1, 12, 6, 3, 17, 11, 2, 10, 9, 0];
+
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Side {
     N,
@@ -34,7 +40,14 @@ pub(super) struct Road {
 }
 
 pub(super) fn paint(map: &mut MapFile, s: &Recipe, data: Option<&Catalog>) -> Result<()> {
-    paint_parts(map, &s.terrain, &s.roads, s.seed, data)
+    paint_all(
+        map,
+        &s.terrain,
+        &s.roads,
+        s.seed,
+        data,
+        s.landform.as_ref().map(|form| (s, form)),
+    )
 }
 
 pub(super) fn paint_parts(
@@ -44,7 +57,18 @@ pub(super) fn paint_parts(
     seed: u16,
     data: Option<&Catalog>,
 ) -> Result<()> {
-    if terrain.is_empty() && roads.is_empty() {
+    paint_all(map, terrain, roads, seed, data, None)
+}
+
+fn paint_all(
+    map: &mut MapFile,
+    terrain: &[Patch],
+    roads: &[Road],
+    seed: u16,
+    data: Option<&Catalog>,
+    procedural: Option<(&Recipe, &Landform)>,
+) -> Result<()> {
+    if procedural.is_none() && terrain.is_empty() && roads.is_empty() {
         return Ok(());
     }
     let stock = data.context("terrain and roads require --data")?;
@@ -65,6 +89,9 @@ pub(super) fn paint_parts(
         op: 0,
         decks: BTreeSet::new(),
     };
+    if let Some((s, form)) = procedural {
+        board.channel(s, form)?;
+    }
     for (i, patch) in terrain.iter().enumerate() {
         board.op += 1;
         board
@@ -74,6 +101,9 @@ pub(super) fn paint_parts(
     for (i, road) in roads.iter().enumerate() {
         board.op += 1;
         board.road(road).with_context(|| format!("roads[{i}]"))?;
+    }
+    if let Some((s, form)) = procedural {
+        board.highlands(s, form)?;
     }
     // Match the authored-map loader, including slope smoothing. Every
     // painted tile was validated above. The emitted cells are checked again.
@@ -310,7 +340,6 @@ impl Canvas<'_> {
         };
         // NW,NE,SE,SW as in corner_heights. Shared vertices guarantee
         // adjacent TMP faces meet. This profile only needs one-level ramps.
-        const SLOPES: [u8; 16] = [0, 7, 8, 4, 5, 18, 1, 12, 6, 3, 17, 11, 2, 10, 9, 0];
         for y in t..=b {
             for x in l..=r {
                 let h = [

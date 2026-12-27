@@ -364,3 +364,69 @@ fn examples_against_real_theater() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn surfaces_are_optional_bounded_and_round_trip() -> Result<()> {
+    let mut s = flat();
+    let (a, _) = generate(&s)?;
+    s["surface"] = json!({"biome":"tundra","weather":"snow","layers":{"base":"ice.dds"}});
+    let (b, r) = generate(&s)?;
+    assert_ne!(a, b);
+    assert_eq!(r["surface"]["seed"], 500);
+    assert_eq!(analyze(&b)?["surface"], r["surface"]);
+    s["surface"]["layers"]["base"] = json!("../ice.dds");
+    assert!(generate(&s).is_err());
+    s["surface"] = json!({"weather":"wind"});
+    assert!(generate(&s).is_err());
+    let valid = describe()["examples"]["watershed"].clone();
+    for bad in [
+        json!({"river":{"width":1}}),
+        json!({"height":21}),
+        json!({"wavelength":0}),
+        json!({"trees":1500}),
+        json!({"cliffs":150}),
+        json!({"spacing":0}),
+    ] {
+        let mut s = valid.clone();
+        s["landform"] = bad;
+        assert!(recipe(&s).is_err());
+    }
+    assert!(generate(&valid).is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs stock digital game data via OREO_FORGE_TEST_DATA"]
+fn physical_landscape_roundtrips_and_connects() -> Result<()> {
+    let path = std::path::PathBuf::from(std::env::var("OREO_FORGE_TEST_DATA")?);
+    let mut s = describe()["examples"]["watershed"].clone();
+    let (bytes, report) = generate_with_data(&s, Some(&path))?;
+    let (again, second) = generate_with_data(&s, Some(&path))?;
+    assert_eq!(bytes, again);
+    assert_eq!(report, second);
+    assert_eq!(report["scenery"]["trees"]["placed"], 240);
+    assert_eq!(report["scenery"]["rocks"]["placed"], 48);
+    let check = analyze_with_data(&bytes, Some(&path))?;
+    assert_eq!(check["terrain"], report["terrain"]);
+    assert_eq!(check["surface"], report["surface"]);
+    assert!(check["terrain"]["slopes"].as_u64().unwrap_or(0) > 100);
+    assert!(check["terrain"]["bridgeCells"].as_u64().unwrap_or(0) > 40);
+    assert!(check["terrain"]["maxLevel"].as_u64().unwrap_or(0) >= 4);
+    for (seed, n, theater, bridges) in [
+        (0, 2, "SNOW", 1),
+        (33, 4, "TEMPERATE", 2),
+        (65535, 8, "TEMPERATE", 3),
+    ] {
+        s["seed"] = json!(seed);
+        s["theater"] = json!(theater);
+        s["players"] = json!(n);
+        s["size"] = json!([144, 128]);
+        s["constraints"] = json!({"minRoutes":1});
+        s["landform"]["river"]["bridges"] = json!(bridges);
+        s["landform"]["rocks"] = json!(0);
+        let (_, next) =
+            generate_with_data(&s, Some(&path)).with_context(|| format!("seed {seed}"))?;
+        assert_ne!(next["sha256"], report["sha256"]);
+    }
+    Ok(())
+}
