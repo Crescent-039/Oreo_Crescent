@@ -1,0 +1,21 @@
+[
+  {"id":"dashboard","kind":"panel","x":16,"y":22,"w":310,"h":160,"background":"#070C11F0","color":"#9EACB8"},
+  {"id":"sector","kind":"label","x":32,"y":35,"w":202,"h":20,"text":"余波行动    /    站点 0{value}","bind":"global.sector","color":"#FFFBF4"},
+  {"id":"level","kind":"label","x":245,"y":35,"w":74,"h":20,"text":"LV. {value}","bind":"global.level","color":"#ACC2CB"},
+  {"id":"rule","kind":"label","x":32,"y":64,"w":278,"h":1,"background":"#43515C"},
+  {"id":"sent","kind":"label","x":32,"y":76,"w":174,"h":20,"text":"已上传   {value} / {max}","bind":"global.sent","maximum":"global.goal","color":"#B8F9EB"},
+  {"id":"rate","kind":"label","x":220,"y":76,"w":96,"h":20,"text":"传输  +{value}","bind":"global.rate","color":"#B8F9EB"},
+  {"id":"transfer","kind":"bar","x":32,"y":100,"w":278,"h":8,"bind":"global.sent","maximum":"global.goal","color":"#75DCC7","background":"#21363B"},
+  {"id":"link","kind":"label","x":32,"y":122,"w":174,"h":20,"text":"稳定度   {value} / {max}","bind":"global.link","maximum":"global.capacity","color":"#FFCA86"},
+  {"id":"strain","kind":"label","x":220,"y":122,"w":96,"h":20,"text":"干扰  -{value}","bind":"global.strain","color":"#FFCA86"},
+  {"id":"buffer","kind":"bar","x":32,"y":146,"w":278,"h":8,"bind":"global.link","maximum":"global.capacity","color":"#FFBD72","background":"#392F26"},
+  {"id":"deck","kind":"panel","x":16,"y":18,"w":354,"h":120,"anchor":"bottom-left","background":"#070C11F0","color":"#9EACB8"},
+  {"id":"online","kind":"label","x":31,"y":100,"w":220,"h":24,"anchor":"bottom-left","text":"保持在电站 6 格以内","show_if":"global.online","color":"#D2FDF1"},
+  {"id":"offline","kind":"label","x":31,"y":100,"w":220,"h":24,"anchor":"bottom-left","text":"超出范围，请靠近电站","show_if":"global.offline","color":"#FF936F"},
+  {"id":"energy","kind":"label","x":267,"y":100,"w":90,"h":24,"anchor":"bottom-left","text":"电量  {value}","bind":"house.resource.power","color":"#F8FAFF"},
+  {"id":"charge","kind":"bar","x":32,"y":92,"w":322,"h":5,"anchor":"bottom-left","bind":"house.resource.power","maximum":"house.limit.power","color":"#B9D9FF","background":"#22303C"},
+  {"id":"surge","kind":"button","x":32,"y":45,"w":156,"h":34,"anchor":"bottom-left","text":"Z   加速   25","hotkey":"Z","capture_hotkey":true,"command":"surge","enable_if":"global.surgeReady","tooltip":"消耗 25 电量，立即上传 20 单位信号。","background":"#13232C","color":"#B8F9EB"},
+  {"id":"surgeTime","kind":"cooldown","x":32,"y":34,"w":156,"h":6,"anchor":"bottom-left","command":"surge","color":"#75DCC7"},
+  {"id":"repair","kind":"button","x":198,"y":45,"w":156,"h":34,"anchor":"bottom-left","text":"X   修复   20","hotkey":"X","capture_hotkey":true,"command":"repair","enable_if":"global.repairReady","tooltip":"消耗 20 电量，恢复至少 35 点链路稳定度。","background":"#2A2118","color":"#FFCA86"},
+  {"id":"repairTime","kind":"cooldown","x":198,"y":34,"w":156,"h":6,"anchor":"bottom-left","command":"repair","color":"#FFBD72"}
+]

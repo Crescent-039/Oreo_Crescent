@@ -1,0 +1,32 @@
+{
+  "mode": {
+    "id": "watch", "victory": "script", "vision": "revealed",
+    "heroOnly": true, "followCamera": true, "baseBuilding": false,
+    "production": false, "harvest": false
+  },
+  "resources": {
+    "parts": {"initial": 48, "max": 80, "income": 2, "period": 15}
+  },
+  "attributes": {
+    "battery": {"scope":"unit", "min":0, "max":100, "initial":100},
+    "turbine": {"scope":"unit", "min":0, "max":1, "initial":0},
+    "wave": {"scope":"unit", "min":0, "max":4, "initial":0},
+    "arrivals": {"scope":"unit", "min":0, "max":32, "initial":0},
+    "ambient": {"scope":"unit", "min":0, "max":200, "initial":0},
+    "hits": {"scope":"unit", "min":0, "max":1000, "initial":0},
+    "discharges": {"scope":"unit", "min":0, "max":45, "initial":0}
+  },
+  "standalone": {"leak":4, "charge":35},
+  "behaviors": {
+    "raider": {
+      "root":"task", "interval":12,
+      "nodes":[
+        {"id":"task", "kind":"selector", "children":["engage","approach"]},
+        {"id":"engage", "kind":"sequence", "children":["scan","shoot"]},
+        {"id":"scan", "kind":"findEnemy", "radius":7},
+        {"id":"shoot", "kind":"attack"},
+        {"id":"approach", "kind":"move", "point":"goal"}
+      ]
+    }
+  }
+}

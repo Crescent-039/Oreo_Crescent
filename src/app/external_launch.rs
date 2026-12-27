@@ -17,7 +17,10 @@ pub(crate) enum ExternalMatchResult {
     /// Reserved by the contract; no current end-of-match owner decides it.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "docs/en/spawn.md reserves exit code 12 for a draw")
+        expect(
+            dead_code,
+            reason = "docs/en/spawn.md reserves exit code 12 for a draw"
+        )
     )]
     Draw,
     Disconnected,
@@ -66,6 +69,9 @@ pub(crate) struct ExternalLaunchProgress {
     /// A watcher's launch (docs/en/spawn.md "Watching"): no source and no
     /// result of its own.
     pub(crate) watch: bool,
+    /// Admitted local workshop campaign. The workshop owns its debrief.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) studio_debrief: bool,
     /// First and latest frame service with the match on screen.
     pub(crate) match_started: Option<Instant>,
     pub(crate) match_last: Option<Instant>,
@@ -380,6 +386,15 @@ impl ExternalLaunch {
         }
     }
 
+    /// One Continue on a completed local campaign. This never schedules an
+    /// abort action for the next game tick or changes a match result.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn take_studio_debrief(&mut self, on_score: bool) -> bool {
+        on_score
+            && self.progress.mode == ExternalLaunchMode::Single
+            && std::mem::take(&mut self.progress.studio_debrief)
+    }
+
     /// The desktop test switches `timers` ask for what is due since the
     /// match appeared.
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -417,6 +432,35 @@ impl ExternalLaunch {
 #[cfg(all(test, tests_app))]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn gameplay_studio_campaign_returns_once_after_match_only() {
+        for mode in [
+            ExternalLaunchMode::Single,
+            ExternalLaunchMode::Relay,
+            ExternalLaunchMode::Direct,
+        ] {
+            let mut launch = ExternalLaunch::default();
+            launch.begin(ExternalLaunchProgress {
+                mode,
+                ..Default::default()
+            });
+            assert!(!launch.take_studio_debrief(true));
+            launch.begin(ExternalLaunchProgress {
+                mode,
+                studio_debrief: true,
+                ..Default::default()
+            });
+            assert!(!launch.take_studio_debrief(false));
+            assert_eq!(
+                launch.take_studio_debrief(true),
+                mode == ExternalLaunchMode::Single
+            );
+            assert!(!launch.take_studio_debrief(true));
+            assert!(launch.next_action().is_none());
+        }
+    }
 
     #[test]
     fn the_first_match_result_wins_until_cleared() {

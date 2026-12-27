@@ -1,8 +1,12 @@
 //! Observer owned by one private, offline Studio match. The simulation has no
 //! read path from the probe, its file system or GPU. Only the staged gameplay
 //! harness publishes measurements; missing frames never count as success.
+#[cfg(not(target_arch = "wasm32"))]
+mod controls;
 mod visual;
 use anyhow::{Context, Result, ensure};
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use controls::Action;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
@@ -14,6 +18,8 @@ pub(crate) use visual::Visual;
 #[derive(Default)]
 pub(super) struct Recorder(Option<Run>);
 struct Run {
+    #[cfg(not(target_arch = "wasm32"))]
+    player: Option<controls::Driver>,
     dir: PathBuf,
     output: File,
     // The app's normal Main stream is shared with asynchronous audio and UI.
@@ -21,6 +27,10 @@ struct Run {
     // the simulation, changes a match request or affects normal Studio play.
     tactical: Option<crate::sim::rng::MainRng>,
     prefix: Option<String>,
+    // Package QA has no injected trial plugin. Its exact simulation frame
+    // is the clock. Record a hash only on explicitly requested captures.
+    package: bool,
+    hashes: BTreeMap<u32, String>,
     captures: BTreeSet<u32>,
     visual: bool,
     pending: Option<Box<Visual>>,
@@ -34,7 +44,7 @@ impl Recorder {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn begin(&mut self, dir: PathBuf, seed: u32) -> Result<()> {
         let path = dir.join("studio-probe.json");
-        ensure!(path.metadata()?.len() <= 4096, "invalid trial file");
+        ensure!(path.metadata()?.len() <= 128 << 10, "invalid trial file");
         let data: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
         let end = data["frames"].as_u64().context("trial frames")?;
         ensure!(
@@ -42,11 +52,20 @@ impl Recorder {
             "unknown trial protocol"
         );
         let prefix = data["plugin"].as_str().map(|s| format!("{s}:trial."));
+        let package = data
+            .get("package")
+            .map(|v| v.as_bool().context("package must be boolean"))
+            .transpose()?
+            .unwrap_or(false);
+        ensure!(
+            !package || prefix.is_none(),
+            "compiled capture cannot use injected measurements"
+        );
         let mut captures = BTreeSet::new();
         for value in data["captures"].as_array().context("trial captures")? {
             let frame = value.as_u64().context("trial capture frame")?;
             ensure!(
-                prefix.is_some()
+                (prefix.is_some() || package)
                     && (1..=end).contains(&frame)
                     && captures.insert(frame as u32)
                     && captures.len() <= 12,
@@ -62,6 +81,7 @@ impl Recorder {
             "expected 1..4 visual frames"
         );
         self.0 = Some(Run {
+            player: controls::Driver::parse(&data, end as u32)?,
             visual,
             pending: None,
             visual_remaining: 128 << 20,
@@ -69,6 +89,8 @@ impl Recorder {
             dir,
             tactical: (!captures.is_empty()).then(|| crate::sim::rng::MainRng::new(seed.into())),
             prefix,
+            package,
+            hashes: Default::default(),
             captures,
             end: end as u32,
             last: None,
@@ -107,7 +129,13 @@ impl Recorder {
     }
 
     pub(super) fn needs_single_step(&self) -> bool {
-        self.0.as_ref().is_some_and(|r| !r.captures.is_empty())
+        self.0.as_ref().is_some_and(|r| {
+            #[cfg(not(target_arch = "wasm32"))]
+            if r.player.is_some() {
+                return true;
+            }
+            !r.captures.is_empty()
+        })
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -140,6 +168,9 @@ impl Recorder {
                 .unwrap_or(0),
         };
         let wanted = run.captures.contains(&tick).then_some(tick);
+        if let Some(player) = &mut run.player {
+            player.tick = tick;
+        }
         if run.visual && wanted.is_some() {
             run.pending = Some(Box::default());
         }
@@ -148,6 +179,7 @@ impl Recorder {
             .filter(|(k, _)| k.ends_with(":disabled"))
             .count();
         if disabled == run.failed
+            && !run.player.as_ref().is_some_and(|d| d.due())
             && (run.last == Some(tick)
                 || (run.last.is_some() && wanted.is_none() && tick % 30 != 0 && tick != run.end))
         {
@@ -171,10 +203,21 @@ impl Recorder {
         }
         let sim = &runtime.context("missing observed simulation")?.simulation;
         let rng = sim.rng_views();
-        let data = serde_json::json!({"protocol":1,"tick":tick,"engineFrame":frame,"samples":samples,
+        let mut data = serde_json::json!({"protocol":1,"tick":tick,"engineFrame":frame,"samples":samples,
             "scenarioCursor":[rng.scenario.index_a,rng.scenario.index_b],"binaryFrame":sim.session().binary_frame(),
             "profile":metrics,"disabled":disabled,"faults":faults,
             "trace":view.trace().rev().take(20).collect::<Vec<_>>()});
+        if run.package && !run.captures.is_empty() && wanted.is_some() {
+            run.hashes
+                .entry(tick)
+                .or_insert_with(|| format!("{:016x}", sim.state_hash()));
+        }
+        if !run.hashes.is_empty() {
+            data["captureHashes"] = serde_json::to_value(&run.hashes)?;
+        }
+        if let Some(player) = &run.player {
+            data["player"] = player.receipt();
+        }
         let bytes = serde_json::to_vec(&data)?;
         ensure!(bytes.len() <= 1 << 20, "trial observation exceeded 1 MiB");
         run.output.rewind()?;
@@ -229,6 +272,27 @@ mod tests {
         let mut record = Recorder::default();
         record.begin(dir.path().to_owned(), seed)?;
         Ok((dir, record))
+    }
+
+    #[test]
+    fn gameplay_studio_compiled_capture_has_exactly_one_clock() -> Result<()> {
+        for (compiled, plugin, valid) in [
+            (false, None, false),
+            (true, Some("source"), false),
+            (true, None, true),
+        ] {
+            let temp = tempfile::tempdir()?;
+            let v = serde_json::json!({"protocol":1,"frames":32,"captures":[12],
+                "package":compiled,"plugin":plugin,"visual":true});
+            std::fs::write(temp.path().join("studio-probe.json"), v.to_string())?;
+            let mut recorder = Recorder::default();
+            assert_eq!(recorder.begin(temp.path().to_owned(), 7).is_ok(), valid);
+            if valid {
+                assert!(recorder.needs_single_step());
+                assert!(recorder.tactical_draws().is_some());
+            }
+        }
+        Ok(())
     }
 
     #[test]

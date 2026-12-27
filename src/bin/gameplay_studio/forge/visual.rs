@@ -7,9 +7,11 @@ use std::io::Cursor;
 
 mod assets;
 mod hud;
+mod regions;
+pub(super) use regions::{delta, measure, thumbnail, verify_trial};
 #[cfg(test)]
 mod tests;
-pub(super) use assets::asset;
+pub(super) use assets::{asset, limit_voxels};
 
 const PIXELS: u64 = 4_194_304;
 const PNG_LIMIT: usize = 20 << 20;

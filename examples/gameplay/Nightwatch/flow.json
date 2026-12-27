@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "id": "nightwatch",
+  "season": 1,
+  "title": "守夜电站",
+  "subtitle": "山口只剩最后一座电站。守住四轮攻势，让撤离车队在黎明前驶出河谷。",
+  "plugin": "grid.watch",
+  "menu": {"start":"开始值守","tutorial":"接管电站","retry":"重整防线","replay":"再守一夜"},
+  "difficulties": [
+    {"id":"standard","title":"标准","description":"电站每秒消耗 4 点电量。检修一次恢复 35 点电量。"},
+    {"id":"reserve","title":"备用电源","description":"每秒耗电降低 1 点，检修一次多恢复 10 点。","stats":{"leak":-1,"charge":10}}
+  ],
+  "stages": [
+    {
+      "id":"valley",
+      "title":"四号山口",
+      "map":"project/watch.map",
+      "objective":"守住电站和天启坦克 45 秒，确保电量始终大于零。",
+      "briefing":"每秒获得 2 个零件。先按 C 改装。第二、三波敌军靠近电站后，按 Z 释放脉冲。电量剩 20 左右时按 X 检修，最后一波前留意零件库存。",
+      "reward":0,
+      "stats":{"leak":4,"charge":35}
+    }
+  ],
+  "items":[]
+}

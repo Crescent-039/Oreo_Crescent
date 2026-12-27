@@ -285,6 +285,11 @@ pub(super) fn suite(ws: &Workspace, data: &Path, p: &Value, image: &Image) -> Re
     let mut total = 0u64;
     let mut ok = true;
     let base = image.revision();
+    let count = image
+        .files
+        .keys()
+        .filter(|p| p.starts_with("Scenarios/"))
+        .count();
     for (path, raw) in &image.files {
         let Some(name) = path.strip_prefix("Scenarios/") else {
             continue;
@@ -292,6 +297,7 @@ pub(super) fn suite(ws: &Workspace, data: &Path, p: &Value, image: &Image) -> Re
         let case: Value = serde_json::from_str(&normalized(raw)?)?;
         let trial = check(&case)?;
         ensure!(trial.frames <= 3598, "scenario too long");
+        ws.task.progress(name, total as usize, count)?;
         total += 1;
         let result = evaluate(ws, data, &case, p.get("draft"));
         match result {
@@ -303,7 +309,7 @@ pub(super) fn suite(ws: &Workspace, data: &Path, p: &Value, image: &Image) -> Re
                 suites.insert(
                     name.to_owned(),
                     json!({"ok":v["ok"],"frames":v["observedFrame"],
-                    "mapDigest":v["state"]["mapDigest"],"hash":v["state"]["hash"],
+                    "map":trial.map,"mapDigest":v["state"]["mapDigest"],"hash":v["state"]["hash"],
                     "seed":v["state"]["seed"],"timing":v["state"]["timing"],
                     "actions":v["actions"],"assertions":v["assertions"],
                     "traceHash":v["observedEvents"]["streamHash"], "observed":v["observedEvents"]["observed"],
@@ -321,6 +327,9 @@ pub(super) fn suite(ws: &Workspace, data: &Path, p: &Value, image: &Image) -> Re
         }
     }
     ensure!(total != 0, "no acceptance scenarios");
+    if ok {
+        image.verify_test_maps(ws, suites.values())?;
+    }
     ensure!(
         Image::read(ws)?.revision() == base,
         "conflict: project changed while running tests"

@@ -183,7 +183,7 @@ pub(crate) fn area(slot: usize) -> Area {
         outer: AREAS.with_borrow_mut(|areas| {
             areas
                 .as_mut()
-                .filter(|areas| areas.in_object_pass)
+                .filter(|areas| areas.in_object_pass && areas.current != slot)
                 .map(|areas| areas.switch_to(slot))
         }),
     }
@@ -670,6 +670,7 @@ mod tests {
         let at_least = nap / 2;
         let mut clock = FrameClock::start();
         clock.split_object_pass(|| {
+            assert!(area(phase::UNIT_AI).outer.is_none(), "already in unit AI");
             let building = area(phase::BUILDINGS);
             {
                 // An area inside one of its own slot reads no clock, and one
@@ -679,6 +680,10 @@ mod tests {
                 let _scan = area(phase::TARGETING);
                 std::thread::sleep(nap);
             }
+            assert!(
+                area(phase::BUILDINGS).outer.is_none(),
+                "scan restored its caller"
+            );
             // All of the building's own time comes after its scan ended.
             std::thread::sleep(nap);
             drop(building);
@@ -709,6 +714,10 @@ mod tests {
             std::thread::sleep(nap);
         });
         clock.split_particle_step(|| {
+            assert!(
+                area(phase::BUILDINGS).outer.is_none(),
+                "outside the object pass"
+            );
             let _particles = particle_area();
             std::thread::sleep(nap);
         });

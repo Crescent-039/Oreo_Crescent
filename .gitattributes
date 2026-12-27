@@ -17,8 +17,12 @@ src/sim/gameplay_sdk/*.lua text eol=lf
 src/bin/gameplay_studio/offline.ini text eol=lf
 examples/gameplay/Breakwater/** text eol=lf
 examples/gameplay/AegisLab/** text eol=lf
+examples/gameplay/SignalRun/** text eol=lf
+examples/gameplay/Nightwatch/** text eol=lf
 # The map writer ends each INI section with an empty line, including the last one.
 examples/gameplay/AegisLab/Maps/range.map whitespace=-blank-at-eof
+examples/gameplay/SignalRun/Maps/*.map whitespace=-blank-at-eof
+examples/gameplay/Nightwatch/Maps/*.map whitespace=-blank-at-eof
 examples/forge/maps/*.json text eol=lf
 src/bin/gameplay_studio/forge/bindings.json text eol=lf
 examples/gameplay/EngineLab/** text eol=lf

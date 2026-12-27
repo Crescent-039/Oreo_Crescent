@@ -50,7 +50,7 @@ fn path_key(p: &Path) -> Result<String> {
     safe(&key)?;
     Ok(key)
 }
-fn ident(s: &str) -> Result<&str> {
+pub(super) fn ident(s: &str) -> Result<&str> {
     ensure!(
         s.len() <= 48
             && s.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -70,8 +70,57 @@ pub(super) fn digest(parts: impl IntoIterator<Item = impl AsRef<[u8]>>) -> Strin
     digest_hex(hash.finalize())
 }
 impl Image {
+    pub(super) fn verify_map_digest(
+        &self,
+        ws: &Workspace,
+        maps: &mut BTreeMap<String, String>,
+        name: &str,
+        expected: &str,
+    ) -> Result<()> {
+        if !maps.contains_key(name) {
+            let digest = if let Some(leaf) = name.strip_prefix("project/") {
+                sha256_hex(
+                    self.files
+                        .get(&format!("Maps/{leaf}"))
+                        .context("test map no longer exists")?,
+                )
+            } else {
+                sha256_hex(&ws.map_bytes(name)?)
+            };
+            maps.insert(name.to_owned(), digest);
+        }
+        ensure!(
+            maps.get(name).is_some_and(|digest| expected == digest),
+            "conflict: map {name} differs from the tested version"
+        );
+        Ok(())
+    }
+
+    /// Shared by source test suites and the commit guard. External game
+    /// maps are not part of the project revision. Reuse reads only within
+    /// one check, never across a long-running suite or a wait for the lock.
+    pub(super) fn verify_test_maps<'a>(
+        &self,
+        ws: &Workspace,
+        entries: impl IntoIterator<Item = &'a Value>,
+    ) -> Result<()> {
+        let mut maps = BTreeMap::new();
+        for case in entries {
+            self.verify_map_digest(
+                ws,
+                &mut maps,
+                field(case, "map")?,
+                field(case, "mapDigest")?,
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn read(ws: &Workspace) -> Result<Self> {
         let doc = Document::read(&ws.root)?;
+        Self::with_document(ws, &doc)
+    }
+    pub(in super::super) fn with_document(ws: &Workspace, doc: &Document) -> Result<Self> {
         let mut files = Self::default();
         for plugin in &doc.plugins {
             let folder = field(plugin, "folder")?;
@@ -91,7 +140,7 @@ impl Image {
         for (k, v) in &doc.files {
             files.put(path_key(k)?, v.as_slice().into())?;
         }
-        for rel in ws.extra(&doc, true)? {
+        for rel in ws.extra(doc, true)? {
             let key = path_key(&rel)?;
             if !files.files.contains_key(&key) {
                 let path = ws.root.join(rel);
@@ -108,12 +157,47 @@ impl Image {
                 read_bounded(&p, 128 << 10)?.into(),
             )?;
         }
+        let policy = Path::new(quality::POLICY);
+        if check_path(&ws.root, policy, true)? {
+            let raw = read_bounded(&ws.root.join(policy), LIMIT)?;
+            quality::validate(&raw)?;
+            files.put(quality::POLICY.into(), raw.into())?;
+        }
+        let acceptance = Path::new("Acceptance");
+        if check_path(&ws.root, acceptance, true)? {
+            let dir = ws.root.join(acceptance);
+            ensure!(plain(&dir)?.is_dir(), "Acceptance must be a directory");
+            let mut count = 0;
+            for entry in fs::read_dir(dir)? {
+                let path = entry?.path();
+                if !path
+                    .extension()
+                    .and_then(|v| v.to_str())
+                    .is_some_and(|v| v.eq_ignore_ascii_case("json"))
+                {
+                    continue;
+                }
+                count += 1;
+                ensure!(count <= 64, "at most 64 acceptance specifications");
+                let id = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.strip_suffix(".json"))
+                    .context("expected Acceptance/<id>.json")?;
+                let key = format!("Acceptance/{}.json", ident(id)?);
+                let raw = read_bounded(&path, 128 << 10)?;
+                let spec = serde_json::from_str(&normalized(&raw)?)
+                    .with_context(|| format!("parse {key}"))?;
+                super::acceptance::validate(&spec).with_context(|| format!("invalid {key}"))?;
+                files.put(key, raw.into())?;
+            }
+        }
         Ok(files)
     }
     fn remaining(&self) -> usize {
         TOTAL.saturating_sub(self.files.values().map(|v| v.len()).sum::<usize>())
     }
-    fn put(&mut self, key: String, data: Blob) -> Result<()> {
+    pub(super) fn put(&mut self, key: String, data: Blob) -> Result<()> {
         safe(&key)?;
         let existing = self.files.get(&key);
         ensure!(
@@ -147,7 +231,11 @@ impl Image {
         self.capture(|_| true)
     }
     pub fn acceptance(&self) -> String {
-        self.capture(|key| key.starts_with("Scenarios/"))
+        self.capture(|key| {
+            key == quality::POLICY
+                || key.starts_with("Scenarios/")
+                || key.starts_with("Acceptance/")
+        })
     }
     pub fn text(&self, k: &str) -> Result<String> {
         normalized(
@@ -189,6 +277,8 @@ impl Image {
         let mut staged = Workspace::open(&root, None, false)?;
         staged.game = ws.game.clone();
         staged.report_root = Some(ws.output()?);
+        staged.asset_source = Some(ws.asset_source.as_ref().unwrap_or(&ws.root).clone());
+        staged.task = ws.task.clone();
         let image = Self::read(&staged)?;
         ensure!(
             image.files == self.files && image.roles == self.roles,
@@ -197,6 +287,11 @@ impl Image {
         Ok((tmp, staged))
     }
     pub fn check(&self, ws: &Workspace) -> Result<String> {
+        // Self::read below revalidates the staged Acceptance documents. A
+        // missing or miswired HUD target is a runtime failure, not a parse error.
+        if self.files.contains_key("flow.json") {
+            super::flow::validate(self)?;
+        }
         let tmp = ws.validation_dir(&std::env::temp_dir())?;
         let path = tmp.path().join("Candidate");
         self.stage(&path)?;
@@ -385,6 +480,12 @@ impl Image {
         object(v, "op name spec expected?")?;
         let k = format!("Maps/{}.map", name(field(v, "name")?)?);
         if let Some(prior) = self.files.get(&k) {
+            if v["spec"]["version"] == 2 {
+                ensure!(
+                    v["spec"]["source"]["map"] == format!("project/{}.map", field(v, "name")?),
+                    "conflict: a map revision cannot replace an unrelated map"
+                );
+            }
             ensure!(
                 field(v, "expected")? == sha256_hex(prior),
                 "conflict: different map on disk"
@@ -392,7 +493,7 @@ impl Image {
         } else {
             ensure!(v.get("expected").is_none(), "conflict: map missing");
         }
-        let (bytes, report) = maps::generate_with_data(&v["spec"], data)?;
+        let (bytes, report) = maps::generate_edit(self, &v["spec"], data)?;
         ensure!(report["ok"] == true, "map constraints failed");
         self.put(k, bytes.into())
     }
@@ -418,6 +519,54 @@ impl Image {
                     "unknown ini"
                 );
                 return self.put(key.into(), field(v, "text")?.as_bytes().into());
+            }
+            "quality" => {
+                object(v, "op spec expected?")?;
+                if let Some(old) = self.files.get(quality::POLICY) {
+                    ensure!(
+                        v["expected"] == sha256_hex(old),
+                        "conflict: supply current Quality.json SHA-256"
+                    );
+                } else {
+                    ensure!(v.get("expected").is_none(), "conflict: no Quality.json");
+                }
+                quality::validate(&serde_json::to_vec(&v["spec"])?)?;
+                return self.write_json(quality::POLICY.into(), &v["spec"]);
+            }
+            "flow" => {
+                object(v, "op spec expected?")?;
+                if let Some(before) = self.files.get("flow.json") {
+                    ensure!(
+                        v["expected"] == sha256_hex(before),
+                        "conflict: supply the current flow.json sha256 to replace it"
+                    );
+                } else {
+                    ensure!(v.get("expected").is_none(), "conflict: flow.json missing");
+                }
+                return self.write_json("flow.json".into(), &v["spec"]);
+            }
+            "acceptance" => {
+                object(v, "op name spec")?;
+                let key = format!("Acceptance/{}.json", ident(field(v, "name")?)?);
+                ensure!(
+                    !self.files.keys().any(|p| p.eq_ignore_ascii_case(&key)),
+                    "conflict: acceptance specifications are immutable"
+                );
+                ensure!(
+                    self.files
+                        .keys()
+                        .filter(|p| p.starts_with("Acceptance/"))
+                        .count()
+                        < 64,
+                    "at most 64 acceptance specifications"
+                );
+                super::acceptance::validate(&v["spec"])?;
+                let raw = serde_json::to_vec_pretty(&v["spec"])?;
+                ensure!(
+                    raw.len() <= 128 << 10,
+                    "acceptance specification exceeds 128 KiB"
+                );
+                return self.put(key, raw.into());
             }
             "asset" => {
                 object(v, "op plugin name base64 expected?")?;
@@ -445,15 +594,32 @@ impl Image {
             "set" | "create" | "append" | "remove" | "bind_effect" | "add_component" => {}
             _ => bail!("unknown edit operation {op}"),
         }
-        object(v, "op target path? expected? value? component?")?;
         let target = field(v, "target")?;
+        ensure!(target.len() <= 512, "target exceeds 512 bytes");
+        if let Some((file, section)) = target.split_once('/')
+            && catalog::ini::managed(file)
+        {
+            return catalog::ini::edit(self, file, section, v);
+        }
         let mut parts = target.split('/');
         let id = parts.next().unwrap_or("");
         let root = parts.next().context("expected plugin/group[/id]")?;
-        let role = if root == "$layout" { "layout" } else { "data" };
+        ensure!(
+            root != "commands" || parts.clone().next().is_none(),
+            "command bindings are derived, edit the ability, widget or Lua source"
+        );
+        if catalog::named::handles(target) {
+            return catalog::named::edit(self, v);
+        }
+        object(v, "op target path? expected? value? component?")?;
+        let role = if matches!(root, "@layout" | "$layout") {
+            "layout"
+        } else {
+            "data"
+        };
         let mut json = self.json(id, role)?;
         let mut path = Vec::new();
-        if role == "data" && root != "$data" {
+        if role == "data" && !matches!(root, "@data" | "$data") {
             path.push(ident(root)?);
         }
         path.extend(parts);
@@ -476,13 +642,6 @@ impl Image {
             }
             _ => op,
         };
-        ensure!(
-            path.len() <= 24
-                && path
-                    .iter()
-                    .all(|v| !v.is_empty() && v.len() <= 128 && !v.contains(['~', '\0'])),
-            "invalid field path"
-        );
         let value = if op == "add_component" {
             v.get("value").cloned().unwrap_or(json!({}))
         } else if op == "remove" {
@@ -495,13 +654,20 @@ impl Image {
     }
 }
 
-fn modify(
+pub(super) fn modify(
     root: &mut Value,
     path: &[&str],
     op: &str,
     expected: Option<&Value>,
     v: Value,
 ) -> Result<()> {
+    ensure!(
+        path.len() <= 24
+            && path
+                .iter()
+                .all(|v| !v.is_empty() && v.len() <= 128 && !v.contains(['~', '\0'])),
+        "invalid field path"
+    );
     let create = op == "create";
     let index = |key: &str| -> Result<usize> {
         let i = key.parse::<usize>().context("expected nonnegative index")?;
@@ -586,12 +752,23 @@ fn lookup<'a>(v: &'a mut Value, part: &str) -> Result<&'a mut Value> {
 }
 
 pub(super) fn published(key: &str) -> bool {
-    !key.starts_with("Scenarios/")
+    key != quality::POLICY
+        && !key.starts_with("Scenarios/")
+        && !key.starts_with("Acceptance/")
         && !(key.starts_with("Plugins/")
             && key.ends_with("/studio.json")
             && key.split('/').count() == 3)
 }
 pub(super) fn role_kind(image: &Image, path: &str) -> &'static str {
+    if path == quality::POLICY {
+        return "editor";
+    }
+    if path.starts_with("Acceptance/") {
+        return "acceptance";
+    }
+    if path == "flow.json" {
+        return "flow";
+    }
     if path.starts_with("Scenarios/") {
         return "test";
     }

@@ -1,0 +1,150 @@
+{
+  "version": 1,
+  "shots": [
+    {
+      "map": "project/ridge.map",
+      "seed": 123456,
+      "id": "repair",
+      "frame": 26,
+      "player": {
+        "plugin": "signal.run",
+        "size": [
+          1280,
+          720
+        ],
+        "inputs": [
+          {
+            "frame": 3,
+            "op": "check",
+            "widget": "repair",
+            "enabled": false,
+            "command": "repair"
+          },
+          {
+            "frame": 5,
+            "op": "click",
+            "widget": "surge",
+            "text": "Z   加速   25",
+            "command": "surge",
+            "arg": 0
+          },
+          {
+            "frame": 18,
+            "op": "check",
+            "widget": "repair",
+            "enabled": true,
+            "command": "repair"
+          },
+          {
+            "frame": 20,
+            "op": "click",
+            "widget": "repair",
+            "text": "X   修复   20",
+            "command": "repair",
+            "arg": 0
+          }
+        ]
+      },
+      "regions": [
+        {
+          "layer": "world",
+          "metric": "contrast",
+          "min": 16
+        },
+        {
+          "layer": "bodies",
+          "metric": "occupied",
+          "owner": "GAPOWR",
+          "min": 256
+        },
+        {
+          "layer": "objects",
+          "metric": "occupied",
+          "owner": "APOC",
+          "min": 96
+        },
+        {
+          "layer": "objects",
+          "metric": "covered",
+          "owner": "GAPOWR",
+          "max": 4096
+        },
+        {
+          "layer": "uiDelta",
+          "metric": "lit",
+          "rect": [
+            12,
+            18,
+            300,
+            168
+          ],
+          "min": 900
+        }
+      ]
+    }
+  ],
+  "benchmarks": [
+    {
+      "map": "project/ridge.map",
+      "seed": 123456,
+      "id": "start",
+      "frames": 90,
+      "warmup": 12,
+      "budgets": {
+        "minPictures": 6,
+        "minTicks": 55,
+        "maxDrawP99Ms": 96,
+        "maxWorkingSetMiB": 3584,
+        "maxTickP99Ms": 24
+      }
+    }
+  ],
+  "journeys": [
+    {
+      "map": "project/ridge.map",
+      "seed": 123456,
+      "id": "uplink",
+      "frames": 240,
+      "player": {
+        "plugin": "signal.run",
+        "size": [
+          1280,
+          720
+        ],
+        "inputs": [
+          {
+            "frame": 3,
+            "op": "check",
+            "widget": "repair",
+            "enabled": false,
+            "command": "repair"
+          },
+          {
+            "frame": 5,
+            "op": "click",
+            "widget": "surge",
+            "text": "Z   加速   25",
+            "command": "surge",
+            "arg": 0
+          },
+          {
+            "frame": 18,
+            "op": "check",
+            "widget": "repair",
+            "enabled": true,
+            "command": "repair"
+          },
+          {
+            "frame": 20,
+            "op": "click",
+            "widget": "repair",
+            "text": "X   修复   20",
+            "command": "repair",
+            "arg": 0
+          }
+        ]
+      },
+      "outcome": "won"
+    }
+  ]
+}

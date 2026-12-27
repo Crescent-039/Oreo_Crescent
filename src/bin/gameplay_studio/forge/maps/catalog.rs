@@ -141,6 +141,35 @@ impl Catalog {
         (walk, self.land.row(land).buildable)
     }
 
+    pub(super) fn registered(&self, section: &str, name: &str) -> bool {
+        self.rules
+            .section(section)
+            .is_some_and(|s| s.keys().any(|key| s.read_name(key, 128) == Some(name)))
+    }
+
+    pub(super) fn naval(&self, name: &str) -> bool {
+        self.rules.section_or_empty(name).read_bool("Naval", false)
+    }
+
+    /// Never cut through a multi-cell stamp, a road, a raised platform,
+    /// legacy tile remapping or an unidentified theatre-specific object.
+    pub(super) fn editable_ground(&self, c: &MapCell) -> bool {
+        let tile = c.tile_index;
+        let ids = &self.input.ids;
+        c.z == 0
+            && c.sub_tile == 0
+            && c.legacy_ice_byte == 0
+            && self.lookup.translate_legacy_map_tile_index(tile) == tile
+            && (ids.is_open_ground(tile)
+                || tile == ids.pave && ids.pave >= 0
+                || ids.pave_lat >= 0 && (ids.pave_lat..ids.pave_lat + 16).contains(&tile))
+            && (ids.is_clear(tile)
+                || self
+                    .block(tile)
+                    .is_ok_and(|b| b.width == 1 && b.height == 1))
+            && self.terrain(c).is_ok_and(|(_, slope)| slope == 0)
+    }
+
     pub(super) fn foundation(&self, name: &str) -> Option<Point> {
         let image = entry(&self.rules, name, "Image").unwrap_or(name);
         // Honor ART's second pass by type ID. Retain the enclosing extent

@@ -19,6 +19,33 @@ fn gameplay_sdk_hud_counts_down_without_republishing_values() {
     );
 }
 
+#[test]
+fn gameplay_studio_input_reserves_only_explicit_visible_keys_and_ignores_repeats() {
+    let mut hud = grid(true, false);
+    hud.huds[0].widgets[1].hotkey = "Z".to_owned();
+    assert!(!hud.claimed_shortcut("z", false));
+    hud.huds[0].widgets[1].capture_hotkey = true;
+    assert!(!hud.claimed_shortcut("x", false));
+    assert!(hud.claimed_shortcut("z", true));
+    assert_eq!(hud.huds[0].widgets[1].text, "open");
+    for h in &mut hud.hits {
+        if h.node == 1 {
+            h.disabled = true
+        }
+    }
+    assert!(hud.claimed_shortcut("z", false));
+    assert_eq!(hud.huds[0].widgets[1].text, "open");
+    for h in &mut hud.hits {
+        if h.node == 1 {
+            h.disabled = false
+        }
+    }
+    assert!(hud.claimed_shortcut("Z", false));
+    assert_eq!(hud.huds[0].widgets[1].text, "close");
+    hud.hits.clear();
+    assert!(!hud.claimed_shortcut("Z", false));
+}
+
 fn grid(with_callback: bool, sync: bool) -> Gameplay {
     let root = tempfile::tempdir().unwrap();
     let folder = root.path().join("Plugins/Belt");
@@ -151,4 +178,54 @@ fn gameplay_sdk_synchronized_drop_sends_once_without_predicting_the_order() {
         [packet(1, "move", 0, 0, 0, (2 << 16) | 1).unwrap()]
     );
     assert_eq!(g.huds[0].widgets[0].items, ["A", "B", "C", "D"]);
+}
+
+#[test]
+fn gameplay_studio_keeps_paint_and_key_ownership_separate() {
+    let mut hud = grid(true, false);
+    hud.observe_controls(true);
+    for w in &mut hud.huds[0].widgets {
+        w.hotkey = "Z".to_owned();
+    }
+    hud.huds[0].widgets[1].capture_hotkey = true;
+    hud.hits[2].disabled = true;
+    assert_eq!(hud.key_target("z", false), Some(0));
+    assert_eq!(hud.key_target("z", true), Some(2));
+    for i in [0usize, 1] {
+        let rect = hud.hits[i * 2].rect;
+        hud.shapes
+            .push(Shape::Text(inset(rect, 3), format!("bound{i}"), INK, true));
+        hud.paint.as_mut().unwrap().push(observed::Paint {
+            hud: 0,
+            node: i,
+            rect,
+            disabled: false,
+            hits: i * 2..i * 2 + 1,
+            shapes: i..i + 1,
+            world: None,
+        });
+    }
+    let rect = hud.hits[2].rect;
+    hud.shapes
+        .push(Shape::Text(inset(rect, 3), "passive".into(), INK, true));
+    hud.paint.as_mut().unwrap().push(observed::Paint {
+        hud: 0,
+        node: 1,
+        rect,
+        disabled: false,
+        hits: 3..3,
+        shapes: 2..3,
+        world: None,
+    });
+    let rows = &hud.trial_widgets()["hits"];
+    assert_eq!(rows[0]["keyOwner"], false);
+    assert_eq!(rows[1]["keyOwner"], true);
+    assert_eq!(rows[1]["enabled"], false);
+    assert_eq!(rows[1]["text"], "bound1");
+    assert_eq!(rows[2]["text"], "passive");
+    assert_eq!(rows[2]["interactive"], false);
+    hud.huds[0].widgets[0].capture_hotkey = true;
+    assert_eq!(hud.trial_widgets()["hits"][1]["keyOwner"], false);
+    hud.observe_controls(false);
+    assert!(hud.paint.is_none());
 }

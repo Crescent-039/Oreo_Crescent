@@ -1,6 +1,7 @@
 //! Local gameplay widgets. All mutations travel through LocalState::send_message.
 //! The HUD keeps no simulation borrow, even across a lent simulation tick.
 pub(crate) mod developer;
+mod observed;
 #[cfg(all(test, tests_app))]
 mod tests;
 use super::ClientView;
@@ -102,6 +103,7 @@ pub(super) struct Gameplay {
     pub art: Vec<String>,
     pub revision: u64,
     hits: Vec<Hit>,
+    paint: Option<Vec<observed::Paint>>,
     offsets: BTreeMap<(usize, usize), i32>,
     drag: Option<Hit>,
     armed: Option<Targeting>,
@@ -119,6 +121,22 @@ pub(super) struct Gameplay {
     stamp: Option<(u32, u64, Rect, i64, i64, [i32; 2])>,
 }
 impl Gameplay {
+    /// Record only a command admitted by the normal client outbox. Resolve the
+    /// slot through the same live table the widget used, never the requested ID.
+    pub(super) fn command_origin(&self, bytes: &[u8]) -> Option<(String, String, i32)> {
+        if bytes.get(..3) != Some(b"OG\x01".as_slice())
+            || bytes.len() != 26 + usize::from(*bytes.get(5)?)
+        {
+            return None;
+        }
+        let name = std::str::from_utf8(bytes.get(26..)?).ok()?;
+        let arg = i32::from_le_bytes(bytes.get(22..26)?.try_into().ok()?);
+        let ((index, _), _) = self
+            .routes
+            .iter()
+            .find(|((_, key), route)| route.slot == bytes[3] && key == name)?;
+        Some((self.huds.get(*index)?.id.clone(), name.to_owned(), arg))
+    }
     pub fn read(root: &std::path::Path) -> Result<Self, String> {
         use crate::sim::gameplay_sdk::compiled;
         let mut state = Self {
@@ -287,22 +305,38 @@ impl Gameplay {
             self.armed = Some(pending)
         }
     }
-    pub fn shortcut(&mut self, key: &str) -> bool {
-        if let Some(hit) =
-            self.hits
-                .iter()
-                .find(|h| {
-                    !h.disabled
-                        && self.huds[h.hud].widgets.get(h.node).is_some_and(|w| {
-                            !w.hotkey.is_empty() && w.hotkey.eq_ignore_ascii_case(key)
-                        })
-                })
-                .cloned()
-        {
-            self.activate(hit, None);
-            return true;
+    // Both input dispatch and player diagnostics must resolve duplicates in
+    // the same order, including a captured key that is still on cooldown.
+    fn key_target(&self, key: &str, capture: bool) -> Option<usize> {
+        if key.is_empty() {
+            return None;
         }
-        false
+        self.hits.iter().position(|h| {
+            self.huds[h.hud].widgets.get(h.node).is_some_and(|w| {
+                w.hotkey.eq_ignore_ascii_case(key)
+                    && (if capture {
+                        w.capture_hotkey
+                    } else {
+                        !h.disabled
+                    })
+            })
+        })
+    }
+    pub(super) fn claimed_shortcut(&mut self, key: &str, repeat: bool) -> bool {
+        let Some(i) = self.key_target(key, true) else {
+            return false;
+        };
+        if !repeat && !self.hits[i].disabled {
+            self.activate(self.hits[i].clone(), None);
+        }
+        true
+    }
+    pub fn shortcut(&mut self, key: &str) -> bool {
+        let Some(i) = self.key_target(key, false) else {
+            return false;
+        };
+        self.activate(self.hits[i].clone(), None);
+        true
     }
     pub fn pointer(
         &mut self,
@@ -501,6 +535,9 @@ impl Gameplay {
         self.stamp = Some(stamp);
         self.dirty = false;
         let started = crate::util::time::Instant::now();
+        if let Some(paint) = &mut self.paint {
+            paint.clear();
+        }
         let Some(values) = sim.ext_modules().gameplay_view() else {
             self.shapes.clear();
             self.hits.clear();
@@ -572,7 +609,11 @@ impl Gameplay {
                     if w.kind == Kind::Cooldown {
                         v = remaining;
                         let key = format!("{id}:duration.{}", w.command);
-                        max = values.get(scope, &key).or_else(|| values.get(-1, &key)).unwrap_or(1).max(1);
+                        max = values
+                            .get(scope, &key)
+                            .or_else(|| values.get(-1, &key))
+                            .unwrap_or(1)
+                            .max(1);
                     }
                 }
                 let accent = color(&w.color, if w.kind == Kind::Label { INK } else { MINT });
@@ -601,6 +642,7 @@ impl Gameplay {
                         .as_ref()
                         .is_some_and(|d| d.hud == i && d.node == j && d.item == h.item)
                 };
+                let (s0, h0, w0) = (shapes.len(), self.hits.len(), world.len());
                 match w.kind {
                     Kind::World => {
                         if self.selected > 0 {
@@ -693,6 +735,19 @@ impl Gameplay {
                             ));
                         }
                     }
+                }
+                if let Some(paint) = &mut self.paint
+                    && (shapes.len() > s0 || world.len() > w0 || self.hits.len() > h0)
+                {
+                    paint.push(observed::Paint {
+                        hud: i,
+                        node: j,
+                        rect,
+                        disabled,
+                        shapes: s0..shapes.len(),
+                        hits: h0..self.hits.len(),
+                        world: (world.len() > w0).then_some(w0),
+                    });
                 }
             }
         }

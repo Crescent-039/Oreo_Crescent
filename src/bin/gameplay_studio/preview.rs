@@ -1,13 +1,23 @@
 //! Offline matches use a fresh working directory, never the lobby's spawn files.
 use super::scenario::Trial;
 use super::*;
+#[path = "input_plan.rs"]
+pub(super) mod controls;
+use controls::Script;
 use vera20k_core::{map::map_file::MapFile, util::config::GameConfig};
 
 pub(super) const SAMPLE: &[u8] =
     include_bytes!("../../../examples/gameplay/Breakwater/Maps/breakwater.map");
 #[path = "../../studio_session.rs"]
-mod studio_session;
+pub(super) mod studio_session;
 const PROFILE: &str = "[Intro]\nPlay=no\n[Audio]\nSoundVolume=0\nVoiceVolume=0\nScoreVolume=0\nMusicVolume=0\nInGameMusic=no\n[Video]\nScreenWidth=1280\nScreenHeight=720\nWindowed=yes\n[VERA]\nGameResolution=1280x720\nFullScreen=no\n";
+
+/// A compiled clean-room run uses the engine frame, without instrumenting
+/// the project's Lua. Never mix asynchronous image readback with a benchmark.
+pub(super) enum Measurement {
+    Capture(u32),
+    Performance(u32),
+}
 
 pub(super) struct Preview {
     child: Child,
@@ -118,7 +128,7 @@ fn gameplay_studio_validates_match_exit_pairs() {
 }
 
 // A stopped module is a warning: the engine can keep simulating without it.
-fn script_failure(line: &str) -> bool {
+pub(super) fn script_failure(line: &str) -> bool {
     (line.contains(" ERROR ")
         && (line.contains("gameplay]") || line.contains("ext_module") || line.contains("lua")))
         || (line.contains(" WARN ")
@@ -165,7 +175,8 @@ impl Workspace {
         let mut ids: Vec<_> = self.maps()?.into_keys().collect();
         ids.sort_by_key(|id| !id.starts_with("project/"));
         ids.push("sample/breakwater.map".to_owned());
-        Ok(json!({"maps":ids}))
+        let recommendation = forge::map_choice::prefer(self, &mut ids);
+        Ok(json!({"maps":ids,"recommendation":recommendation}))
     }
 
     pub(super) fn map_bytes(&self, id: &str) -> Result<Vec<u8>> {
@@ -179,8 +190,21 @@ impl Workspace {
         read_bounded(&path, 16 << 20)
     }
 
-    pub(super) fn prepare(&self, doc: &Document, id: &str) -> Result<tempfile::TempDir> {
+    pub(super) fn prepare(
+        &self,
+        doc: &Document,
+        id: &str,
+        expected_map: Option<&str>,
+    ) -> Result<tempfile::TempDir> {
         let bytes = self.map_bytes(id)?;
+        // Check exactly the bytes passed to offline_folder. A second lookup
+        // could observe a different game map than the one we actually stage.
+        if let Some(expected) = expected_map {
+            ensure!(
+                vera20k_core::util::sha256::sha256_hex(&bytes) == expected,
+                "conflict: map {id} changed while preparing player input"
+            );
+        }
         let tmp = self.offline_folder(&bytes)?;
         let dir = tmp.path();
         let project = dir.join("Mods").join(&self.name);
@@ -276,7 +300,11 @@ impl Workspace {
         id: &str,
         frames: Option<u32>,
     ) -> Result<Value> {
-        self.launch_trial(doc, id, frames, None)
+        self.launch_trial(doc, id, frames, None, None, false)
+    }
+
+    pub(super) fn launch_campaign(&mut self, doc: &Document, id: &str) -> Result<Value> {
+        self.launch_trial(doc, id, None, None, None, true)
     }
 
     fn launch_trial(
@@ -285,9 +313,11 @@ impl Workspace {
         id: &str,
         frames: Option<u32>,
         plan: Option<&Trial>,
+        player: Option<&Script>,
+        campaign: bool,
     ) -> Result<Value> {
         self.ready_to_launch()?;
-        let tmp = self.prepare(doc, id)?;
+        let tmp = self.prepare(doc, id, plan.and_then(|v| v.expected_map.as_deref()))?;
         let plugins = doc
             .plugins
             .iter()
@@ -299,7 +329,17 @@ impl Workspace {
                 )
             })
             .collect();
-        self.launch_folder(tmp, id, frames, plan, plugins)
+        self.launch_folder(
+            tmp,
+            id,
+            frames,
+            plan,
+            plan.map(|p| p.seed),
+            player,
+            plugins,
+            campaign,
+            None,
+        )
     }
 
     fn ready_to_launch(&mut self) -> Result<()> {
@@ -313,24 +353,115 @@ impl Workspace {
         Ok(())
     }
 
+    pub(super) fn launch_compiled(
+        &mut self,
+        id: &str,
+        frames: Option<u32>,
+        bytes: &[u8],
+        records: &forge::content::Image,
+        seed: Option<u32>,
+        player: Option<&Script>,
+        plugins: Vec<String>,
+    ) -> Result<Value> {
+        self.ready_to_launch()?;
+        let tmp = self.offline_folder(bytes)?;
+        records.stage(&tmp.path().join("Mods").join(&self.name))?;
+        self.launch_folder(
+            tmp,
+            id,
+            frames,
+            None,
+            seed,
+            player,
+            plugins,
+            frames.is_none(),
+            None,
+        )
+    }
+
     pub(super) fn play_compiled(
         &mut self,
         id: &str,
         frames: u32,
         bytes: &[u8],
         records: &forge::content::Image,
+        seed: Option<u32>,
+        player: Option<&Script>,
         plugins: Vec<String>,
     ) -> Result<Value> {
-        self.ready_to_launch()?;
-        let tmp = self.offline_folder(bytes)?;
-        records.stage(&tmp.path().join("Mods").join(&self.name))?;
-        self.launch_folder(tmp, id, Some(frames), None, plugins)?;
-        let result = self.await_exit(frames)?;
+        self.launch_compiled(id, Some(frames), bytes, records, seed, player, plugins)?;
+        let mut result = self.await_exit(frames)?;
+        if let Some(script) = player {
+            let input = &result["probe"]["player"];
+            let passed = input["passed"] == true
+                && input["size"] == json!(script.size)
+                && input["steps"]
+                    .as_array()
+                    .is_some_and(|r| r.len() == script.inputs.len());
+            // Input coverage and the game outcome are independent. Package
+            // QA requires both. Campaign progress uses the real outcome.
+            result["inputsPassed"] = json!(passed);
+        }
         ensure!(
             result["compiled"] == true,
             "game did not load compiled rules: {result}"
         );
         Ok(result)
+    }
+
+    pub(super) fn measure_package(
+        &mut self,
+        package: &forge::Package,
+        id: &str,
+        seed: u32,
+        frames: u32,
+        player: Option<&Script>,
+        measurement: Measurement,
+    ) -> Result<(Value, tempfile::TempDir)> {
+        self.ready_to_launch()?;
+        let bytes = forge::package_map(&package.image, id)?;
+        let tmp = self.offline_folder(bytes)?;
+        package
+            .image
+            .stage(&tmp.path().join("Mods").join(&self.name))?;
+        self.launch_folder(
+            tmp,
+            id,
+            Some(frames),
+            None,
+            Some(seed),
+            player,
+            package.names.clone(),
+            false,
+            Some(measurement),
+        )?;
+        let mut result = self.await_exit(frames)?;
+        let dir = self
+            .child
+            .take()
+            .and_then(|mut run| run.folder.take())
+            .context("missing clean trial")?;
+        if let Some(script) = player {
+            let receipt = &result["probe"]["player"];
+            let passed = receipt["passed"] == true
+                && receipt["size"] == json!(script.size)
+                && receipt["steps"].as_array().is_some_and(|v| {
+                    v.len() == script.inputs.len()
+                        && v.iter()
+                            .zip(&script.inputs)
+                            .all(|(a, b)| a["passed"] == true && a["frame"] == b.frame)
+                });
+            result["inputsPassed"] = json!(passed);
+            if !passed {
+                result["ok"] = json!(false);
+            }
+        }
+        ensure!(
+            result["compiled"] == true,
+            "compiled rules not loaded: {}",
+            result["report"]
+        );
+        Ok((result, dir))
     }
 
     fn launch_folder(
@@ -339,15 +470,33 @@ impl Workspace {
         id: &str,
         frames: Option<u32>,
         plan: Option<&Trial>,
+        seed: Option<u32>,
+        player: Option<&Script>,
         plugins: Vec<String>,
+        campaign: bool,
+        measurement: Option<Measurement>,
     ) -> Result<Value> {
         let exe = self.game.as_ref().context("未配置试玩程序")?;
-        if let Some(trial) = plan {
+        if let Some(player) = player {
+            player.validate(
+                plan.map(|t| t.frames)
+                    .or(frames)
+                    .context("input needs a frame limit")?,
+            )?;
+            let [w, h] = player.size;
+            let profile = PROFILE
+                .replace("1280", &w.to_string())
+                .replace("720", &h.to_string());
+            for file in ["VERA.INI", "RA2MD.ini"] {
+                replace_file(&tmp.path().join(file), profile.as_bytes())?;
+            }
+        }
+        if let Some(seed) = seed {
             let spawn = tmp.path().join("spawn.ini");
             let sample = fs::read_to_string(&spawn)? == studio_session::offline(true);
             replace_file(
                 &spawn,
-                studio_session::offline_seed(sample, trial.seed).as_bytes(),
+                studio_session::offline_seed(sample, seed).as_bytes(),
             )?;
         }
         studio_session::validate(tmp.path(), exe)?;
@@ -360,6 +509,8 @@ impl Workspace {
             .env_remove("OREO_LUA_SYNC_PROBE")
             .env_remove("OREO_LUA_SYNC_LOG")
             .env_remove("OREO_STUDIO_PROBE")
+            .env_remove("OREO_STUDIO_CAMPAIGN")
+            .env_remove("VERA20K_SPAWN_FRAME_COST")
             .env("RUST_LOG", "info,gameplay=info,ext_module=info")
             .env("OREO_STUDIO_PREVIEW", "1")
             .arg("--mod")
@@ -368,10 +519,39 @@ impl Workspace {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        if campaign {
+            ensure!(
+                frames.is_none() && plan.is_none() && player.is_none(),
+                "campaign must be interactive"
+            );
+            command
+                .env("OREO_STUDIO_CAMPAIGN", "1")
+                .env_remove("VERA20K_SPAWN_LEAVE_AT_FRAME");
+        }
         if let Some(count) = frames {
             ensure!((1..=3600).contains(&count), "--frames 取值 1 到 3600");
-            let probe = json!({"protocol":1,"frames":plan.map_or(count,|p|p.frames),"visual":plan.is_some_and(|p|p.visual),
-                "plugin":plan.map(|p|p.plugin.as_str()),"captures":plan.map_or(&[][..],|p|p.captures.as_slice())});
+            let mut probe = json!({"protocol":1,"frames":plan.map_or(count,|p|p.frames),"visual":plan.is_some_and(|p|p.visual),
+                "plugin":plan.map(|p|p.plugin.as_str()),"captures":plan.map_or(&[][..],|p|p.captures.as_slice()),
+                "player":player});
+            match measurement {
+                Some(Measurement::Capture(frame)) => {
+                    ensure!(
+                        plan.is_none() && (1..count).contains(&frame),
+                        "invalid capture frame"
+                    );
+                    probe["package"] = json!(true);
+                    probe["captures"] = json!([frame]);
+                    probe["visual"] = json!(true);
+                }
+                Some(Measurement::Performance(warmup)) => {
+                    ensure!(
+                        plan.is_none() && warmup < count,
+                        "invalid measurement range"
+                    );
+                    command.env("VERA20K_SPAWN_FRAME_COST", warmup.to_string());
+                }
+                None => {}
+            }
             put_file(
                 tmp.path(),
                 Path::new("studio-probe.json"),
@@ -454,6 +634,25 @@ impl Workspace {
         )
     }
 
+    pub(super) fn play_inputs(
+        &mut self,
+        id: &str,
+        frames: u32,
+        plugin: &str,
+        inputs: &Value,
+    ) -> Result<Value> {
+        let doc = Document::read(&self.root)?;
+        self.staged_check(&doc)?;
+        let script = Script {
+            plugin: plugin.to_owned(),
+            size: [1280, 720],
+            inputs: serde_json::from_value(inputs.clone())?,
+        };
+        script.validate(frames)?;
+        self.launch_trial(&doc, id, Some(frames), None, Some(&script), false)?;
+        self.await_exit(frames)
+    }
+
     pub fn play_test(&mut self, id: &str, frames: u32) -> Result<Value> {
         let doc = Document::read(&self.root)?;
         self.staged_check(&doc)?;
@@ -522,7 +721,14 @@ impl Workspace {
         // Let the last requested observation and GPU readback finish before
         // the existing spawn driver asks the player to leave the game.
         let frames = plan.frames + 2;
-        self.launch_trial(doc, &plan.map, Some(frames), Some(plan))?;
+        self.launch_trial(
+            doc,
+            &plan.map,
+            Some(frames),
+            Some(plan),
+            plan.player.as_ref(),
+            false,
+        )?;
         let result = self.await_exit(frames)?;
         let folder = self
             .child
@@ -535,6 +741,19 @@ impl Workspace {
     fn await_exit(&mut self, frames: u32) -> Result<Value> {
         let start = std::time::Instant::now();
         loop {
+            if let Err(cancelled) = self.task.check_cancel() {
+                // Only this preview's child is owned by the worker. Never
+                // target another match, an interactive player, or a PID.
+                if let Some(run) = self.child.as_mut()
+                    && run.expected.is_some()
+                {
+                    if run.child.try_wait()?.is_none() {
+                        let _ = run.child.kill();
+                    }
+                    run.child.wait()?;
+                }
+                return Err(cancelled);
+            }
             let status = self.status()?;
             if status["running"] == false {
                 return Ok(status);

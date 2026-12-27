@@ -36,7 +36,7 @@ impl Room {
         object(record, "version setup inputs expected")?;
         ensure!(record["version"] == 1, "unsupported simulation recording");
         let setup = &record["setup"];
-        object(setup, "base scenario? map? seed? draft? trace?")?;
+        object(setup, "base scenario? map? seed? draft? trace? battle?")?;
         let expected = &record["expected"];
         let end = number(expected, "frame", 0, MAX_FRAMES.into(), 0)? as u32;
         let ending = expected["ended"]

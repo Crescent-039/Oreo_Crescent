@@ -18,6 +18,12 @@ pub(super) fn folder(root: &Path, leaf: &str) -> Result<PathBuf> {
 }
 pub(super) fn home(ws: &Workspace) -> Result<PathBuf> {
     let output = ws.output()?;
+    if let Some(package) = &ws.package {
+        return folder(
+            &folder(&output, "Players")?,
+            field(&package.descriptor, "id")?,
+        );
+    }
     // Studio accepts project names such as Demo~1. Never use those as
     // archive components or alias a normal project named after the digest.
     if content::name(&ws.name).is_err() {
@@ -125,7 +131,26 @@ pub(super) fn snapshot(ws: &Workspace, base: &str) -> Result<Image> {
     );
     Ok(current)
 }
-pub(super) fn commit(ws: &Workspace, a: &Image, b: &Image) -> Result<Value> {
+/// A coordinator can persist its recovery handle *before* publishing any files.
+/// A failed callback leaves the project unchanged.
+pub(super) fn commit_with_journal(
+    ws: &Workspace,
+    a: &Image,
+    b: &Image,
+    prepared: impl FnOnce(&str) -> Result<()>,
+) -> Result<Value> {
+    commit_checked(ws, a, b, prepared, || Ok(()))
+}
+
+/// Recheck evidence with the lock held and after publishing all files.
+/// A change during the write uses the same rollback path as a stale project.
+pub(super) fn commit_checked(
+    ws: &Workspace,
+    a: &Image,
+    b: &Image,
+    prepared: impl FnOnce(&str) -> Result<()>,
+    recheck: impl Fn() -> Result<()>,
+) -> Result<Value> {
     let _lock = lock(ws)?;
     let base = a.revision();
     let next = b.revision();
@@ -157,12 +182,14 @@ pub(super) fn commit(ws: &Workspace, a: &Image, b: &Image) -> Result<Value> {
         }
     }
     put_file(&dir, Path::new("journal.json"), &raw)?;
+    prepared(&key)?;
     // Avoid publishing a new manifest until all of its entry points exist.
     let mut paths = modified.into_iter().collect::<Vec<_>>();
     paths.sort_by_key(|k| k.ends_with("/plugin.toml"));
     snapshot(ws, &base)?;
+    recheck()?;
     write_set(ws, a, b, &paths).with_context(|| format!("transaction {key}"))?;
-    if let Err(err) = snapshot(ws, &next) {
+    if let Err(err) = snapshot(ws, &next).and_then(|_| recheck()) {
         rollback(ws, b, a, &paths)
             .with_context(|| format!("concurrent edits, see journal {key}"))?;
         return Err(err);
@@ -240,11 +267,22 @@ pub(super) fn inventory(ws: &Workspace, p: &Value) -> Result<Value> {
     let mut view = graph.inspect(p)?;
     view["revision"] = json!(image.revision());
     view["acceptance"] = json!(image.acceptance());
+    if let Some(id) = view["target"]
+        .as_str()
+        .and_then(|s| s.strip_suffix("/@data"))
+        .map(str::to_owned)
+    {
+        let file = image.role(&id, "data")?;
+        view["value"] = image.json(&id, "data")?;
+        view["sha256"] = json!(sha256_hex(&image.files[file]));
+    }
     if let Some(target) = p["target"].as_str()
         && let Some(raw) = image.files.get(target)
     {
         if target.starts_with("Scenarios/") {
             view["scenario"] = serde_json::from_str(&normalized(raw)?)?;
+        } else if target.starts_with("Acceptance/") || target == "flow.json" {
+            view["spec"] = serde_json::from_str(&normalized(raw)?)?;
         } else if INIS.contains(&target) {
             view["text"] = json!(normalized(raw)?);
         }
@@ -267,15 +305,17 @@ pub(super) fn proposal(
     ensure!((1..=160).contains(&edits.len()), "expected 1..160 edits");
     let mut b = a.clone();
     for (i, v) in edits.iter().enumerate() {
-        if v["op"] == "map" {
+        let result = if v["op"] == "map" {
             let resolved = resolve_terrain(ws, data)?;
             b.add_map(v, resolved.as_deref())
-                .with_context(|| format!("map edit {i}"))?;
+        } else if v["op"] == "assetBuild" {
+            assets::apply(ws, &mut b, v)
         } else {
-            b.edit(v).with_context(|| format!("edit {i}"))?;
-        }
+            b.edit(v)
+        };
+        result.with_context(|| catalog::site(Some(i), v))?;
     }
-    let check = b.check(ws)?;
+    let check = b.check(ws).with_context(|| catalog::check_site(edits))?;
     let diff = a.diffs(&b);
     ensure!(!diff.is_empty(), "empty transaction");
     let mut loose = false;
@@ -284,8 +324,12 @@ pub(super) fn proposal(
         let kind=role_kind(&b,k);
         use vera20k_core::util::mod_package::identity;
         let key=k.split('/').map(identity::name_key).collect::<Vec<_>>().join("/");
-        let local=matches!(kind,"presentation"|"editor") || (!key.contains('/')&&identity::uncompared(&key))||identity::only_shown(&key);
-        if !local { loose=true; if kind!="test"{network=true;} }
+        let case=matches!(kind,"test"|"acceptance");
+        let authoring = case && vera20k_core::sim::gameplay_sdk::authoring::is_authoring_case(
+            k, &b.files[k], |plugin| b.roles.contains_key(plugin)
+        );
+        let local=matches!(kind,"presentation"|"editor") || authoring || (!key.contains('/')&&identity::uncompared(&key))||identity::only_shown(&key);
+        if !local { loose=true; if !case{network=true;} }
         json!({"path":k,"kind":kind,"before":a.files.get(k).map(|v|sha256_hex(v)), "after":sha256_hex(&b.files[k])})
     }).collect::<Vec<_>>();
     let report = json!({"base":a.revision(),"candidate":b.revision(),"saved":false,"check":check,"files":files,
@@ -297,8 +341,9 @@ pub(super) fn proposal(
 pub(super) fn describe() -> Value {
     json!({"base":"project.index revision covers all managed content including acceptance scenarios",
         "workflow":["project.index","project.plan {base,edits}","project.verify {base,edits}","project.apply {base,edits,candidate,verify:true}","project.undo {base,undo}"],
-        "targets":"plugin.id/group/name. $layout and $data select full roles. path starts with /, array indexes from zero. expected is optional.",
-        "operations":{"map":"name (stem),spec,expected? (required sha256 for replacement)",
+        "targets":"Use catalog.query or project.index for stable targets. plugin.id/group/name, plugin.id/@layout/id, plugin.id/behaviors/name/nodes/id, rulesmd.ini/Section. @layout and @data select full roles. path starts with /, array indexes from zero. Use catalog.describe for typed fields and examples.",
+        "operations":{"assetBuild":"targets,fingerprint from asset.build (verified local assets)",
+            "map":"name (stem),spec,expected? (required sha256 for replacement)",
             "create":"target,path?,value (new keys only)",
             "set":"target,path?,value,expected? (existing keys only)",
             "append":"target,path?,value,expected?",
@@ -308,7 +353,55 @@ pub(super) fn describe() -> Value {
             "plugin":"id,folder,version?,data?,simulation?,presentation?,layout?,budget?,critical?,dependencies?,settings?",
             "source":"plugin,role (simulation or presentation),text",
             "ini":"name,text for mod.ini, rulesmd.ini, artmd.ini, aimd.ini",
+            "quality":"spec,expected? (required SHA-256 for replacement)",
+            "acceptance":"name,spec (new immutable player acceptance specification)",
+            "flow":"spec,expected? (sha256 required to replace flow.json)",
             "asset":"plugin,name,base64,expected? (declare new, or replace a declared resource by previous sha256)",
             "scenario":"name,scenario (add only, existing acceptance cannot be edited)"},
         "example":{"op":"set","target":"lab.arc/abilities/Arc","path":"/cost/attributes/charge","expected":30,"value":40}})
+}
+
+#[cfg(test)]
+#[test]
+fn verified_commit_rechecks_external_maps_and_reverts_publication_on_drift() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("Mods/MapGuard");
+    create_project(&root)?;
+    let exe = temp.path().join("Oreo.exe");
+    fs::write(&exe, b"offline test stub")?;
+    let ws = Workspace::open(&root, Some(&exe), false)?;
+    let maps = temp.path().join("Maps");
+    fs::create_dir(&maps)?;
+    let route = maps.join("route.map");
+    let bytes = ws.map_bytes("sample/breakwater.map")?;
+    let base = Image::read(&ws)?;
+    let mut next = base.clone();
+    next.put("Maps/extra.map".into(), bytes.clone().into())?;
+    let added = root.join("Maps/extra.map");
+    let evidence = json!({"map":"game/route.map","mapDigest":sha256_hex(&bytes)});
+    let other = json!({"map":"project/extra.map","mapDigest":sha256_hex(&bytes)});
+    for during_write in [false, true] {
+        fs::write(&route, &bytes)?;
+        fs::write(maps.join("unrelated.map"), b"unused")?;
+        let guard = || next.verify_test_maps(&ws, [&evidence, &other]);
+        guard()?;
+        let failure = commit_checked(
+            &ws,
+            &base,
+            &next,
+            |_| Ok(()),
+            || {
+                if added.exists() == during_write {
+                    fs::write(&route, b"changed")?;
+                }
+                guard()
+            },
+        )
+        .unwrap_err();
+        assert!(failure.to_string().contains("conflict: map"), "{failure:#}");
+        assert_eq!(fs::read(&route)?, b"changed");
+        assert!(!added.exists());
+        assert_eq!(Image::read(&ws)?.revision(), base.revision());
+    }
+    Ok(())
 }

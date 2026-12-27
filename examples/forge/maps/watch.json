@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "name": "Nightwatch - Relay 04",
+  "theater": "TEMPERATE",
+  "seed": 2312,
+  "size": [48, 48],
+  "players": 2,
+  "starts": [[36, 49], [74, 49]],
+  "homeOre": false,
+  "terrain": [
+    {"kind":"pave", "rect":[44,48,9,6]},
+    {"kind":"pave", "rect":[62,41,11,4]},
+    {"kind":"rough", "rect":[47,36,9,6]},
+    {"kind":"rough", "rect":[58,56,6,6]},
+    {"kind":"water", "rect":[35,53,7,9]},
+    {"kind":"water", "rect":[58,29,12,8]}
+  ],
+  "roads": [
+    {"from":[33,46], "to":[72,46]},
+    {"from":[52,56], "to":[52,76]}
+  ],
+  "objects": [
+    {"kind":"unit","type":"APOC","owner":"human","at":[50,50],"facing":192},
+    {"kind":"building","type":"GAPOWR","owner":"Neutral","at":[47,48],"footprint":[2,2]},
+    {"kind":"building","type":"GAPILL","owner":"Neutral","at":[51,48],"footprint":[1,1]},
+    {"kind":"building","type":"CAURB01","owner":"Neutral","at":[44,48]},
+    {"kind":"building","type":"CAURB02","owner":"Neutral","at":[53,48]},
+    {"kind":"building","type":"CAURB01","owner":"Neutral","at":[50,44]},
+    {"kind":"building","type":"CAURB03","owner":"Neutral","at":[50,55]},
+    {"kind":"building","type":"GALITE","owner":"Neutral","at":[46,48]},
+    {"kind":"building","type":"GALITE","owner":"Neutral","at":[53,52]},
+    {"kind":"building","type":"NAHAND","owner":"computer","at":[65,43],"footprint":[2,2]},
+    {"kind":"building","type":"NAPOWR","owner":"computer","at":[69,43],"footprint":[3,2]}
+  ],
+  "lighting": {
+    "ambient":0.98,"red":0.90,"green":0.98,"blue":1.12,
+    "fade":{"everyFrames":3,"stepPercent":2},
+    "emitters":[
+      {"type":"GALITE", "radiusCells":3.5, "intensity":0.34, "tint":[0.46,0.21,-0.22]},
+      {"type":"GAPOWR", "radiusCells":3.0, "intensity":0.20, "tint":[0.26,0.01,-0.15]}
+    ]
+  },
+  "triggers": [
+    {"action":"setAmbient","after":6,"percent":72},
+    {"action":"setAmbient","after":14,"percent":54},
+    {"action":"setAmbient","after":31,"percent":79},
+    {"action":"setAmbient","after":42,"percent":100}
+  ],
+  "constraints": {
+    "minBaseCells": 130, "minRoutes": 2,
+    "paths": [
+      {"from":[60,46],"to":[49,49],"maxSteps":16},
+      {"from":[52,61],"to":[49,51],"maxSteps":15}
+    ]
+  }
+}

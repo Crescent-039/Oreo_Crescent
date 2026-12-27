@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "name": "Forge - Harbor Trials",
+  "theater": "TEMPERATE",
+  "players": 2,
+  "size": [84, 84],
+  "starts": [[79, 91], [105, 91]],
+  "seed": 1627,
+  "homeOre": false,
+  "terrain": [
+    {"kind": "water", "rect": [83, 66, 19, 53]}
+  ],
+  "roads": [
+    {"from": [72, 78], "to": [111, 78], "bridge": true},
+    {"from": [72, 110], "to": [111, 110], "bridge": true}
+  ],
+  "deposits": [
+    {"at": [77, 100], "radius": 3, "density": 10},
+    {"at": [107, 100], "radius": 3, "density": 10}
+  ],
+  "objects": [
+    {"kind": "unit", "type": "MTNK", "at": [74, 78], "owner": "human"},
+    {"kind": "unit", "type": "APOC", "at": [81, 76], "owner": "human"}
+  ],
+  "triggers": [
+    {"action":"setAmbient", "after":120, "percent":95}
+  ],
+  "constraints": {
+    "minRoutes": 2, "minOre": 290, "maxOreSpread": 0, "sharedSea": true,
+    "paths": [
+      {"from": [74, 78], "to": [109, 78], "maxSteps": 35},
+      {"from": [85, 89], "to": [94, 99], "sea": true}
+    ]
+  }
+}

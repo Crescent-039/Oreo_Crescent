@@ -1,8 +1,12 @@
 //! A private, paused-by-default world. The ordinary frame lane, resolved
 //! launch, rules, module loader, commands and gameplay VM are all production
 //! code. No render loop or client transports are needed.
+mod cartography;
+mod player;
+pub(super) use cartography::playability;
 mod replay;
 use super::*;
+use player::order;
 use scenario::Trial;
 use std::{collections::VecDeque, time::Instant};
 use vera20k_core::{
@@ -112,6 +116,7 @@ impl Recipe {
             ws.map_bytes(&map)?
         };
         let parsed = MapFile::from_bytes(&bytes).context("invalid map")?;
+        player::validate_starts(&parsed, &params["battle"])?;
         ensure!(
             parsed.waypoints.contains_key(&0) && parsed.waypoints.contains_key(&1),
             "need starting waypoints 0 and 1"
@@ -185,6 +190,13 @@ impl Recipe {
         config.options.ally_change_allowed = false;
         config.options.default_ai_difficulty = 1;
         config.options.super_weapons = false;
+        if let Some(battle) = self.setup.get("battle") {
+            ensure!(
+                self.case.is_none(),
+                "battle and scenario cannot be combined"
+            );
+            player::configure(&mut config, battle)?;
+        }
         let mut session = headless_scenario::load_with_mod_folder(
             &self.data,
             &self.path,
@@ -207,6 +219,7 @@ struct Mark {
     metrics: Value,
 }
 pub(super) struct Room {
+    pub(super) task: jobs::Task,
     recipe: Recipe,
     world: HeadlessScenario,
     frame: u32,
@@ -243,102 +256,6 @@ fn position(v: &Value) -> Result<(u16, u16)> {
     };
     Ok((coord(&xy[0])?, coord(&xy[1])?))
 }
-fn order(
-    scene: &HeadlessScenario,
-    slots: &BTreeMap<String, u8>,
-    v: &Value,
-) -> Result<CommandEnvelope> {
-    let sim = scene.sim();
-    let owner = sim
-        .session()
-        .current_house()
-        .context("no playable human house")?;
-    let id = |k: &str| -> Result<u64> {
-        let n = item(v[k].as_u64().context("expected integer object id")?)?;
-        let e = sim.entities().get(n).context("no such unit")?;
-        ensure!(e.is_alive(), "dead unit");
-        if k == "actor" {
-            ensure!(e.owner() == owner, "not controlled by local player");
-        }
-        Ok(n)
-    };
-    let command = match field(v, "op")? {
-        "move" | "attackMove" => {
-            object(v, "op actor cell")?;
-            let (x, y) = position(&v["cell"])?;
-            let entity_id = id("actor")?;
-            if v["op"] == "move" {
-                Order::Move {
-                    entity_id,
-                    target_rx: x,
-                    target_ry: y,
-                }
-            } else {
-                Order::AttackMove {
-                    entity_id,
-                    target: None,
-                    destination: Some(vera20k_core::sim::combat::TargetKind::Cell(x, y)),
-                }
-            }
-        }
-        "stop" => {
-            object(v, "op actor")?;
-            Order::Stop {
-                entity_id: id("actor")?,
-            }
-        }
-        "guard" => {
-            object(v, "op actor")?;
-            Order::Guard {
-                entity_id: id("actor")?,
-                target: None,
-            }
-        }
-        "attack" => {
-            object(v, "op actor target")?;
-            Order::Attack {
-                attacker_id: id("actor")?,
-                target_id: id("target")?,
-            }
-        }
-        "command" => {
-            object(v, "op plugin name actor? cell? target? arg?")?;
-            ensure!(
-                v.get("cell").is_none() || v.get("target").is_none(),
-                "choose one target"
-            );
-            let actor = if v.get("actor").is_some() {
-                id("actor")? as i64
-            } else {
-                0
-            };
-            let (kind, target) = if let Some(xy) = v.get("cell") {
-                let (x, y) = position(xy)?;
-                (1, vera20k_core::sim::ext_modules::client_cell_ref(x, y))
-            } else if v.get("target").is_some() {
-                (2, id("target")? as i64)
-            } else {
-                (0, 0)
-            };
-            let arg = if let Some(n) = v.get("arg") {
-                i32::try_from(n.as_i64().context("invalid argument")?)?
-            } else {
-                0
-            };
-            let slot = *slots.get(field(v, "plugin")?).context("unknown plugin")?;
-            let data = packet(slot, field(v, "name")?, actor, kind, target, arg)
-                .context("invalid command name")?;
-            Order::ModuleMessage { source: 0, data }
-        }
-        _ => bail!("unknown player order"),
-    };
-    Ok(CommandEnvelope::new(
-        owner,
-        sim.session().tick() + 1,
-        command,
-    ))
-}
-
 fn event(scene: &HeadlessScenario, n: u32, e: ObservedEvent) -> Value {
     let rules = &scene.runtime.resources.rules;
     let kind = usize::try_from(e.kind - vera20k_wasm_ext::FIRST_DELIVERED_EVENT)
@@ -383,6 +300,7 @@ impl Room {
             None => true,
         };
         Ok(Self {
+            task: ws.task.clone(),
             recipe,
             world,
             frame: 0,
@@ -447,7 +365,8 @@ impl Room {
                     );
                 }
             };
-        let mut effects = FrameEffects::empty();
+        let strip = player::strip(self.world.sim());
+        let mut effects = FrameEffects::empty().with_production_strip(&strip);
         if !cmd.is_empty() {
             effects = effects.with_local_order_observer(&mut observe);
         }
@@ -536,7 +455,7 @@ impl Room {
         }
         Ok(())
     }
-    pub fn run(&mut self, n: u32, orders: &[Value]) -> Result<Vec<Value>> {
+    fn check_run(&self, n: u32, orders: &[Value]) -> Result<()> {
         ensure!(
             self.failed.is_none(),
             "simulation failed, restore a checkpoint or start over"
@@ -546,26 +465,60 @@ impl Room {
                 orders.is_empty(),
                 "match ended, restore or start another session before submitting orders"
             );
-            return Ok(Vec::new());
+            return Ok(());
         }
         ensure!((1..=MAX_FRAMES - self.frame).contains(&n), "frame limit");
         ensure!(orders.len() <= 32, "at most 32 orders per tick");
+        if !orders.is_empty() {
+            ensure!(
+                self.commands.values().map(|v| v.len()).sum::<usize>() + orders.len() <= MAX_INPUTS,
+                "session input limit"
+            );
+        }
+        Ok(())
+    }
+
+    pub fn run(&mut self, n: u32, orders: &[Value]) -> Result<Vec<Value>> {
+        self.check_run(n, orders)?;
+        if self.ended {
+            return Ok(Vec::new());
+        }
         let cmds = orders
             .iter()
             .map(|v| order(&self.world, &self.recipe.slots, v))
             .collect::<Result<Vec<_>>>()?;
+        self.advance(n, orders, &cmds)
+    }
+
+    fn advance(
+        &mut self,
+        n: u32,
+        orders: &[Value],
+        cmds: &[CommandEnvelope],
+    ) -> Result<Vec<Value>> {
+        debug_assert_eq!(orders.len(), cmds.len());
+        // Replays and assertion runners often advance one tick at a time.
+        if self.frame.is_multiple_of(128) {
+            self.task.check_cancel()?;
+        }
         if !cmds.is_empty() {
-            ensure!(
-                self.commands.values().map(|v| v.len()).sum::<usize>() + cmds.len() <= MAX_INPUTS,
-                "session input limit"
-            );
             self.commands.insert(self.frame + 1, orders.into());
         }
-        self.tick(&cmds)?;
+        self.tick(cmds)?;
         let first_receipts = self.receipt.clone();
-        for _ in 1..n {
+        let mut last_progress = Instant::now();
+        for advanced in 1..n {
             if self.ended {
                 break;
+            }
+            if advanced.is_multiple_of(128) {
+                if last_progress.elapsed().as_millis() >= 245 {
+                    self.task
+                        .progress("simulation", advanced as usize, n as usize)?;
+                    last_progress = Instant::now();
+                } else {
+                    self.task.check_cancel()?;
+                }
             }
             self.tick(&[])?;
         }
@@ -713,6 +666,9 @@ impl Room {
             // A win/loss consumes the final order but has no committed tick.
             let ending = mark.metrics["ended"] == true;
             for frame in 1..=mark.frame + u32::from(ending) {
+                if frame.is_multiple_of(128) {
+                    self.task.check_cancel()?;
+                }
                 let orders = mark
                     .commands
                     .get(&frame)
@@ -860,12 +816,12 @@ impl Service {
     pub(super) fn room(&self) -> Result<&Room> {
         self.world
             .as_deref()
-            .context("start an offline simulation with sim.open")
+            .context("start an offline simulation with sim.open or player.open")
     }
     fn room_mut(&mut self) -> Result<&mut Room> {
         self.world
             .as_deref_mut()
-            .context("start an offline simulation with sim.open")
+            .context("start an offline simulation with sim.open or player.open")
     }
     pub(super) fn sim(&mut self, method: &str, p: &Value) -> Result<Value> {
         if method == "record" {
@@ -877,6 +833,17 @@ impl Service {
             let status = replay.status();
             self.world = Some(replay);
             return Ok(json!({"ok":true,"verified":true,"state":status}));
+        }
+        if method == "player.open" {
+            let mut setup = p.clone();
+            if setup.get("battle").is_none() {
+                setup["battle"] = json!({});
+            }
+            let data = data_dir(&self.ws, self.data.as_deref())?;
+            let scene = Box::new(Room::open(&self.ws, &data, &setup)?);
+            let result = scene.as_player(&json!({}))?;
+            self.world = Some(scene);
+            return Ok(result);
         }
         if method == "open" || method == "test" {
             let data = data_dir(&self.ws, self.data.as_deref())?;
@@ -892,6 +859,9 @@ impl Service {
             return Ok(json!({"closed":self.world.take().is_some()}));
         }
         let room = self.room_mut()?;
+        if method.starts_with("player.") {
+            return room.player_call(method, p);
+        }
         match method {
             "step" => {
                 let n = number(p, "frames", 1, 10000, 1)? as u32;
@@ -920,11 +890,16 @@ impl Service {
     }
 }
 
+pub(super) fn player_description() -> Value {
+    player::describe()
+}
+
 pub(super) fn describe() -> Value {
     json!({"clock":"explicit frames, paused between requests. sim.step orders enter the next normal command frame.",
         "world":"one private project and map snapshot per process. No UI, network, audio, file saves or production state.",
         "setup":["sim.open with map+seed or a scenario (project file name including .json or a full scenario object)","sim.step then sim.query","sim.checkpoint then sim.step and sim.diff","sim.restore verifies re-simulation","sim.record returns a portable input record (may include draft source). Pass it as record to sim.replay on the same project revision.","sim.close"],
         "limits":{"frames":MAX_FRAMES,"step":10000,"checkpoints":CHECKPOINTS,"ordersPerTick":32,"orders":MAX_INPUTS,"events":EVENTS},
+        "allOrders":player::describe()["orders"],"player":"Use player.describe for restricted vision and battle controls.",
         "orders":[{"op":"move","actor":1,"cell":[50,55]},{"op":"attack","actor":1,"target":2},
             {"op":"attackMove","actor":1,"cell":[40,41]},{"op":"stop","actor":1},{"op":"guard","actor":1},
             {"op":"command","plugin":"lab.arc","name":"arc","actor":1,"target":2}],

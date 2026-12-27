@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "id": "signal",
+  "season": 1,
+  "title": "余波行动",
+  "subtitle": "护送移动中继车，逐站恢复北线通信。首通获得补给，可用于升级和换装。",
+  "plugin": "signal.run",
+  "menu": {"start": "接通中继", "tutorial": "进入教学", "retry": "重新连线", "replay": "再次挑战"},
+  "difficulties": [
+    {"id": "standard", "title": "标准", "description": "在发射塔附近接通链路。每次干扰都会降低链路稳定度。"},
+    {"id": "training", "title": "演练", "description": "额外稳定度和传输速度，适合熟悉地图。", "stats": {"capacity": 50, "rate": 3}},
+    {"id": "storm", "title": "风暴", "description": "脉冲干扰强度提高。及时修复链路，抢在失联前完成上传。", "stats": {"strain": 4}}
+  ],
+  "stages": [
+    {
+      "id": "first",
+      "title": "港湾初讯",
+      "map": "sample/breakwater.map",
+      "objective": "保持中继车与电站距离不超过 6 格，上传 100 单位信号。",
+      "briefing": "中继车在电站附近自动上传。按 Z 消耗电量加速，按 X 修复稳定度。教学结束后，可去补给站购买稳压器。",
+      "tutorial": true,
+      "reward": 100,
+      "stats": {"sector": 1, "capacity": 100, "strain": 2, "rate": 10, "goal": 100}
+    },
+    {
+      "id": "ridge",
+      "title": "山脊干扰",
+      "map": "project/ridge.map",
+      "objective": "守住中继车和电站，在链路中断前上传 100 单位信号。",
+      "briefing": "敌军将从公路东侧抵达。首次升级建议选择稳压器。也可以用 Z 加速传输，或按 X 抵消干扰。",
+      "reward": 120,
+      "stats": {"sector": 2, "capacity": 100, "strain": 5, "rate": 4, "goal": 100, "wave": 5}
+    },
+    {
+      "id": "polar",
+      "title": "白桥撤离",
+      "map": "project/polar.map",
+      "objective": "掩护雪原通信站，完成 140 单位撤离信号传输。",
+      "briefing": "敌军会沿冰河桥接近。推荐装备定向天线。电量有限，留意链路稳定度，不要追击过桥。",
+      "reward": 160,
+      "stats": {"sector": 3, "capacity": 100, "strain": 7, "rate": 4, "goal": 140, "wave": 4}
+    }
+  ],
+  "items": [
+    {"id": "buffer", "title": "稳压器", "kind": "upgrade", "description": "被动增加 50 点链路稳定度。", "cost": 60, "requires": ["first"], "stats": {"capacity": 50}},
+    {"id": "antenna", "title": "定向天线", "kind": "gear", "description": "装备后每次上传多传输 4 单位信号。", "cost": 100, "requires": ["ridge"], "stats": {"rate": 4}},
+    {"id": "shield", "title": "屏蔽罩", "kind": "gear", "description": "装备后减少 2 点干扰。与定向天线共用一个装备位。", "cost": 40, "requires": ["first"], "stats": {"strain": -2}},
+    {"id": "coil", "title": "超导线圈", "kind": "upgrade", "description": "被动提高 15 点主动修复量。", "cost": 40, "requires": ["ridge"], "needs": ["buffer"], "stats": {"repair": 15}}
+  ]
+}

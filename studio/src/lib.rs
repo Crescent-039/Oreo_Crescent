@@ -1,5 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
-slint::slint! { #[edition = "1.19"] export { Editor, StartupError, Item, Field, Tile, Link } from "editor.slint"; }
+slint::slint! { #[edition = "1.19"] export { CampaignWindow, Editor, StartupError, Theme, Item, Field, Tile, Link, WorkView, WorkRow } from "editor.slint"; }
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, ModelRc, VecModel};
@@ -9,13 +9,17 @@ use std::{
     rc::Rc,
     time::Duration,
 };
+mod appearance;
 mod graph;
 mod present;
+mod workbench;
+pub use workbench::play_campaign;
 type Host = Box<dyn FnMut(&str, Value) -> Result<Value>>;
 type Catalog = Vec<(i32, String, String, String, String, Value, i32)>;
 type Edit = (usize, String, String);
 struct Studio {
     host: Host,
+    desk: workbench::Desk,
     base: Value,
     project: Value,
     catalog: Catalog,
@@ -100,6 +104,13 @@ fn trial_detail(r: &Value) -> String {
 fn model<T: 'static + Clone>(v: Vec<T>) -> ModelRc<T> {
     Rc::new(VecModel::from(v)).into()
 }
+fn map_origin(kind: &str) -> &'static str {
+    match kind {
+        "game" => "游戏地图",
+        "project" => "项目地图",
+        _ => "内置示例",
+    }
+}
 fn item(k: &str, name: &str, g: &str, tip: &str) -> Item {
     Item {
         key: k.into(),
@@ -134,6 +145,7 @@ impl Studio {
         let base = host("open", json!({}))?;
         let mut a = Self {
             host,
+            desk: workbench::Desk::default(),
             project: base.clone(),
             base,
             catalog: serde_json::from_str(include_str!("catalog.json"))?,
@@ -339,12 +351,16 @@ impl Studio {
                 let id = s(v);
                 let (kind, name) = id.split_once('/').unwrap_or(("", id));
                 let mut a = item(id, name, "map", id);
-                a.sub = match kind {
-                    "game" => "游戏地图",
-                    "project" => "项目地图",
-                    _ => "内置示例",
+                let origin = map_origin(kind);
+                if maps["recommendation"]["id"] == id {
+                    let source = s(&maps["recommendation"]["source"]);
+                    a.sub = format!("推荐 · {origin}").into();
+                    a.tip = format!("{id}\n项目在 {source} 中使用了此图。独立试玩不写入战役档案。")
+                        .into();
+                } else {
+                    a.sub = origin.into();
+                    a.tip = format!("{id}\n其他地图可能缺少此玩法需要的单位或建筑。").into();
                 }
-                .into();
                 a.active = self.map == id;
                 a
             })
@@ -354,6 +370,7 @@ impl Studio {
         let d = self.draft();
         let res = (self.host)("save", d)?;
         self.base = res["project"].clone();
+        self.desk.reload = true;
         self.project = self.base.clone();
         w.set_feedback(res["warning"].as_str().unwrap_or("已保存并通过校验").into());
         Ok(())
@@ -411,6 +428,8 @@ impl Studio {
             }
             match id.as_str() {
                 "ok" => {}
+                "note-goal" | "note-next" | "job-stop" | "prod-apply" | "prod-undo"
+                | "prod-region" => return self.desk_confirm(w, &id, v),
                 "quit" => {
                     self.pending.clear();
                     w.hide()?;
@@ -427,6 +446,7 @@ impl Studio {
                     self.tab = 0;
                     self.doc.clear();
                     self.reset();
+                    self.begin_desk(w)?;
                     w.set_feedback("已打开项目".into());
                     w.set_query("".into());
                     w.invoke_reset_pan();
@@ -479,6 +499,7 @@ impl Studio {
                     self.undo.clear();
                     self.redo.clear();
                     self.reset();
+                    self.desk.reload = true;
                     w.set_feedback("已从磁盘重新加载".into());
                 }
                 "resolution" if v == "custom" => {
@@ -532,7 +553,7 @@ impl Studio {
         let mut rows = vec![];
         match k {
             "help" => {
-                self.message(w,"工坊指南","行为树    点左侧节点添加，拖动卡片排版。点父节点底部的 + 再点子节点建立连线。用滚轮缩放，拖动空白处平移。\n\n时间轴    点轨道定位，再点左侧类型添加关键帧。界面控件可以拖动并在右下角调整尺寸。\n\n字段    输入后按 Enter 应用。悬停查看设置说明，Esc 取消连接或关闭弹窗。\n\nCtrl + S 保存　Ctrl + Z / Y 撤销与恢复　F5 选图试玩　F7 场景测试\nAI 自动化    OreoStudio.exe --describe --json");
+                self.message(w,"工坊指南","工作台    Ctrl + 1 查看项目、测试、后台任务与构建。Ctrl + 2 返回编辑器。任务按已保存版本运行。切换到其他页面或关闭工坊后，任务仍会继续。\n\n试玩    F5 任选地图进入独立对局。需要进度和奖励时，从「试玩与战役」进入当前关卡。\n\n行为树    点左侧节点添加，拖动卡片排版。点父节点底部的 + 再点子节点建立连线。用滚轮缩放，拖动空白处平移。\n\n时间轴    点轨道定位，再点左侧类型添加关键帧。界面控件可以拖动并在右下角调整尺寸。\n\n字段    输入后按 Enter 应用。悬停查看设置说明，Esc 取消连接或关闭弹窗。\n\nCtrl + S 保存　Ctrl + Z / Y 撤销与恢复　F5 选图试玩　F7 场景测试\nAI 自动化    OreoStudio.exe --describe --json");
                 return Ok(());
             }
             "projects" => {
@@ -684,7 +705,7 @@ impl Studio {
                 ensure!(!self.running, "已有试玩正在运行。请先结束该对局。");
                 let maps = self.maps()?;
                 self.modal(w, "list", "map", "选择地图，直接试玩", "", "试玩首项", maps);
-                w.set_alert("单机对局  ·  一名电脑对手  ·  请使用可信地图".into());
+                w.set_alert("单机试玩  ·  建议选用项目推荐地图，其他地图可能缺少任务单位".into());
                 return Ok(());
             }
             "map-play" => {
@@ -916,6 +937,7 @@ fn add_row(rows: &mut Vec<Item>, k: &str, t: &str, g: &str) {
 }
 pub fn show_startup_error(message: &str) -> Result<()> {
     let window = StartupError::new()?;
+    appearance::install(window.global::<Theme>());
     window.set_message(message.into());
     let weak = window.as_weak();
     window.on_dismiss(move || {
@@ -929,6 +951,7 @@ pub fn show_startup_error(message: &str) -> Result<()> {
 
 pub fn open(host: impl FnMut(&str, Value) -> Result<Value> + 'static) -> Result<()> {
     let (window, _poll) = create(host)?;
+    appearance::install(window.global::<Theme>());
     window.run()?;
     Ok(())
 }
@@ -939,6 +962,7 @@ fn create(
     let window = Editor::new()?;
     let mut studio = Studio::new(Box::new(host))?;
     studio.show(&window)?;
+    studio.begin_desk(&window)?;
     window.set_feedback("就绪    ·    将鼠标悬停在选项上查看说明".into());
     let state = Rc::new(RefCell::new(studio));
     // Callbacks only hold a weak window reference. Programmatic field updates
@@ -958,6 +982,7 @@ fn create(
             });
         }};
     }
+    handle!(on_desk_action, |a, w, k, v| { a.desk_action(&w, &k, &v) });
     handle!(on_act, |a, w, k, v| { a.act(&w, &k, &v) });
     handle!(on_set_field, |a, w, k, v| {
         a.pending.insert(k.to_string(), v.to_string());
@@ -1028,13 +1053,20 @@ fn create(
     });
     let weak = window.as_weak();
     let poll = slint::Timer::default();
+    let mut pulse = 0u8;
     poll.start(
         slint::TimerMode::Repeated,
-        Duration::from_millis(800),
+        Duration::from_millis(125),
         move || {
             if let Some(w) = weak.upgrade() {
                 if let Ok(mut a) = state.try_borrow_mut() {
-                    if let Err(e) = a.poll(&w) {
+                    if let Err(e) = a.desk_tick(&w) {
+                        a.error(&w, e);
+                    }
+                    pulse = (pulse + 1) % 6;
+                    if pulse == 0
+                        && let Err(e) = a.poll(&w)
+                    {
                         a.error(&w, e);
                     }
                 }

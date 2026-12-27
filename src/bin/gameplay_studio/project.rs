@@ -57,6 +57,12 @@ pub struct Workspace {
     // A temporary read-only snapshot can outlive neither its source project
     // nor its caller. Keep reports beside the source so their IDs remain valid.
     report_root: Option<PathBuf>,
+    // Original authoring root for asset recipes. Snapshots never stage raw
+    // sources or accept an alternate directory from an RPC request.
+    asset_source: Option<PathBuf>,
+    task: forge::jobs::Task,
+    // A standalone campaign is read only and can never enter the editor.
+    package: Option<forge::Package>,
     child: Option<preview::Preview>,
     trial: Option<std::thread::JoinHandle<Result<Value>>>,
 }
@@ -311,6 +317,9 @@ impl Workspace {
             name,
             game,
             report_root: None,
+            asset_source: None,
+            task: Default::default(),
+            package: None,
             child: None,
             trial: None,
         })
@@ -408,6 +417,9 @@ impl Workspace {
         if export && check_path(&self.root, Path::new("Maps"), true)? {
             names.extend(preview::project_maps(&self.root)?);
         }
+        if export && check_path(&self.root, Path::new("flow.json"), true)? {
+            names.insert(PathBuf::from("flow.json"));
+        }
         ensure!(names.len() <= 1024, "资源过多");
         for f in &names {
             check_path(&self.root, f, false)?;
@@ -440,6 +452,9 @@ impl Workspace {
         }
     }
     fn staged_check(&self, doc: &Document) -> Result<String> {
+        if check_path(&self.root, Path::new("flow.json"), true)? {
+            forge::flow::validate(&forge::content::Image::with_document(self, doc)?)?;
+        }
         let staging = self.validation_dir(&std::env::temp_dir())?;
         for (p, v) in &doc.files {
             put_file(staging.path(), p, v)?;
@@ -455,7 +470,12 @@ impl Workspace {
     }
     fn output(&self) -> Result<PathBuf> {
         let parent = self.root.parent().unwrap();
-        let parent = if parent
+        let parent = if self.package.is_some() {
+            self.game
+                .as_deref()
+                .and_then(Path::parent)
+                .context("missing player folder")?
+        } else if parent
             .file_name()
             .is_some_and(|v| v.eq_ignore_ascii_case("Mods"))
         {
@@ -546,6 +566,9 @@ impl Workspace {
     }
 
     fn export_checked(&self, doc: &Document) -> Result<PathBuf> {
+        if check_path(&self.root, Path::new("flow.json"), true)? {
+            forge::flow::validate(&forge::content::Image::read(self)?)?;
+        }
         self.export_into(doc, self.output()?)
     }
 
@@ -893,7 +916,13 @@ mod tests {
         fs::write(sub.join("test.map"), b"map content").unwrap();
         let mut zip = zip::ZipArchive::new(File::open(w.export().unwrap()).unwrap()).unwrap();
         assert_eq!(zip.by_name("Maps/arena/test.map").unwrap().size(), 11);
-        let tmp = w.prepare(&doc, "sample/breakwater.map").unwrap();
+        assert!(
+            w.prepare(&doc, "sample/breakwater.map", Some("different"))
+                .unwrap_err()
+                .to_string()
+                .contains("conflict: map")
+        );
+        let tmp = w.prepare(&doc, "sample/breakwater.map", None).unwrap();
         assert_eq!(
             fs::read_to_string(base.path().join("spawn.ini")).unwrap(),
             "[Settings]\nPlayerCount=2\n"

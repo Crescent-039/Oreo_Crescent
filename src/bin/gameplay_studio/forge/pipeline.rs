@@ -18,16 +18,31 @@ pub(super) fn proposal(
             "conflict: expected candidate hash differs"
         );
     }
-    if verify {
+    let protected = acceptance::has_cases(&next);
+    if verify || save && protected {
         let dir = simulation::data_dir(ws, data)?;
-        let (_tmp, staged) = next.isolated(ws)?;
-        let tests = regression::suite(&staged, &dir, &json!({}), &next)?;
-        let mut passed = tests["ok"] == true;
+        let (_tmp, mut staged) = next.isolated(ws)?;
+        let logic = next.files.keys().any(|file| file.starts_with("Scenarios/"));
+        let tests = if protected && !logic {
+            json!({"status":"not_run","total":0,"passed":0,"rendered":false})
+        } else {
+            regression::suite(&staged, &dir, &json!({}), &next)?
+        };
+        let mut passed = !logic || tests["ok"] == true;
         if p.get("baseline").is_some() {
+            ensure!(logic, "a simulation baseline requires logic scenarios");
             let compare = regression::compare(ws, field(p, "baseline")?, &next, &tests)?;
             passed &= compare["ok"] == true;
             report["comparison"] = compare;
         }
+        if protected {
+            let player = acceptance::suite(&mut staged, &next)?;
+            passed &= player["ok"] == true;
+            report["playerTests"] = player;
+        } else {
+            report["playerTests"] = json!({"status":"not_run","total":0});
+        }
+        report["verified"] = json!(passed);
         report["ok"] = json!(passed);
         report["tests"] = tests;
         transaction::snapshot(ws, &base.revision())?;
@@ -35,13 +50,38 @@ pub(super) fn proposal(
             return Ok(report);
         }
     } else {
+        report["verified"] = json!(false);
         ensure!(
             p.get("baseline").is_none(),
             "a baseline requires verify=true"
         );
     }
+    let verify_maps = || {
+        if report["verified"] != true {
+            return Ok(());
+        }
+        // A logical suite may have finished well before the last graphical
+        // trial. Bind both suites to a single view of each referenced map.
+        let logic = report["tests"]["scenarios"]
+            .as_object()
+            .into_iter()
+            .flat_map(|s| s.values());
+        let players = report["playerTests"]["cases"]
+            .as_array()
+            .into_iter()
+            .flatten();
+        next.verify_test_maps(ws, logic.chain(players))
+    };
+    verify_maps()?;
     if save {
-        report["transaction"] = transaction::commit(ws, &base, &next)?;
+        let transaction = transaction::commit_checked(
+            ws,
+            &base,
+            &next,
+            |_| assets::recheck(ws, &next, &p["edits"]),
+            verify_maps,
+        )?;
+        report["transaction"] = transaction;
         report["saved"] = json!(true);
     }
     Ok(report)
@@ -171,6 +211,7 @@ pub(super) fn sweep(s: &Service, p: &Value) -> Result<Value> {
     let mut entries = vec![];
     let mut passed = 0usize;
     for v in seeds {
+        s.ws.task.progress("seed", entries.len(), seeds.len())?;
         case["seed"] = v.clone();
         match regression::evaluate(&s.ws, &data, &case, p.get("draft")) {
             Ok(result) => {
@@ -191,11 +232,21 @@ pub(super) fn sweep(s: &Service, p: &Value) -> Result<Value> {
 /// Rebuild a plan using its original base and candidate hashes. No arbitrary
 /// nested RPC, writes, packaging or daemon controls can run on a proposal.
 pub(super) const PROBES: &[&str] = &[
+    "acceptance.list",
+    "acceptance.run",
+    "acceptance.suite",
     "project.index",
+    "catalog.query",
+    "catalog.describe",
+    "player.open",
     "project.inspect",
     "project.check",
     "engine.describe",
     "map.list",
+    "quality.plan",
+    "map.patch",
+    "map.decorate",
+    "map.playability",
     "map.analyze",
     "sim.open",
     "sim.replay",
@@ -207,6 +258,11 @@ pub(super) const PROBES: &[&str] = &[
     "test.sweep",
     "trial.run",
     "trial.suite",
+    "asset.list",
+    "asset.plan",
+    "asset.inspect",
+    "asset.diagnose",
+    "asset.audit",
     "visual.asset",
 ];
 pub(super) fn probe(s: &mut Service, p: &Value) -> Result<Value> {
@@ -227,7 +283,7 @@ pub(super) fn probe(s: &mut Service, p: &Value) -> Result<Value> {
     let mut runner = Service::new(staged, s.data.clone());
     let report = runner.call(method, &params)?;
     transaction::snapshot(&s.ws, &base.revision())?;
-    if matches!(method, "sim.open" | "sim.replay") {
+    if matches!(method, "sim.open" | "sim.replay" | "player.open") {
         // Room::open privately pins all inputs needed by restores.
         s.world = runner.world.take();
     }

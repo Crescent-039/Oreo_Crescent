@@ -1,12 +1,26 @@
-# Oreo Forge · AI 玩法开发
+# Oreo 工坊与 AI 开发接口
 
-Forge 是独立工坊里的一组本地开发接口。一个进程绑定一个项目，有一个可暂停的离线模拟世界。多个工具能接力编辑、验证、查错和打包。正常启动游戏或工坊不会开放端口。工坊窗口仍使用 Slint，点击「试玩」或按 F5 后选地图。
+Oreo Forge 是独立工坊里的一组本地开发接口。一个进程绑定一个项目，提供默认调试世界、隔离模拟会话及后台任务。图形桌面使用原生 Slint。点击「试玩」或按 F5 后选择地图，进入隔离单机对局。
+
+| 要做的事 | 从这里开始 |
+| --- | --- |
+| 找到版本、运行测试、查看截图与交接记录 | [工作台](forge-workbench.md) |
+| 验证玩家是否能从实际按钮或快捷键释放技能 | [玩家输入与状态验收](forge-acceptance.md) |
+| 在战争迷雾下建造、指挥与打完整局 | [玩家视角模拟](forge-player.md) |
+| 按稳定标识改参数、查引用与受影响测试 | [内容索引](forge-catalog.md) |
+| 多份候选、断线恢复、并行跑长任务 | [隔离会话与任务](forge-jobs.md) |
+| 组织教学、关卡、胜负结算与持久进度 | [游戏流程](forge-flow.md) |
+| 让 Blender、Oreo FX、ComfyUI 和本机声音库输出可复用素材 | [素材配方](forge-assets.md) |
+| 保留已有地图，局部绘制、布置树木并派单位试走 | [局部改图与实测](forge-cartography.md) |
+| 查成品画面、遮挡、性能、双端同步和胜负记录 | [成品验收](forge-quality.md) |
+| 拆解任务、隔离改动、重试、独立复核和恢复现场 | [AI 协作](forge-director.md) |
+| 复现从地图配方到成品战役的一次完整开发 | [守夜电站](../../examples/gameplay/Nightwatch/README.md) |
 
 ## 第一次运行
 
-准备配套的 `OreoStudio.exe` 和 `Oreo.exe`。把 [AegisLab](../../examples/gameplay/AegisLab) 与 [EngineLab](../../examples/gameplay/EngineLab) 复制到两者同级的 `Mods` 文件夹，把 [forge.ps1](../../tools/forge.ps1) 放在程序旁边。在 `config.toml` 的 `[paths]` 中指定本机的 `ra2_dir`。仅查询 SDK、编辑、静态检查和打包不需要游戏进程。运行真实模拟、读取战区素材和图形测试需要游戏数据。
+准备配套的 `OreoStudio.exe` 和 `Oreo.exe`。把 [AegisLab](../../examples/gameplay/AegisLab)、[EngineLab](../../examples/gameplay/EngineLab) 和 [SignalRun](../../examples/gameplay/SignalRun) 复制到两者同级的 `Mods` 文件夹，把 [forge.ps1](../../tools/forge.ps1) 放在程序旁边。在 `config.toml` 的 `[paths]` 中指定本机的 `ra2_dir`。仅查询 SDK、编辑、静态检查和打包不需要游戏进程。运行真实模拟、读取战区素材和图形测试需要游戏数据。
 
-以下命令在程序目录运行。`AegisLab` 是棱镜重坦对战，`EngineLab` 是电弧、技能和行为树实验场。
+以下命令在程序目录运行。`AegisLab` 是棱镜重坦对战，`EngineLab` 是电弧、技能和行为树实验场，`SignalRun` 是三关连续战役。要试玩编译后的战役，从工作台「构建产物」里选择并打开，或者使用 `.\OreoStudio.exe --campaign .\Campaigns\SignalRun.oreopak`。详见[独立战役入口](forge-flow.md#只拿成品包玩战役)。
 
 ```powershell
 .\forge.ps1 start -Project AegisLab
@@ -26,7 +40,7 @@ Forge 是独立工坊里的一组本地开发接口。一个进程绑定一个�
 - 默认项目是 `AegisLab`。可用 `-HomeDir` 指定安装目录。`status` 显示进程号、项目和暂停的世界。`start` 会复用该项目已有的服务。退出调用脚本不影响服务，`stop` 关闭它。没有开机自启、系统服务注册或远程监听。
 - 端口由系统分配，服务只绑定 `127.0.0.1`。每次启动生成随机凭据，启动器通过一次性命名管道接收，使用当前 Windows 用户的 DPAPI 保存在 `StudioOutput/Sessions`。不要分享此目录或把它打进包。它授权操作整个当前项目。在同一账户内只运行可信工具和项目。
 - 可传 `-RequestFile params.json` 输入 UTF-8 参数对象。脚本只将 JSON 响应写到标准输出。读取 `error`、`result.ok` 和 `saved`，不要只判断进程是否有响应。语法错误、版本冲突或验收失败都会产生非零退出码。
-- 服务按到达顺序串行处理。图形测试进行中，后续调用会排队。超时后先用 `project.history`、`project.index` 或 `sim.status` 核对进度。不要盲目重发写操作。多个独立任务应使用不同项目副本或独立 `--serve` 进程。
+- 同步调用按到达顺序处理。长任务优先用 `job.submit` 并记录任务 ID。多次调用可用 `session.open` 隔离各自的世界。超时后先查 `job.status`、`project.history` 或 `session.list`。
 
 ## 给 AI 的最短路径
 
@@ -34,7 +48,7 @@ Forge 是独立工坊里的一组本地开发接口。一个进程绑定一个�
 2. 用 `project.index` 保存强版本号 `revision`，再查询目标、依赖和用例。调用 `edit.describe` 取得结构化操作。先做 `project.plan`，检查 `files`、`impact`、`candidate` 和联机影响。
 3. 用 `project.verify` 在隔离工程跑全部场景。失败后用 `project.probe` 在同一候选版本上读对象、缩减、步进或渲染。自动化不要通过改弱断言让测试通过。
 4. 用 `project.apply` 提交同一批 `edits`，同时传入 `base`、`candidate` 和 `verify:true`。保留响应里的 `transaction.undo` 与 `transaction.revision`。回滚只接受对应版本，不覆盖其他进程的新修改。若回滚的是一次修复，`project.undo` 会逐字节还原修复前的内容。`valid=false` 和 `diagnostic` 表明原版本仍有错误，不能直接打包。
-5. 用 `test.parity` 对照图形实测，用 `pack.build` 生成发布内容，再用 `pack.verify` 和 `pack.play` 验证。联机规则有变化时，两端都需要拿到相同的引擎和玩法内容。用[本机双端验证工具](../../tools/lua_sync/README.md)单独检查同步。
+5. 用 `test.parity` 对照图形实测，用 `pack.build` 生成发布内容，再用 `pack.verify` 和 `pack.play` 验证。有玩家目标时也要检查 `pack.inputs`。联机规则有变化时，两端都需要拿到相同的引擎和玩法内容。用[本机双端验证工具](../../tools/lua_sync/README.md)单独检查同步。
 
 ### 进程接口
 
@@ -54,7 +68,7 @@ OreoStudio.exe --describe --json
 {"jsonrpc":"2.0","id":1,"method":"project.index","params":{"target":"lab.arc/abilities/Arc"}}
 ```
 
-## 七个阶段
+## 开发接口分组
 
 ### 1. 查询接口与运行限制
 
@@ -113,11 +127,13 @@ else:
 | `test.parity` | 同一案例分别运行无头模拟和静音图形客户端，逐项比较动作及断言，包括拒绝原因 |
 | `trial.run` 和 `trial.suite` | 图形运行，输出 `trial`、截图和报告路径。图形批测固定完整工程快照 |
 
-`test.generate` 和 `test.minimize` 的范围是可描述的施法边界与可观察失败，不推断每个自定义脚本的设计意图。属性消耗用 `attributeBase` 核对基础值，`attribute` 是应用增益后的显示值。发生脚本异常、未收到观测或渲染层缺失时应先查对应诊断。没有定义场景的项目不能直接使用全量验收。
+`test.generate` 和 `test.minimize` 的范围是可描述的施法边界与可观察失败，不推断每个自定义脚本的设计意图。属性消耗用 `attributeBase` 核对基础值，`attribute` 是应用增益后的显示值。发生脚本异常、未收到观测或渲染层缺失时应先查对应诊断。逻辑回归需要场景。只有玩家验收的工程可直接运行 `acceptance.suite` 及 `project.verify`，缺少的逻辑部分显示未测。
 
 ### 5. 增量打包并在引擎中运行
 
 用 `pack.build` 传入 `base`。`.oreopak` 根据内容做去重和分块压缩，对复用缓存进行校验，返回 `id`、`path`、`cache` 和 `files`。`pack.verify` 按 ID 重新解码清单、数据块、运行记录与摘要。`pack.diff` 的 `id` 与 `other` 指向两个构建，可分别判断规则、显示和模组文件校验是否变化。`sameMatchInputs` 只覆盖编译包文件清单。最终联机还会检查引擎版本、地图与单独解析的依赖。
+
+散装 SDK 工程的 `Scenarios/` 和 `Acceptance/` 只在一级目录中识别已启用插件的 v1 测试。它们影响编辑版本和验收基线，单独增加合法用例无需重新校验联机内容。子目录、其他 JSON、脚本、地图、素材和 `flow.json` 仍参与比对。完整文件检查始终列出测试。详见[按对象编辑和追踪依赖](forge-catalog.md)。
 
 - `Gameplay.ogc` 保存按依赖排序的规则和 SDK 组合结果。`Interface.ogc` 装载本地 HUD。记录采用版本化二进制容器，内部是经过检查的带标记 Lua 文本，运行时使用引擎自带解释器。不要将它当作源码保密方案。
 - 场景、编辑器元数据和插件源目录不会进入编译包。发布内容不会加载来自运行目录的混合脚本。`pack.play` 以 `id`、`map` 和可选 `frames` 进行静音、隐藏窗口的独立试玩。检查 `compiled`、`hud_loaded`、`plugins_loaded` 与 `ok`。短于预期帧数的正常终局会标记 `ended:true`、`framesReached:false`。

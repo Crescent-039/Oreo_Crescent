@@ -81,7 +81,7 @@ impl Differences {
 pub(crate) fn read_for_match(dir: &Path) -> std::io::Result<Checked> {
     let mut result = check(dir, &AtomicBool::new(false))?;
     // Keep the entire list for Check Files and publishing. Only the match
-    // input leaves out the local presentation roles of validated packages.
+    // input leaves out local roles and authoring tests of validated projects.
     // An arbitrary .lua, .json, or similarly named folder still counts.
     #[cfg(not(target_arch = "wasm32"))]
     if dir
@@ -102,7 +102,7 @@ pub(crate) fn read_for_match(dir: &Path) -> std::io::Result<Checked> {
         result
             .found
             .entries
-            .retain(|e| !project.local_files.contains(&e.path.to_ascii_uppercase()));
+            .retain(|e| !project.is_local_file(dir, &e.path, &e.digest));
     }
     Ok(result)
 }

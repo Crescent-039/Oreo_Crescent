@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "plugin": "grid.watch",
+  "map": "project/watch.map",
+  "actors": {"pilot": {"owner": "human", "type": "APOC"}},
+  "title": "无操作时电量每秒减少 4，每波增援按时进场",
+  "frames": 234,
+  "actions": [],
+  "assertions": [
+    {"frame":2,"actor":"pilot","metric":"attribute","name":"battery","value":100},
+    {"frame":2,"actor":"pilot","metric":"attribute","name":"turbine","value":0},
+    {"frame":17,"actor":"pilot","metric":"attribute","name":"battery","value":96},
+    {"frame":62,"actor":"pilot","metric":"attribute","name":"battery","value":84},
+    {"frame":74,"actor":"pilot","metric":"attribute","name":"wave","value":0},
+    {"frame":78,"actor":"pilot","metric":"attribute","name":"wave","value":1},
+    {"frame":78,"actor":"pilot","metric":"attribute","name":"arrivals","value":3},
+    {"frame":212,"actor":"pilot","metric":"attribute","name":"wave","value":2},
+    {"frame":212,"actor":"pilot","metric":"attribute","name":"arrivals","value":6},
+    {"frame":227,"actor":"pilot","metric":"attribute","name":"battery","value":40}
+  ],
+  "captures": [78, 227]
+}

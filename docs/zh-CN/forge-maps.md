@@ -8,6 +8,10 @@
 | [双桥海峡](../../examples/forge/maps/straits.json) | 八个出生点、两座低桥、两处高台和油井、坡地、道路、树林、宝石矿和定时光照 | 需要 `--data` |
 | [种子地图](../../examples/forge/maps/random.json) | 使用引擎随机地图生成器并检查生成结果 | 需要 `--data` |
 
+## 查询试玩地图
+
+`map.list` 和工坊 F5 使用同一份地图列表。`maps` 始终只包含能在当前工作区解析的 ID。`recommendation` 提供建议的 `id`、依据类别 `kind` 和来源文件 `source`。有推荐时该 ID 排在首位。依次尝试战役首关、玩家验收和逻辑场景，后两者按文件名顺序查找。未命中时 `recommendation` 是 `null`。无效的路径不会被添加到列表。推荐只说明工程引用了该地图，仍应通过试玩或真实验收检查脚本与地图内容是否匹配。
+
 ## 一次生成
 
 下例从仓库根目录运行，`OREO_STUDIO` 指向工作台程序，`OREO_MOD` 指向现有工程目录，`OREO_DATA` 可指向拥有地图素材和规则的游戏数据目录。未指定 `--data` 时，关联了游戏的工作台使用该游戏配置中的数据目录。
@@ -119,6 +123,8 @@ with subprocess.Popen(args + ["--serve"], stdin=subprocess.PIPE, stdout=subproce
 - 若要指定建筑给某个出生点，使用 `{"kind":"building","type":"GAPOWR","at":[38,56],"footprint":[2,2],"transferToSlot":0}`。建筑或船厂以中立身份加载，使用零秒时间事件过户给实际占用该出生点的玩家。槽位从 0 开始，空槽没有可接收的玩家。每个目标槽位只生成一组独立标签与时间动作，未选中该选项的建筑保持原有归属。引擎会在正常事件调度中逐批执行过户。多槽位可能分布在不同帧，编写验收时请检查目标建筑的实际归属再下达后续命令。
 - `homeOre` 默认开启，每处出生点放一块半径 3、密度 10 的普通矿。`deposits` 最多 128 项，写 `at`、`radius`、`density` 和可选 `gems:true`，半径和密度范围均为 1 至 12。矿区须完全落在空闲平地。
 - `lighting` 要求 `ambient`、`red`、`green`、`blue`，可加 `ground` 和 `level`，均为 0 至 2。靶场夜间对照可用 `{"ambient":0.45,"red":0.62,"green":0.75,"blue":1.0}`，其他布局不动。
+- 可选 `lighting.fade` 按逻辑帧控制后续环境光触发器的渐变速度。[守夜电站配方](../../examples/forge/maps/watch.json)使用 `{"everyFrames":3,"stepPercent":2}`，每 3 个逻辑帧向目标靠近 2 个百分点。间隔限 1 至 3600 帧，步长限 1 至 200。工坊写入地图自己的 `[AudioVisual]`。省略时沿用游戏规则。`setAmbient` 改变目标值，实际亮度逐步变化。
+- `lighting.emitters` 给本图指定类型的所有建筑配置局部光源。需要游戏数据，类型必须已注册且初始地图包含该建筑。最多 32 种，不重复。每项形如 `{"type":"GALITE","radiusCells":3.5,"intensity":0.34,"tint":[0.46,0.21,-0.22]}`。半径以格为单位，范围 0.25 至 32。强度 0 至 2，三通道增量分别为 −2 至 2。建议同时测环境光值和远处地面的 `meanLuma`，避免局部灯光过强盖住夜色。
 - `triggers` 最多 64 项，支持 `{"action":"revealAll","after":3}` 和 `{"action":"setAmbient","after":120,"percent":95}`。`after` 是模拟秒，0 至 65535，`percent` 范围为 0 至 200。生成一次性触发器、标签、时间事件和动作。
 
 ### 随机生成

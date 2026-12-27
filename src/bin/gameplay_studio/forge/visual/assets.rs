@@ -11,6 +11,7 @@ use vera20k_core::assets::{
 };
 
 mod models;
+pub(in super::super) use models::limit_voxels;
 
 pub(super) fn describe() -> Value {
     json!({

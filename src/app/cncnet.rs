@@ -547,6 +547,18 @@ impl App {
                 SpawnTransport::Direct(_) => progress.mode = ExternalLaunchMode::Direct,
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(&request.game, SpawnGame::Skirmish(_))
+            && std::env::var_os("OREO_STUDIO_PREVIEW").is_some_and(|v| v == "1")
+            && std::env::var_os("OREO_STUDIO_CAMPAIGN").is_some_and(|v| v == "1")
+            && std::env::var_os("OREO_STUDIO_PROBE").is_none()
+        {
+            crate::entry::studio_session::validate(
+                &std::env::current_dir()?.canonicalize()?,
+                &std::env::current_exe()?.canonicalize()?,
+            )?;
+            progress.studio_debrief = true;
+        }
         state.external_launch.begin(progress);
         #[cfg(not(target_arch = "wasm32"))]
         if matches!(&request.game, SpawnGame::Skirmish(_))
@@ -837,6 +849,11 @@ impl App {
                 state.frontend.screen,
                 crate::ui::game_screen::GameScreen::MissionResult { .. }
             );
+            #[cfg(not(target_arch = "wasm32"))]
+            if state.external_launch.take_studio_debrief(on_score) {
+                Self::apply_spawn_action(state, crate::app::external_launch::SpawnAction::Leave);
+                return;
+            }
             if let Some(leave_at) = leave_at {
                 state
                     .external_launch

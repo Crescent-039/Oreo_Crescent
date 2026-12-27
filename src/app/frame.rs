@@ -1538,6 +1538,68 @@ impl App {
         // follow the frame's service, so the picture judged below shows what
         // they changed and their console lines join this frame's messages.
         crate::app::ui_modules::render_frame(state);
+        #[cfg(not(target_arch = "wasm32"))]
+        if state.external_launch.trial.controls_active() {
+            use super::input::{dispatch, keyboard};
+            use super::studio_trial::Action;
+            use winit::{
+                event::ElementState,
+                keyboard::{Key, KeyLocation},
+            };
+            let cfg = state.renderer.gpu.config();
+            let events = state
+                .external_launch
+                .trial
+                .input([cfg.width, cfg.height], || {
+                    state
+                        .match_state
+                        .ui_modules
+                        .as_ref()
+                        .map(|ui| ui.trial_widgets())
+                });
+            for action in events {
+                match action {
+                    Action::Cursor([x, y]) => {
+                        state.match_state.input.cursor_x = x as f32;
+                        state.match_state.input.cursor_y = y as f32;
+                        dispatch::handle_cursor_moved_in_game(state);
+                    }
+                    Action::Button(button, edge) => {
+                        dispatch::handle_mouse_input(state, button, edge);
+                    }
+                    Action::Key(physical, key) => {
+                        let logical = Key::Character(key.to_ascii_lowercase().into());
+                        for edge in [ElementState::Pressed, ElementState::Released] {
+                            keyboard::in_game_key_edge(
+                                state,
+                                keyboard::InGameKeyEdge {
+                                    physical,
+                                    logical: &logical,
+                                    unmodified: &logical,
+                                    location: KeyLocation::Standard,
+                                    state: edge,
+                                    repeat: false,
+                                    text: edge.is_pressed().then_some(&key),
+                                },
+                                false,
+                            );
+                        }
+                    }
+                    Action::Selection(min) => {
+                        let rules = crate::app::shell_rules::active_rules(
+                            crate::app::shell_rules::RulesSource::of(
+                                state.frontend.shell_route,
+                                &state.frontend.screen,
+                            ),
+                            &state.shell_rules,
+                            &state.match_state.sim_runtime,
+                        );
+                        let count = dispatch::selected_in_order(&state.match_state, rules).len();
+                        state.external_launch.trial.selection(count, min);
+                    }
+                }
+            }
+        }
         // Native polls timed pause before Logic, then Manage55DDA5 afterwards.
         // Retain that admission: Action110 can enter a new hold during Logic.
         // Exact-step diagnostics already advanced their admitted frame above.

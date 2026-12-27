@@ -1,6 +1,7 @@
+import { Theme } from "themes.slint";
 export component Icon inherits Rectangle {
     in property<string> glyph;
-    in property<color> ink: #ffffff;
+    in property<color> ink: Theme.paint.heading;
     width: 18px; height: self.width;
     if glyph == "tree": Path { width: parent.width; height: parent.height; viewbox-width: 24; viewbox-height: 24; stroke: root.ink; stroke-width: max(1px, parent.width / 13); commands: "M9 3h6v5H9zM2 16h7v5H2zm13 0h7v5h-7zM12 8v4m-7 4v-4h14v4"; }
     if glyph == "timeline": Path { width: parent.width; height: parent.height; viewbox-width: 24; viewbox-height: 24; stroke: root.ink; stroke-width: max(1px, parent.width / 13); commands: "M3 5h18M3 19h18M4 12h4m8 0h4m-8-4 4 4-4 4-4-4z"; }

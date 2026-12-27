@@ -149,6 +149,20 @@ pub(crate) fn in_game_key_edge(
         return;
     }
     let binding_key = hotkeys::binding_logical_key(edge.logical, edge.unmodified, edge.location);
+    // This path is opt-in per visible gameplay widget. Dialogs, chat, the
+    // inspector, pause, campaign input locks and modifier chords take priority.
+    #[cfg(not(target_arch = "wasm32"))]
+    if !locked
+        && !paused_at_event
+        && edge.state.is_pressed()
+        && crate::app::ui_modules::claimed_shortcut(
+            &mut state.match_state,
+            binding_key,
+            edge.repeat,
+        )
+    {
+        return;
+    }
     let mut resolution = state.match_state.input.hotkey_bindings.resolve_event(
         binding_key,
         edge.location,

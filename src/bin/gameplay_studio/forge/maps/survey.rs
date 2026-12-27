@@ -408,6 +408,61 @@ impl Grid {
         lengths
     }
 
+    // One pre-existing route to every reachable start, every short-range
+    // ore tile and each explicit land endpoint. Decorating cannot consume
+    // these cells, even when the author requested no minimum route count.
+    pub(super) fn preserve_paths(
+        &self,
+        starts: &[Point],
+        limits: &Limits,
+    ) -> Result<BTreeSet<Point>> {
+        let count = starts.len() + limits.paths.len();
+        ensure!(
+            count * self.cells.len() <= 80_000_000,
+            "too many path reservations for this map"
+        );
+        let starts = starts
+            .iter()
+            .map(|&p| self.index(p))
+            .collect::<Result<Vec<_>>>()?;
+        let mut protected = vec![false; self.cells.len()];
+        let skip = vec![false; self.cells.len()];
+        let reserve = |tree: &Search, mut end: usize, protected: &mut [bool]| {
+            if tree.dist[end] == u32::MAX {
+                return;
+            }
+            while tree.dist[end] > 0 {
+                protected[end] = true;
+                end = tree.prev[end];
+            }
+            protected[end] = true;
+        };
+        for (i, &at) in starts.iter().enumerate() {
+            let tree = self.search(at, &skip, None, false);
+            for &end in &starts[i + 1..] {
+                reserve(&tree, end, &mut protected);
+            }
+            for (k, c) in self.cells.iter().enumerate() {
+                if c.ore > 0 && tree.dist[k] <= 24 {
+                    reserve(&tree, k, &mut protected);
+                }
+            }
+        }
+        for check in &limits.paths {
+            if check.sea {
+                continue;
+            }
+            let end = self.index(check.to)?;
+            let tree = self.search(self.index(check.from)?, &skip, Some(end), false);
+            reserve(&tree, end, &mut protected);
+        }
+        Ok(protected
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, v)| v.then(|| self.xy(i)))
+            .collect())
+    }
+
     fn water_components(&self) -> (Vec<usize>, Vec<usize>) {
         let mut labels = vec![0; self.cells.len()];
         let mut sizes = vec![0];

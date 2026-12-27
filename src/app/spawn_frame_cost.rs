@@ -21,16 +21,21 @@
 
 use crate::app::diagnostics::thread_load::calling_thread_cpu;
 use crate::util::time::{Duration, Instant};
+mod resources;
 
 /// A launch's record. Empty until the match reaches its first frame to count.
 #[derive(Debug, Default)]
 pub(crate) struct FrameCost {
     /// The first simulation frame to count from.
     from_frame: u32,
+    resources: resources::Sampler,
     /// The simulation frame the last service pass saw, once counting.
     frames: Option<(u32, u32)>,
     /// Each drawn picture's main-thread time.
     pictures: Vec<Duration>,
+    /// Wall time from draw entry to handoff. Unlike Windows thread CPU
+    /// accounting this has sub-frame resolution on fast clients.
+    draw_wall: Vec<Duration>,
     last_present: Option<Instant>,
     present_intervals: Vec<Duration>,
     intermediate_pictures: usize,
@@ -56,7 +61,7 @@ pub(crate) struct FrameCost {
 /// The calling thread's CPU time at the start of a counted span; `None`
 /// while nothing counts, so an ordinary launch reads no clock.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Span(Option<Duration>);
+pub(crate) struct Span(Option<Duration>, Option<Instant>);
 
 impl Span {
     fn elapsed(self) -> Option<Duration> {
@@ -116,6 +121,10 @@ impl FrameCost {
                 }
             }
             Sample::Picture(span) => {
+                if let Some(start) = span.1 {
+                    self.draw_wall
+                        .push(Instant::now().saturating_duration_since(start));
+                }
                 if let Some(spent) = span.elapsed() {
                     self.pictures.push(spent);
                 }
@@ -145,6 +154,7 @@ impl FrameCost {
         let Some((_, frame)) = self.frames else {
             return;
         };
+        self.resources.observe(at);
         self.buffered_voxels.atlas += buffered.atlas;
         self.buffered_voxels.gpu += buffered.gpu;
         self.buffered_voxels.cpu += buffered.cpu;
@@ -186,6 +196,8 @@ impl FrameCost {
         let mean = |times: &[Duration]| ms(times.iter().sum()) / times.len() as f64;
         let mut pictures = self.pictures.clone();
         pictures.sort_unstable();
+        let mut wall = self.draw_wall.clone();
+        wall.sort_unstable();
         let mut ticks = self.ticks.clone();
         ticks.sort_unstable();
         let at = |sorted: &[Duration], fraction: f64| {
@@ -201,10 +213,16 @@ impl FrameCost {
         Some(FrameCostReport {
             first_frame,
             last_frame,
+            resources: self.resources.report(),
+            present_mean_ms: (!present_intervals.is_empty()).then(|| mean(&present_intervals)),
+            present_p50_ms: (!present_intervals.is_empty()).then(|| at(&present_intervals, 0.5)),
+            present_p95_ms: (!present_intervals.is_empty()).then(|| at(&present_intervals, 0.95)),
             frame_ms: draw_ms + service_ms,
             draw_ms,
             draw_p50_ms: at(&pictures, 0.5),
             draw_p99_ms: at(&pictures, 0.99),
+            draw_wall_p50_ms: (!wall.is_empty()).then(|| at(&wall, 0.50)),
+            draw_wall_p99_ms: (!wall.is_empty()).then(|| at(&wall, 0.99)),
             service_ms,
             pictures: pictures.len(),
             present_p99_ms: (!present_intervals.is_empty()).then(|| at(&present_intervals, 0.99)),
@@ -238,11 +256,17 @@ pub(crate) struct FrameCostReport {
     pub(crate) draw_ms: f64,
     pub(crate) draw_p50_ms: f64,
     pub(crate) draw_p99_ms: f64,
+    pub(crate) draw_wall_p50_ms: Option<f64>,
+    pub(crate) draw_wall_p99_ms: Option<f64>,
     /// The mean simulation frame's service, without the frame's own tick.
     pub(crate) service_ms: f64,
     pub(crate) pictures: usize,
     /// Wall time between battlefield hand-offs. This ends before display scanout.
+    pub(crate) present_mean_ms: Option<f64>,
+    pub(crate) present_p50_ms: Option<f64>,
+    pub(crate) present_p95_ms: Option<f64>,
     pub(crate) present_p99_ms: Option<f64>,
+    pub(crate) resources: resources::Report,
     /// Battlefield pictures with a moving unit sampled between adjacent ticks.
     pub(crate) intermediate_pictures: usize,
     /// Hand-offs with a submitted infantry body origin strictly between its endpoints.
@@ -290,7 +314,10 @@ pub(crate) enum Sample<'a> {
 /// Start a span on the calling thread; it counts only while `cost` does.
 pub(crate) fn begin(cost: Option<&FrameCost>) -> Span {
     let counting = cost.is_some_and(FrameCost::counting);
-    Span(counting.then(calling_thread_cpu).flatten())
+    Span(
+        counting.then(calling_thread_cpu).flatten(),
+        counting.then(Instant::now),
+    )
 }
 
 #[cfg(all(test, tests_app))]

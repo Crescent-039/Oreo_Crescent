@@ -3,6 +3,8 @@
 //! Replays and saves use exactly those bytes, even if the mod changes.
 mod abilities;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod authoring;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod check;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod compiled;
@@ -120,6 +122,33 @@ pub struct Project {
 }
 
 impl Project {
+    /// Filter only files belonging to a validated loose SDK project. A
+    /// candidate must still match what the original file scan observed.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn is_local_file(&self, root: &Path, path: &str, digest: &[u8; 32]) -> bool {
+        if self.local_files.contains(&path.to_ascii_uppercase()) {
+            return true;
+        }
+        let Some(case) = authoring::Case::path(path) else {
+            return false;
+        };
+        let at = root.join(path);
+        if self.plugins.is_empty()
+            || !at
+                .parent()
+                .is_some_and(|p| plain(p).is_ok_and(|m| m.is_dir()))
+            || !plain(&at).is_ok_and(|m| m.is_file() && m.len() <= authoring::LIMIT as u64)
+        {
+            return false;
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(&at)
+            .and_then(|f| f.take(authoring::LIMIT as u64 + 1).read_to_end(&mut bytes))
+            .is_ok()
+            && crate::util::sha256::sha256_bytes(&bytes) == *digest
+            && case.recognizes(&bytes, |id| self.plugins.iter().any(|p| p.id == id))
+    }
+
     pub fn read(root: &Path) -> Result<Self, String> {
         let dir = root.join("Plugins");
         if !dir.try_exists().map_err(|e| e.to_string())? {
@@ -233,6 +262,14 @@ impl Project {
 
     /// A project without plugins still uses the original standalone mod path.
     pub fn bundle(&self, legacy: Option<&[u8]>) -> Result<Option<Vec<u8>>, String> {
+        self.bundle_for(legacy, None)
+    }
+
+    fn bundle_for(
+        &self,
+        legacy: Option<&[u8]>,
+        campaign: Option<&str>,
+    ) -> Result<Option<Vec<u8>>, String> {
         use crate::map::ext_module_pack::lua;
         if self.plugins.is_empty() {
             return legacy.map(lua::mod_source).transpose();
@@ -243,6 +280,9 @@ impl Project {
         {
             let mut source = String::from_utf8(vera20k_wasm_ext::GAMEPLAY_HEADER.to_vec()).unwrap();
             source.push_str(&mode::validate(&self.plugins)?.line());
+            if let Some(owner) = campaign {
+                source.push_str(&compiled::flow_slot(owner)?);
+            }
             // Reserve before any top-level plugin code can queue work. The
             // distribution is independent of load order and runtime failures.
             let slots = self.plugins.len() + usize::from(legacy.is_some());
@@ -254,11 +294,20 @@ impl Project {
                     "id":p.id, "version":p.version, "settings":p.settings, "data":p.data,
                     "dependencies":p.dependencies, "budget":p.budget, "critical":p.critical
                 });
-                source.push_str("register(");
+                let bound = campaign == Some(p.id.as_str());
+                source.push_str(if bound {
+                    "do local owner="
+                } else {
+                    "register("
+                });
                 lua_value(&spec, &mut source);
-                source.push(',');
+                source.push_str(if bound {
+                    "\nowner.data.flow=sdk_flow_data\nregister(owner,"
+                } else {
+                    ","
+                });
                 quote(p.simulation.as_deref().unwrap_or(""), &mut source);
-                source.push_str(")\n");
+                source.push_str(if bound { ") end\n" } else { ")\n" });
             }
             if let Some(bytes) = legacy {
                 let text = std::str::from_utf8(bytes)

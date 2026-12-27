@@ -1,0 +1,27 @@
+[
+  {"id":"watch","kind":"panel","x":16,"y":22,"w":302,"h":182,"background":"#071017F2","color":"#94ADBD"},
+  {"id":"header","kind":"label","x":33,"y":36,"w":120,"h":22,"text":"守夜电站","color":"#FCFAEC"},
+  {"id":"clock","kind":"label","x":166,"y":36,"w":144,"h":22,"text":"距天亮   {value} 秒","bind":"global.time","color":"#FBE4BE"},
+  {"id":"rule","kind":"label","x":33,"y":65,"w":268,"h":1,"background":"#476072"},
+  {"id":"battery","kind":"label","x":33,"y":78,"w":148,"h":20,"text":"电量    {value} / 100","bind":"global.battery","color":"#FFCD83"},
+  {"id":"loss","kind":"label","x":204,"y":78,"w":98,"h":20,"text":"每秒  -{value}","bind":"global.drain","color":"#FFCD83"},
+  {"id":"power","kind":"bar","x":33,"y":103,"w":268,"h":7,"bind":"global.battery","maximum":"global.capacity","color":"#FFC56F","background":"#483522"},
+  {"id":"core","kind":"label","x":33,"y":122,"w":260,"h":20,"text":"电站耐久    {value} / {max}","bind":"global.hp","maximum":"global.hpMax","color":"#AFFDDE"},
+  {"id":"hp","kind":"bar","x":33,"y":147,"w":268,"h":7,"bind":"global.hp","maximum":"global.hpMax","color":"#74E7BF","background":"#1E443E"},
+  {"id":"wave","kind":"label","x":33,"y":168,"w":116,"h":22,"text":"攻势   {value} / 4","bind":"global.wave","color":"#D5E1E6"},
+  {"id":"quiet","kind":"label","x":162,"y":168,"w":148,"h":22,"text":"防守两条公路","show_if":"global.quiet","color":"#D5E1E6"},
+  {"id":"east","kind":"label","x":162,"y":168,"w":148,"h":22,"text":"来袭    右侧公路","show_if":"global.east","color":"#FFAD91"},
+  {"id":"south","kind":"label","x":162,"y":168,"w":148,"h":22,"text":"来袭    下方公路","show_if":"global.south","color":"#FFAD91"},
+  {"id":"warning","kind":"label","x":16,"y":212,"w":302,"h":31,"text":"   低电量    按 X 紧急检修","show_if":"global.critical","color":"#FFF3D0","background":"#8D3321F3"},
+
+  {"id":"console","kind":"panel","x":16,"y":18,"w":456,"h":112,"anchor":"bottom-left","background":"#071017F2","color":"#94ADBD"},
+  {"id":"scrap","kind":"label","x":32,"y":95,"w":165,"h":21,"anchor":"bottom-left","text":"零件    {value}  /  80","bind":"house.resource.parts","color":"#EFF9FF"},
+  {"id":"stock","kind":"label","x":210,"y":95,"w":253,"h":21,"anchor":"bottom-left","text":"改装可降低每秒耗电量","show_if":"global.stock","color":"#FFCD83"},
+  {"id":"upgraded","kind":"label","x":210,"y":95,"w":253,"h":21,"anchor":"bottom-left","text":"涡轮已改装   耗电降低 1","show_if":"global.upgraded","color":"#AFFDDE"},
+  {"id":"storage","kind":"bar","x":32,"y":84,"w":424,"h":4,"anchor":"bottom-left","bind":"house.resource.parts","maximum":"house.limit.parts","color":"#B4D9FB","background":"#243B4D"},
+  {"id":"pulse","kind":"button","x":32,"y":41,"w":136,"h":33,"anchor":"bottom-left","command":"pulse","hotkey":"Z","capture_hotkey":true,"enable_if":"global.pulseReady","text":"Z   脉冲   24","tooltip":"打击电站 9 格内敌军，冷却 7 秒","background":"#122C40","color":"#BBDFFD"},
+  {"id":"pulseTime","kind":"cooldown","x":32,"y":30,"w":136,"h":5,"anchor":"bottom-left","command":"pulse","color":"#B4D9FB"},
+  {"id":"service","kind":"button","x":176,"y":41,"w":136,"h":33,"anchor":"bottom-left","command":"service","hotkey":"X","capture_hotkey":true,"enable_if":"global.serviceReady","text":"X   检修   22","tooltip":"充电并维修电站和坦克，冷却 6 秒","background":"#14342E","color":"#AFFDDE"},
+  {"id":"serviceTime","kind":"cooldown","x":176,"y":30,"w":136,"h":5,"anchor":"bottom-left","command":"service","color":"#74E7BF"},
+  {"id":"turbine","kind":"button","x":320,"y":41,"w":136,"h":33,"anchor":"bottom-left","command":"turbine","hotkey":"C","capture_hotkey":true,"enable_if":"global.turbineReady","text":"C   改装   36","tooltip":"每秒少耗 1 点电，整场仅限一次","background":"#382D20","color":"#FFCD83"}
+]

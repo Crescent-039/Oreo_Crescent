@@ -1,0 +1,78 @@
+// All chrome uses the same semantic roles. Media and game captures retain
+// their own colors. The order also supplies the menu's numeric shortcuts.
+export struct Swatch {
+    name: string, detail: string, light: bool,
+    canvas: color, bar: color, rail: color, panel: color, field: color,
+    raised: color, hover: color, selected: color, pressed: color,
+    line: color, edge: color, outline: color, dim: color,
+    muted: color, text: color, heading: color,
+    accent: color, over: color, down: color, on-accent: color, on-secondary: color,
+    shade: color, viewer: color,
+}
+
+export global Theme {
+    out property <[Swatch]> choices: [
+        {
+            name: "经典黑白", detail: "黑色底板 · 白色线框", light: false,
+            canvas: #090909, bar: #070707, rail: #0c0c0c, panel: #101010, field: #080808,
+            raised: #151515, hover: #202020, selected: #262626, pressed: #363636,
+            line: #303030, edge: #444444, outline: #777777, dim: #999999,
+            muted: #b5b5b5, text: #dedede, heading: #fafafa,
+            accent: #ffffff, over: #dddddd, down: #bbbbbb, on-accent: #080808, on-secondary: #353535,
+            shade: #000000bb, viewer: #050505fc,
+        },
+        {
+            name: "极地冰蓝", detail: "午夜蓝底 · 冰蓝高亮", light: false,
+            canvas: #0a121f, bar: #080f1c, rail: #0e192a, panel: #122136, field: #091527,
+            raised: #182b43, hover: #1c344f, selected: #20405d, pressed: #27506d,
+            line: #273e58, edge: #385673, outline: #668bab, dim: #90acc6,
+            muted: #a9c2d9, text: #d2e4f6, heading: #f1f8ff,
+            accent: #79d3ff, over: #a5e4ff, down: #51b8ea, on-accent: #07192b, on-secondary: #113d56,
+            shade: #000816b3, viewer: #071220fc,
+        },
+        {
+            name: "暮色琥珀", detail: "深棕底板 · 暖金高亮", light: false,
+            canvas: #171310, bar: #120f0d, rail: #1d1713, panel: #241d18, field: #16100e,
+            raised: #30251b, hover: #3b2d20, selected: #483421, pressed: #563d24,
+            line: #443529, edge: #624a35, outline: #a27f59, dim: #bea487,
+            muted: #d0b79e, text: #f1dfce, heading: #fff4e5,
+            accent: #ffc16b, over: #ffd499, down: #eba244, on-accent: #2c1807, on-secondary: #57300b,
+            shade: #0e0602ad, viewer: #160f0bfc,
+        },
+        {
+            name: "薄荷晨光", detail: "雾白底板 · 松石绿高亮", light: true,
+            canvas: #ecf4f1, bar: #fcfffe, rail: #f6fbf9, panel: #ffffff, field: #f6fbfa,
+            raised: #e5f2ed, hover: #e1f1ec, selected: #ceebe1, pressed: #baded1,
+            line: #c4d9d1, edge: #9bbab0, outline: #63877d, dim: #49665f,
+            muted: #435f59, text: #294943, heading: #102f2a,
+            accent: #006d59, over: #005945, down: #044837, on-accent: #ffffff, on-secondary: #ddfff3,
+            shade: #082b2366, viewer: #edf6f3fc,
+        },
+    ];
+
+    // Selection belongs to this window. Only a deliberate choice updates
+    // the next launch. The host never sees transient preview values.
+    in-out property <int> saved: 0;
+    in-out property <int> preview: -1;
+    in-out property <bool> opened: false;
+    out property <int> current: opened && preview >= 0 ? preview : saved;
+    out property <Swatch> paint: choices[current];
+    out property <bool> temporary;
+    pure callback illustration(bool, color, color) -> image;
+    callback persist(int) -> bool;
+
+    public function open() {
+        preview = -1;
+        opened = true;
+    }
+    public function cancel() {
+        opened = false;
+        preview = -1;
+    }
+    public function apply(index: int) {
+        if index < 0 || index >= choices.length { return; }
+        saved = index;
+        temporary = !persist(index);
+        cancel();
+    }
+}

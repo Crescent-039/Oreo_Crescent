@@ -1,0 +1,198 @@
+import { Theme } from "themes.slint";
+import {ScrollView} from "std-widgets.slint";
+import {Item,Label,Mono,Rule,Hot,Btn,Entry,Guide} from "controls.slint";
+import {Icon} from "icons.slint";
+
+// The view contains data only. All actions resolve to typed operations on the
+// selected local project. No embedded browser, command strings or listeners.
+export struct WorkRow {
+    key:string, title:string, detail:string, tag:string, glyph:string, tip:string,
+    active:bool, progress:int,
+}
+export struct WorkView {
+    section:string, caption:string, heading:string, intro:string, revision:string,
+    nav:[Item], metrics:[Item], tabs:[Item], buttons:[Item], rows:[WorkRow],
+    list-title:string, empty:string, hint:string, side-title:string, side-heading:string,
+    side-sub:string, body:string, facts:[Item], actions:[Item], searching:bool, query:string,
+    image:image, has-image:bool, image-title:string, label:string, settlement:string,
+    refresh:bool, outdated:bool, has-more:bool,
+}
+
+component NavButton inherits Rectangle {
+    in property<Item> choice;
+    callback select();
+    height:41px;
+    background:choice.active ? Theme.paint.accent : area.has-hover ? Theme.paint.hover : transparent;
+    border-radius:5px;
+    Icon {x:14px;y:(parent.height - 19px) / 2;width:19px;glyph:root.choice.glyph;ink:root.choice.active ? Theme.paint.on-accent : area.has-hover ? Theme.paint.accent : Theme.paint.text;}
+    Label {x:45px;width:parent.width - 72px;height:parent.height;text:root.choice.title;color:root.choice.active ? Theme.paint.on-accent : Theme.paint.heading;font-weight:root.choice.active ? 750 : 500;}
+    if choice.sub!="": Mono {x:parent.width - 33px;width:23px;height:parent.height;horizontal-alignment:right;text:root.choice.sub;color:root.choice.active ? Theme.paint.on-accent : Theme.paint.muted;}
+    area:=Hot {title:root.choice.title;tip:root.choice.tip;clicked=>{root.select();}}
+}
+component DataRow inherits Rectangle {
+    in property<WorkRow> entry;
+    callback select();
+    height:63px;
+    background:area.pressed ? Theme.paint.pressed : root.entry.active ? Theme.paint.selected : area.has-hover ? Theme.paint.hover : transparent;
+    Rectangle {visible:root.entry.active; x:0px; y:0px;width:2px;height:parent.height;background:Theme.paint.accent;}
+    Icon {x:18px;y:21px;width:20px;ink:root.entry.active ? Theme.paint.accent : Theme.paint.text;glyph:root.entry.glyph;}
+    Label {x:51px;y:9px;width:parent.width - 197px;height:23px;text:root.entry.title;font-weight:root.entry.active ? 760 : 590;color:Theme.paint.heading;}
+    Label {x:51px;y:33px;width:parent.width - 182px;height:19px;text:root.entry.detail;font-size:12px;color:Theme.paint.muted;}
+    Label {x:parent.width - 148px;y:root.entry.progress>=0 ? 10px : 18px;width:106px;height:26px;text:root.entry.tag;color:Theme.paint.text;font-size:12px;horizontal-alignment:right;}
+    if root.entry.progress>=0: Rectangle {
+        x:parent.width - 120px;y:41px;width:78px;height:3px;background:Theme.paint.edge;
+        Rectangle {x:0px;width:parent.width * root.entry.progress / 100;height:3px;background:Theme.paint.accent;}
+    }
+    Icon {x:parent.width - 30px;y:24px;glyph:"right";ink:area.has-hover || root.entry.active ? Theme.paint.accent : Theme.paint.outline;width:14px;}
+    Rule {y:parent.height - 1px;background:Theme.paint.line;}
+    area:=Hot {title:root.entry.title;tip:root.entry.tip;clicked=>{root.select();}}
+}
+
+component Kicker inherits Mono {
+    font-size:12px;letter-spacing:1.15px;color:Theme.paint.muted;height:19px;
+}
+component Panel inherits Rectangle {
+    background:Theme.paint.panel; border-width:1px;border-color:Theme.paint.line;border-radius:7px;
+}
+
+export component Workbench inherits Rectangle {
+    in property<WorkView> data;
+    in property<bool> dirty;
+    callback act(string,string);
+    private property<bool> small:self.height<660px;
+    private property<bool> narrow:self.width<1240px;
+    private property<bool> home:data.section=="home";
+    private property<bool> player:data.section=="player";
+    private property<bool> hero:home || player;
+    private property<length> gap:narrow ? 16px : 23px;
+    private property<length> rail:player ? 0px : narrow ? 166px : 192px;
+    private property<length> aside:player ? min(440px, self.width * 0.34) : narrow ? 290px : min(388px, self.width * 0.246);
+    private property<length> nav-step: min(root.small ? 45px : 48px,(self.height - root.pad - 190px) / 9);
+    private property<length> pad:small ? 15px : 23px;
+    private property<length> header:hero ? (small ? 155px : 198px) : (small ? 76px : 91px);
+    private property<length> measure:player ? 17px : home ? (small ? 83px : 102px) : 0px;
+    private property<length> filters:data.tabs.length>0 || data.searching ? 52px : 0px;
+    private property<length> start:rail + gap;
+    private property<length> main-width:self.width - self.start - aside - 2 * gap;
+    private property<length> bottom:self.height - pad;
+    private property<length> warn:data.outdated || dirty ? 39px : 0px;
+    private property<length> origin:pad + warn;
+    background:Theme.paint.canvas;clip:true;
+    public function first() { cases.content-y=0px; side.content-y=0px; }
+    public function reset-details() {side.content-y=0px;}
+    public function focus-query() {search.activate();}
+    TouchArea { changed has-hover => { if self.has-hover { Guide.body=""; } } }
+    if !root.player: Rectangle {x:0px;y:0px;width:root.rail;height:parent.height;background:Theme.paint.rail;
+        Kicker {x:25px;y:root.pad;text:"WORKSPACE";}
+        for n[i] in root.data.nav: NavButton {
+            x:12px; width:parent.width - 24px;height:min(41px,root.nav-step - 2px);y:root.pad + 35px + i * root.nav-step + (i>=5 ? 21px : 0px);
+            choice:n;select=>{root.act("page",n.key);}
+        }
+        Rule {x:23px;y:root.pad + 43px + 5 * root.nav-step;width:parent.width - 46px;}
+        Btn {x:14px;width:parent.width - 28px;y:parent.height - 120px;left:true;glyph:"tree";title:"打开编辑器";tip:"编辑行为树、时间轴、战术界面、玩法参数和源码。草稿切换到工作台后继续保留。";click=>{root.act("editor","");}}
+        Btn {x:14px;width:parent.width - 28px;y:parent.height - 80px;left:true;glyph:"help";title:"操作指南";tip:"查看工坊快捷键、任务规则和 AI 接口入口。F1";click=>{root.act("help","");}}
+        Mono { x:23px; y:parent.height - 36px; width:parent.width - 42px;height:22px; font-size:12px;text:"REV  " + root.data.revision;color:Theme.paint.dim; }
+        Rectangle {x:parent.width - 1px;y:0px;width:1px;height:parent.height;background:Theme.paint.line;}
+    }
+    if root.warn>0px: Rectangle {x:root.start;y:root.pad - 4px;width:parent.width - self.x - root.gap;height:33px;background:Theme.paint.selected;border-color:Theme.paint.outline;border-width:1px;border-radius:4px;
+        Icon {x:11px;y:8px;width:16px;glyph:"info";}
+        Label {x:37px;y:0px;width:parent.width - 135px;height:parent.height;font-size:12px;
+            text:root.dirty ? "有未保存的草稿。工作台只使用磁盘上的项目，请先在编辑器校验并保存。" : "项目文件已被其他进程更新。重新载入即可在编辑器查看这些改动。";}
+        Btn {x:parent.width - 89px;y:2px;width:86px;height:29px;title:root.dirty ? "查看草稿" : "重新载入";tip:"切换到编辑器检查未保存的修改，或从磁盘读取最新文件。";click=>{root.act(root.dirty ? "editor" : "reload","");}}
+    }
+    head:= Rectangle {x:root.start;y:root.origin;width:root.main-width;height:root.header;clip:true;
+        background:root.hero ? Theme.paint.panel : Theme.paint.canvas;border-radius:root.hero ? 8px : 0px;border-width:root.hero ? 1px : 0px;border-color:Theme.paint.edge;
+        private property<length> indent:root.hero ? (root.narrow ? 19px : 25px) : 0px;
+        if root.hero: Image {width:min(parent.width * 0.51, 402px);height:parent.height - 9px;x:parent.width - self.width - 3px;y:4px;source:Theme.illustration(root.player, Theme.paint.panel, Theme.paint.accent);image-fit:contain;}
+        Kicker {x:head.indent;y:root.hero ? (root.small ? 14px : 21px) : 0px;text:root.data.caption; color:Theme.paint.accent;}
+        Label {x:head.indent;y:root.hero ? (root.small ? 33px : 48px) : 20px;width:root.hero ? parent.width * 0.55 : parent.width - 246px;height:root.small ? 37px : 43px;
+            text:root.data.heading;font-size:root.hero ? (root.small ? 27px : 32px) : 25px;font-weight:780;}
+        Label {x:head.indent;y:root.hero ? (root.small ? 73px : 92px) : (root.small ? 53px : 60px);width:root.player ? parent.width * 0.61 : root.hero ? parent.width * 0.53 : parent.width;height:21px;
+            text:root.data.intro;font-size:13px;color:Theme.paint.muted;}
+        for action[i] in root.data.buttons: Btn {
+            x:root.hero ? head.indent + i * 125px : parent.width - (root.data.buttons.length - i) * 118px + 6px;
+            y:root.hero ? parent.height - self.height - (root.small ? 16px : 25px) : 22px;
+            height:root.small ? 33px : 36px;width:root.player ? 182px : root.hero ? 116px : 112px;
+            glyph:action.glyph;title:action.title;tip:action.tip;outline:!action.active;strong:action.active;click=>{root.act("do",action.key);}
+        }
+    }
+    if root.home: Rectangle { x:root.start;y:head.y + head.height;width:root.main-width;height:root.measure;
+        for met[i] in root.data.metrics: Rectangle {
+            width:parent.width/3;height:parent.height;x:i*self.width;y:0px;
+            if i!=0: Rectangle {x:0px;y:21px;width:1px;height:parent.height - 42px;background:Theme.paint.line;}
+            Icon {x:i==0 ? 4px : 20px;y:root.small ? 17px : 23px;glyph:met.glyph;width:15px;ink:Theme.paint.accent;}
+            Label {x:i==0 ? 26px : 42px;y:root.small ? 13px : 19px; height:23px;width:parent.width - self.x;text:met.title;color:Theme.paint.muted;font-size:12px;}
+            Label {x:i==0 ? 3px : 19px;y:root.small ? 34px : 43px;height:36px;width:parent.width - self.x - 6px;text:met.sub;font-size:root.narrow ? 18px : 21px;font-weight:700;}
+            Hot {title:met.title;tip:met.tip;clicked=>{root.act("do",met.key);}}
+        }
+    }
+    bar:= Rectangle {x:root.start;y:head.y+head.height+root.measure;height:root.filters;width:root.main-width;clip:true;
+        for tab[i] in root.data.tabs: Btn {x:i*(root.narrow ? 97px : 110px);y:4px;width:root.narrow ? 91px : 103px;height:32px;
+            title:tab.title;tip:tab.tip;active:tab.active;muted:!tab.active;click=>{root.act("sub",tab.key);}}
+        search:=Entry {visible:root.data.searching;x:0px;y:2px;height:35px;find:true;width:parent.width - 92px;
+            value:root.data.query; placeholder:"输入对象 ID、技能名或按钮文字";title:"全项目查询";tip:"在已保存的项目里按标识与文案搜索。按 Enter 应用，清空显示全部。";
+            submit(t)=>{root.act("query",t);}edited(t)=>{if t=="" {root.act("query","");}}}
+        if root.data.searching: Btn { x:parent.width - 84px;y:2px;height:35px;width:84px;outline:true;title:"查找";glyph:"search";tip:"读取匹配条目、字段类型和引用关系。";click=>{root.act("query",search.value);}}
+    }
+    list:= Panel { x:root.start;y:bar.y + bar.height; width:root.main-width; height:root.bottom - self.y;
+        Label {x:18px;y:0px;width:parent.width - 139px;height:46px; text:root.data.list-title;font-size:14px;font-weight:700;}
+        if root.home || root.data.has-more: Btn { x:parent.width - 108px;y:7px;height:31px;width:98px;
+            title:root.home ? "所有任务" : "下一页";tip:root.home ? "查看其他会话提交的任务、执行进度和上次失败原因。" : "继续加载匹配的后续条目。";glyph:"right";muted:true;
+            click=>{root.act(root.home ? "page" : "do",root.home ? "jobs" : "more");}}
+        Rule {y:45px;}
+        cases:=ScrollView { x:1px;y:46px;width:parent.width - 2px;height:parent.height - 48px;horizontal-scrollbar-policy:always-off;
+            VerticalLayout {spacing:0px;
+                for r in root.data.rows: DataRow {entry:r;select=>{root.act("select",r.key);}}
+                Rectangle { vertical-stretch:1; }
+            }
+        }
+        if root.data.rows.length==0: Rectangle {
+            y:46px;height:parent.height - 48px;
+            Icon {x:(parent.width - self.width)/2;y:max(5px,parent.height * 0.42 - 42px);width:29px;glyph:"layers";ink:Theme.paint.dim;}
+            Label {x:16px;y:parent.height * 0.42;width:parent.width - 32px;height:28px;font-size:15px;font-weight:650;text:root.data.empty;horizontal-alignment:center;}
+            Label {x:24px;y:parent.height * 0.42 + 30px;width:parent.width - 48px;height:min(50px,parent.height * 0.55 - 30px);vertical-alignment:top;horizontal-alignment:center;wrap:word-wrap;font-size:12px;color:Theme.paint.muted;text:root.data.hint;}
+        }
+    }
+    aside-panel:=Panel {x:parent.width - self.width - root.gap;y:root.origin; width:root.aside;height:root.bottom - self.y;
+        Icon {x:18px;y:16px;width:17px;glyph:"panel";ink:Theme.paint.accent;}
+        Label {x:45px;y:0px;width:parent.width - 98px;height:49px;font-size:14px;font-weight:660;text:root.data.side-title;}
+        Btn {x:parent.width - 43px;y:8px;width:33px;glyph:root.data.refresh ? "clock" : "refresh"; size:16px;
+            tip:root.player ? "重新读取当前档位的进度和上一局战报。" : "从磁盘读取本项目和跨会话的最新任务、战役进度与构建记录。不会覆盖编辑器草稿。";click=>{root.act("do","refresh");}}
+        Rule {y:48px;}
+        side:=ScrollView {x:1px;y:49px;width:parent.width - 2px;height:parent.height - 63px - root.data.actions.length*(root.small ? 39px : 43px) - 12px;horizontal-scrollbar-policy:always-off;
+            VerticalLayout {padding-left:18px;padding-right:18px;padding-top:18px;padding-bottom:6px;spacing:11px;
+                if root.data.label!="": Kicker {text:root.data.label;}
+                Text {text:root.data.side-heading;wrap:root.data.section=="production" ? char-wrap : word-wrap;color:Theme.paint.heading;font-weight:750;font-size:19px;vertical-stretch:0;}
+                if root.data.settlement!="": Rectangle {
+                    height:32px;background:Theme.paint.accent;border-radius:3px;
+                    Label {x:10px;y:0px;width:parent.width - 20px;height:parent.height;font-size:13px;font-weight:650;color:Theme.paint.on-accent;text:root.data.settlement;}
+                    Hot {title:"上局战报";tip:"这是上次完成本关时的结果。重复挑战不会再次领取首通补给。";mouse-cursor:help;}
+                }
+                if root.data.side-sub!="": Text {text:root.data.side-sub;wrap:word-wrap;font-size:13px;color:Theme.paint.muted;vertical-stretch:0;}
+                if root.data.has-image: Rectangle {
+                    height:root.data.section=="play" || root.player ? root.aside*(root.small ? 0.34 : 0.43) - (root.data.settlement!="" ? 26px : 0px) : root.aside*0.52;clip:true; background:Theme.paint.field;border-radius:3px;
+                    Image {x:0px;y:0px;width:parent.width;height:parent.height;source:root.data.image;image-fit:contain;}
+                    Hot {title:root.data.image-title;tip:root.data.section=="play" || root.player ? "点击放大静态地图预览。按 Esc 返回，实际通行与单位位置以游戏为准。" : root.data.section=="production" ? "点击查看原始预览，按 Esc 返回。" : "点击放大本次实机测试截图，按 Esc 返回。";clicked=>{root.act("do","zoom");}}
+                }
+                if root.data.has-image: Mono {height:17px;text:root.data.image-title;font-size:12px;}
+                if root.data.facts.length>0: Rectangle {
+                    height:root.data.facts.length * 38px + 1px;
+                    for f[i] in root.data.facts: Rectangle {
+                        y:38px * i;height:38px;
+                        Rule {y:0px;}
+                        Label {x:0px;height:parent.height;width:parent.width*0.44;text:f.title;font-size:12px;color:Theme.paint.muted;}
+                        Label {x:parent.width*0.44;height:parent.height;width:parent.width*0.56;text:f.sub;horizontal-alignment:right;font-size:13px;color:Theme.paint.heading;}
+                        Hot {title:f.title;tip:f.tip;mouse-cursor:f.key!="" ? pointer : help;clicked=>{if f.key!=""{root.act("do",f.key);}}}
+                    }
+                }
+                if root.data.body!="": Text {text:root.data.body;wrap:root.data.section=="production" ? char-wrap : word-wrap; color:Theme.paint.text;font-size:13px;vertical-stretch:0;}
+                Rectangle {vertical-stretch:1;}
+            }
+        }
+        for a[i] in root.data.actions: Btn {
+            x:16px;y:parent.height - 12px - (root.data.actions.length - i)*(root.small ? 39px : 43px);
+            width:parent.width - 32px;height:root.small ? 32px : 36px;title:a.title;glyph:a.glyph;outline:!a.active;strong:a.active;tip:a.tip;
+            click=>{root.act("do",a.key);}
+        }
+    }
+}

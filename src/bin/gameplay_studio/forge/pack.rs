@@ -49,12 +49,56 @@ struct Catalog {
     files: Vec<Item>,
     chunks: Vec<Blob>,
 }
-struct Build {
-    image: Image,
-    names: Vec<String>,
-    descriptor: Value,
+pub(crate) struct Build {
+    pub(in super::super) image: Image,
+    pub(in super::super) names: Vec<String>,
+    pub(super) descriptor: Value,
 }
-fn valid_id(id: &str) -> Result<()> {
+
+impl Build {
+    pub(super) fn verify_unchanged(&self, path: &Path) -> Result<()> {
+        open_file(path, Some(field(&self.descriptor, "id")?))
+            .context("conflict: the campaign file changed, reopen it before playing")?;
+        Ok(())
+    }
+}
+
+impl Workspace {
+    pub(crate) fn campaign(path: &Path, game: &Path) -> Result<Self> {
+        ensure!(
+            path.extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("oreopak"))
+                && plain(path)?.is_file(),
+            "请选择本地战役 .oreopak 文件"
+        );
+        let root = path.canonicalize()?;
+        let game = game.canonicalize()?;
+        ensure!(plain(&game)?.is_file(), "请把 Oreo.exe 放在工坊旁边");
+        // The workbench stores content-addressed builds. Preserve that check
+        // at the new process boundary, even if the file changed on launch.
+        let expected = root
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| valid_id(s).is_ok());
+        let package = decode(&root, expected)?;
+        ensure!(
+            package.descriptor["campaign"].is_object(),
+            "此包未定义战役流程"
+        );
+        Ok(Self {
+            root,
+            name: "Campaign".into(),
+            game: Some(game),
+            report_root: None,
+            asset_source: None,
+            child: None,
+            trial: None,
+            task: Default::default(),
+            package: Some(package),
+        })
+    }
+}
+pub(super) fn valid_id(id: &str) -> Result<()> {
     ensure!(
         id.len() == 64
             && id
@@ -66,7 +110,7 @@ fn valid_id(id: &str) -> Result<()> {
 }
 fn allowed(path: &str) -> Result<()> {
     safe(path)?;
-    if path == GAME || path == HUD {
+    if path == GAME || path == HUD || path == "flow.json" {
         return Ok(());
     }
     let ext = path
@@ -169,7 +213,7 @@ fn cache_chunk(root: &Path, key: &str, raw: &[u8]) -> Result<(PathBuf, usize, bo
     replace_file(&p, &data)?;
     Ok((p, data.len(), false))
 }
-fn hash_file(file: &mut File) -> Result<String> {
+pub(super) fn hash_file(file: &mut File) -> Result<String> {
     file.rewind()?;
     let mut sha = Sha256::new();
     let mut temp = vec![0; 65536];
@@ -233,7 +277,7 @@ fn presentation_inputs(image: &Image) -> String {
             || vera20k_core::util::mod_package::is_mod_strings_file(name)
     })
 }
-fn decode(path: &Path, expected: Option<&str>) -> Result<Build> {
+pub(super) fn decode(path: &Path, expected: Option<&str>) -> Result<Build> {
     let (id, mut file) = open_file(path, expected)?;
     let total = file.metadata()?.len();
     let mut magic = [0; 8];
@@ -313,10 +357,13 @@ fn decode(path: &Path, expected: Option<&str>) -> Result<Build> {
         .iter()
         .map(|(name, version)| format!("{name}@{version}"))
         .collect();
-    let descriptor = json!({"id":id,"format":1,"bytes":total,"expanded":expanded,"uniqueBytes":logical,
+    let mut descriptor = json!({"id":id,"format":1,"bytes":total,"expanded":expanded,"uniqueBytes":logical,
         "chunks":chunks.len(),"fileCount":files.len(),"files":files,"loadOrder":names,
         "matchInputs":match_inputs(&image),"matchScope":"compiled mod file list only, excluding separately resolved includes and the engine and map handshake","rules":sha256_hex(&game.bytes),
         "presentation":presentation_inputs(&image),"hud":sha256_hex(&image.files[HUD]),"verified":true});
+    if image.files.contains_key("flow.json") {
+        descriptor["campaign"] = flow::validate_package(&image)?;
+    }
     Ok(Build {
         image,
         names,
@@ -327,7 +374,7 @@ fn decode(path: &Path, expected: Option<&str>) -> Result<Build> {
 fn packages(ws: &Workspace) -> Result<PathBuf> {
     folder(&home(ws)?, "packages")
 }
-fn path(ws: &Workspace, id: &str) -> Result<PathBuf> {
+pub(super) fn path(ws: &Workspace, id: &str) -> Result<PathBuf> {
     valid_id(id)?;
     Ok(packages(ws)?.join(format!("{id}.oreopak")))
 }
@@ -336,6 +383,7 @@ fn build(s: &mut Service, p: &Value) -> Result<Value> {
     let ws = &s.ws;
     let _lock = lock(ws)?;
     let source = Image::read(ws)?;
+    flow::validate(&source)?;
     let base = source.revision();
     ensure!(field(p, "base")? == base, "conflict: project changed");
     let hit_key = digest([
@@ -353,7 +401,11 @@ fn build(s: &mut Service, p: &Value) -> Result<Value> {
         validate_directory(&root).map_err(anyhow::Error::msg)?;
         let project = Project::read(&root).map_err(anyhow::Error::msg)?;
         let legacy = source.files.get("rules.lua").map(AsRef::as_ref);
-        let compiled = runtime::compile(&project, legacy).map_err(anyhow::Error::msg)?;
+        let compiled = match flow::owner(&source)? {
+            Some(plugin) => runtime::compile_campaign(&project, legacy, &plugin),
+            None => runtime::compile(&project, legacy),
+        }
+        .map_err(anyhow::Error::msg)?;
         s.packages = Cache {
             sources: hit_key,
             game: compiled.game.into(),
@@ -446,12 +498,15 @@ fn build(s: &mut Service, p: &Value) -> Result<Value> {
         "deduplicated":catalog.files.len()-catalog.chunks.len()});
     report["excludes"] = json!([
         "Scenarios",
+        "Acceptance",
+        "Assets",
+        "Quality.json",
         "editor metadata",
         "loose gameplay source files"
     ]);
     Ok(report)
 }
-fn materialize(build: &Build, to: &Path) -> Result<()> {
+pub(super) fn materialize(build: &Build, to: &Path) -> Result<()> {
     let parent = to.parent().context("missing install parent")?;
     ensure!(plain(parent)?.is_dir(), "missing or linked install parent");
     ensure!(
@@ -500,31 +555,109 @@ pub(crate) fn unpack(file: &Path, dest: &Path) -> Result<Value> {
     )
 }
 
+// Listing inventories the local files only. Do not attribute integrity or a
+// playable build to an ID until verify, inputs, or play has opened the file.
+fn list(ws: &Workspace, p: &Value) -> Result<Value> {
+    let limit = number(p, "limit", 1, 256, 40)? as usize;
+    let mut items = Vec::new();
+    let root = packages(ws)?;
+    for entry in fs::read_dir(&root)?.take(8193) {
+        let entry = entry?;
+        let Some(file) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Some(id) = file.strip_suffix(".oreopak") else {
+            continue;
+        };
+        if valid_id(id).is_err() {
+            continue;
+        }
+        let meta = plain(&entry.path())?;
+        if !meta.is_file() {
+            continue;
+        }
+        let time = meta
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        items.push((time, file, meta.len()));
+    }
+    ensure!(items.len() <= 8192, "too many packages");
+    items.sort_by(|a, b| b.cmp(a));
+    let total = items.len();
+    let rows = items
+        .into_iter()
+        .take(limit)
+        .map(|(time, name, bytes)| {
+            json!({
+        "id":&name[..64],"bytes":bytes,"time":time,"path":pretty(&root.join(name.clone()))})
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({"packages":rows,"total":total,"verified":false,"directory":pretty(&root)}))
+}
+
+pub(in super::super) fn map_bytes<'a>(image: &'a Image, map: &str) -> Result<&'a [u8]> {
+    if map == "sample/breakwater.map" {
+        return Ok(preview::SAMPLE);
+    }
+    let rel = map
+        .strip_prefix("project/")
+        .context("expected an included project map or sample")?;
+    Ok(image
+        .files
+        .get(&format!("Maps/{rel}"))
+        .context("map is not in this package")?
+        .as_ref())
+}
+
 pub(super) fn run(s: &mut Service, mode: &str, p: &Value) -> Result<Value> {
+    if mode == "list" {
+        return list(&s.ws, p);
+    }
     if mode == "build" {
         return build(s, p);
     }
     let id = field(p, "id")?;
     let archive = decode(&path(&s.ws, id)?, Some(id))?;
     match mode {
+        "inputs" => acceptance::published_inputs(&mut s.ws, &archive.image, &archive.names, p),
         "play" => {
-            let map = field(p, "map")?;
-            let frames = number(p, "frames", 1, 3600, 180)? as u32;
-            let bytes = if map == "sample/breakwater.map" {
-                preview::SAMPLE
+            let default;
+            let map = if p.get("map").is_some() {
+                field(p, "map")?
             } else {
-                let rel = map
-                    .strip_prefix("project/")
-                    .context("expected an included project map or sample")?;
-                archive
+                default = archive
                     .image
                     .files
-                    .get(&format!("Maps/{rel}"))
-                    .context("map is not in the package")?
-                    .as_ref()
+                    .keys()
+                    .find_map(|name| {
+                        let rel = name.strip_prefix("Maps/")?;
+                        let ext = rel.rsplit_once('.')?.1;
+                        matches!(ext.to_ascii_lowercase().as_str(), "map" | "mpr" | "yrm")
+                            .then(|| format!("project/{rel}"))
+                    })
+                    .unwrap_or_else(|| "sample/breakwater.map".into());
+                &default
             };
-            let mut result =
-                s.ws.play_compiled(map, frames, bytes, &archive.image, archive.names)?;
+            let frames = number(p, "frames", 1, 3600, 180)? as u32;
+            let bytes = map_bytes(&archive.image, map)?;
+            let player = p
+                .get("player")
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()?;
+            let mut result = s.ws.play_compiled(
+                map,
+                frames,
+                bytes,
+                &archive.image,
+                None,
+                player.as_ref(),
+                archive.names,
+            )?;
+            if player.is_some() && result["inputsPassed"] != true {
+                result["ok"] = json!(false);
+            }
             result["id"] = json!(id);
             Ok(result)
         }
