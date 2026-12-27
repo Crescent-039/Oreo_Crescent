@@ -105,10 +105,18 @@ def ablate(call, project, variant, recipe):
 
 def check_perturbation(variant, trace):
     """Check the actual visible screens after play, never steer the player."""
+    captions = [caption.strip() for row in trace for caption in row["screen"]["labels"]]
+    for text in captions:
+        if "队尾" in text:
+            require("队尾距终点约" in text and text.endswith("格"), f"truncated distance: {text}")
+    if variant != "covered":
+        require(any("夜间发现距离" in t and "亮灯12格" in t and "熄灯4格" in t for t in captions),
+                "night warning missing or truncated")
     if variant == "covered":
         hidden = {obj["widget"] for row in trace for obj in row["obscured"] if obj["by"] == "notice"}
         require(hidden == {"lightHint"}, f"risk cover affected {sorted(hidden)}")
-        require(all("入夜后亮灯" not in str(row["screen"]) for row in trace), "covered text was leaked")
+        require(not any("入夜后亮灯" in str(row["screen"]) or "夜间发现距离" in str(row["screen"])
+                        for row in trace), "covered text was leaked")
     elif variant == "missing":
         offered = False
         for row in trace:
