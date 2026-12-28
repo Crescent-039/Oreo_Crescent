@@ -1,0 +1,29 @@
+{
+  "mode": {
+    "id": "beacon", "victory": "script", "vision": "revealed",
+    "baseBuilding": false, "production": false, "harvest": false
+  },
+  "attributes": {
+    "phase": {"scope":"unit","min":0,"max":8},
+    "route": {"scope":"unit","min":0,"max":2},
+    "choice": {"scope":"unit","min":0,"max":2},
+    "arrived": {"scope":"unit","min":0,"max":3},
+    "saved": {"scope":"unit","min":0,"max":1},
+    "wave": {"scope":"unit","min":0,"max":5},
+    "pulses": {"scope":"unit","min":0,"max":50},
+    "outcome": {"scope":"unit","min":0,"max":3}
+  },
+  "resources": {"power":{"initial":80,"max":100,"income":3,"period":15}},
+  "behaviors": {
+    "hunter": {
+      "root":"act","interval":12,
+      "nodes":[
+        {"id":"act","kind":"selector","children":["target","approach"]},
+        {"id":"target","kind":"sequence","children":["scan","strike"]},
+        {"id":"scan","kind":"findEnemy","radius":6},
+        {"id":"strike","kind":"attack"},
+        {"id":"approach","kind":"move","point":"goal"}
+      ]
+    }
+  }
+}

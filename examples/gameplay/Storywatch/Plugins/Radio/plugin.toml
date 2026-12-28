@@ -1,0 +1,12 @@
+[plugin]
+id = "story.radio"
+version = "1.0.0"
+api = "1.0"
+critical = true
+budget = 145000
+
+[runtime]
+simulation = "logic.lua"
+layout = "ui.json"
+data = "game.json"
+presentation = "ui.lua"

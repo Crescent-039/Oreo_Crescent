@@ -42,6 +42,9 @@ Thumbs.db
 !/examples/gameplay/Nightwatch/Maps/watch.map
 !/examples/gameplay/Crossing/Maps/pass.map
 !/examples/gameplay/Crossing/light.png
+!/examples/gameplay/Storywatch/Maps/polar.map
+!/examples/gameplay/Storywatch/signal-*.png
+!/examples/gameplay/Storywatch/radio-*.wav
 !/tools/lua_sync/SyncCheck.map
 !/maps/Arctic_Circle_16_Ice_Passages.map
 *_todo.md

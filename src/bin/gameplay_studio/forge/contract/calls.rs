@@ -27,6 +27,9 @@ fn parameter(method: &str, k: &str, marked: bool) -> Value {
         ("vera.var_get" | "vera.var_set", "scope") => "0|houseRef|entityRef",
         ("View.set", "scope") => "integer",
         ("vera.modify", "source") => "entityRef|0",
+        ("UI.onUpdate", "period") => "integer",
+        ("UI.onChange", "binding") => "string",
+        ("UI.voice", "file") => "string",
         ("UI.bind", "binding")
         | ("State.set", "v")
         | ("State.get", "default")
@@ -299,7 +302,7 @@ pub(super) fn returns(method: &str) -> &'static [&'static str] {
         | "Entity.define" | "Events.emit" | "Mode.eliminate" | "Mode.headlight" | "Mode.hero"
         | "Mode.join" | "Plugin.log" | "Plugin.trace" | "Plugin.provide" | "Resources.define"
         | "Resources.open" | "State.restore" | "State.set" | "UI.bind" | "UI.on" | "UI.set"
-        | "View.set" | "vera.log" => &[],
+        | "UI.onChange" | "UI.onUpdate" | "UI.voice" | "View.set" | "vera.log" => &[],
         _ => &["unknown"],
     }
 }
@@ -420,6 +423,18 @@ pub(super) fn details(db: &mut Value) {
             "Return the intent from a UI callback. The simulation validates the command again.",
         ),
         (
+            "UI.onChange",
+            "Observe up to 24 distinct HUD bindings in registration order. Called on first sample and changes. Presentation only, cannot send commands.",
+        ),
+        (
+            "UI.onUpdate",
+            "One optional presentation clock per HUD, 20..60000 ms. Coalesces missed draws. Never use for simulation decisions.",
+        ),
+        (
+            "UI.voice",
+            "Play a local PCM16 WAV declared in game.json files, replacing the previous HUD line. An empty string stops this HUD's line. Voice volume applies.",
+        ),
+        (
             "vera.model_frame",
             "Returns a copy of the object handles. Model rendering is local to each viewer.",
         ),
@@ -459,6 +474,11 @@ pub(super) fn details(db: &mut Value) {
         ("Timer.after", "fn(timerId,tick)"),
         ("Timer.every", "fn(timerId,tick) -> false to stop"),
         ("UI.on", "fn(event) -> intent or nil"),
+        (
+            "UI.onChange",
+            "fn(value, previousOrNil, {ms,frame,house,selection}) -> nil",
+        ),
+        ("UI.onUpdate", "fn({ms,frame,house,selection}) -> nil"),
         ("Plugin.provide", "fn(copiedValue) -> copiedValue"),
     ] {
         signatures[name]["callback"] = json!(callback);

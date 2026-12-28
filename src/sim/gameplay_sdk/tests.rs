@@ -132,6 +132,259 @@ end}
 }
 
 #[test]
+fn gameplay_sdk_ui_signals_coalesce_and_survive_compilation() {
+    use super::presentation::Hud;
+    let tmp = tempfile::tempdir().unwrap();
+    let path = plugin(tmp.path(), "radio", "test.comms", "");
+    fs::write(
+        path.join("hud.lua"),
+        r#"
+UI.create{id="message",text="idle",w=300,h=30}
+local changes,frames=0,0
+UI.onChange("global.line",function(value,old,e)
+    changes=changes+1
+    assert((changes==1 and old==nil) or (changes==2 and old==1))
+    assert(e.frame==4 and e.house==12 and e.selection==80)
+    UI.set("message","text",UI.content.lines[value])
+end)
+UI.onUpdate(50,function(e)
+    frames=frames+1
+    UI.set("message","value",changes*100+frames)
+end)
+"#,
+    )
+    .unwrap();
+    let mut p = Project::read(tmp.path()).unwrap();
+    p.plugins[0].data = serde_json::json!({"hud":{"lines":["收到","雪夜"]}});
+    let records = compiled::compile(&p, None).unwrap();
+    let mut huds = compiled::decode_hud(
+        &records.hud,
+        &compiled::decode_game(&records.game).unwrap().plugins,
+    )
+    .unwrap();
+    huds.push(Hud::load(&p.plugins[0]).unwrap());
+    for mut h in huds {
+        for (ms, val, text, total) in [
+            (0, 1, "收到", 101),
+            (1, 1, "收到", 101),
+            (49, 2, "雪夜", 101),
+            (50, 2, "雪夜", 202),
+            (500, 2, "雪夜", 203),
+        ] {
+            h.refresh(ms, 4, 12, 80, |id, k| {
+                assert_eq!((id, k), ("test.comms", "global.line"));
+                val
+            })
+            .unwrap();
+            assert_eq!(
+                (h.widgets[0].text.as_str(), h.widgets[0].value),
+                (text, total)
+            );
+        }
+    }
+}
+
+#[test]
+fn gameplay_sdk_ui_observer_failure_cannot_enqueue_an_order() {
+    use super::presentation::Hud;
+    let tmp = tempfile::tempdir().unwrap();
+    let path = plugin(tmp.path(), "hud", "test.comms", "");
+    for invalid in [
+        "UI.onChange('private.secret',function() end)",
+        "UI.onUpdate(0,function() end)",
+        "for i=1,25 do UI.onChange('global.v'..i,function() end) end",
+    ] {
+        fs::write(path.join("hud.lua"), invalid).unwrap();
+        assert!(Hud::load(&Project::read(tmp.path()).unwrap().plugins[0]).is_err());
+    }
+    for invalid in [
+        "return UI.send('force',1)",
+        "UI.set('next','w',0)",
+        "UI.create{id='extra',w=1,h=1}",
+        "UI.set('next','kind','panel')",
+        "UI.voice('undeclared.wav')",
+        "error('failed')",
+    ] {
+        fs::write(
+            path.join("hud.lua"),
+            format!(
+                r#"
+UI.create{{id="next",kind="button",w=100,h=30,click=function() return UI.send("ok") end}}
+UI.onChange("global.x", function() {invalid} end)
+"#
+            ),
+        )
+        .unwrap();
+        let mut h = Hud::load(&Project::read(tmp.path()).unwrap().plugins[0]).unwrap();
+        assert!(h.refresh(0, 0, 0, 0, |_, _| 2).is_err());
+        assert_eq!(h.widgets[0].w, 100);
+        h.refresh(20, 1, 1, 2, |_, _| panic!("observer was not retired"))
+            .unwrap();
+        let intent = h.interact("next", [0; 5]).unwrap().unwrap();
+        assert_eq!(intent.command, "ok");
+        assert_eq!(h.widgets[0].w, 100);
+    }
+}
+
+#[test]
+fn gameplay_sdk_ui_voice_is_local_declared_and_independent_of_widget_edits() {
+    use super::presentation::Hud;
+    let tmp = tempfile::tempdir().unwrap();
+    let path = plugin(tmp.path(), "radio", "test.radio", "");
+    fs::write(
+        path.join("hud.lua"),
+        r#"
+UI.create{id="call",kind="button",w=110,h=24,text="test",click=function() UI.voice("") end}
+UI.create{id="second",w=80,h=24,text="still"}
+UI.onChange("global.a",function(v)
+    if v==1 then UI.voice("cue.wav")
+    elseif v==2 then UI.set("second","text","new")
+    else UI.voice("../cue.wav") end
+end)
+"#,
+    )
+    .unwrap();
+    let mut p = Project::read(tmp.path()).unwrap();
+    p.plugins[0].data = serde_json::json!({"files":["cue.wav","../cue.wav"]});
+    let mut hud = Hud::load(&p.plugins[0]).unwrap();
+    hud.refresh(0, 0, 0, 0, |_, _| 1).unwrap();
+    assert_eq!(hud.take_voice().as_deref(), Some("cue.wav"));
+    assert_eq!(hud.take_voice(), None);
+    hud.refresh(20, 1, 0, 0, |_, _| 2).unwrap();
+    assert_eq!(hud.widgets[0].text, "test");
+    assert_eq!(hud.widgets[1].text, "new");
+    assert!(hud.interact("call", [0; 5]).unwrap().is_none());
+    assert_eq!(hud.take_voice().as_deref(), Some(""));
+    assert!(hud.refresh(40, 2, 0, 0, |_, _| 3).is_err());
+    assert!(hud.take_voice().is_none());
+    for bad in [
+        "../cue.wav",
+        "a/b.wav",
+        "bad:track.wav",
+        "a..b.wav",
+        ".wav",
+        "a.png",
+        "",
+    ] {
+        assert!(check::voice_bytes(tmp.path(), bad).is_err());
+    }
+    let f = tmp.path().join("cue.wav");
+    fs::write(&f, b"sound").unwrap();
+    assert_eq!(check::voice_bytes(tmp.path(), "cue.wav").unwrap(), b"sound");
+    fs::File::create(&f).unwrap().set_len(4194305).unwrap();
+    assert!(check::voice_bytes(tmp.path(), "cue.wav").is_err());
+}
+
+#[test]
+fn gameplay_sdk_storywatch_ledger_pages_twenty_goals_and_expires_notices() {
+    use super::presentation::Hud;
+    let tmp = tempfile::tempdir().unwrap();
+    let path = plugin(tmp.path(), "ledger", "story.goals", "");
+    fs::write(
+        path.join("hud.lua"),
+        include_str!("../../../examples/gameplay/Storywatch/Plugins/Goals/ui.lua"),
+    )
+    .unwrap();
+    let mut p = Project::read(tmp.path()).unwrap();
+    p.plugins[0].layout = serde_json::from_str(include_str!(
+        "../../../examples/gameplay/Storywatch/Plugins/Goals/ui.json"
+    ))
+    .unwrap();
+    let mut goals = (1..=20)
+        .map(|i| {
+            serde_json::json!({
+                "id":format!("goal{i}"), "title":format!("任务{i}"), "kind":"side", "max":15
+            })
+        })
+        .collect::<Vec<_>>();
+    goals[19]["waypoint"] = serde_json::json!(0);
+    p.plugins[0].data = serde_json::json!({"hud":{"goals":goals}});
+    let mut hud = Hud::load(&p.plugins[0]).unwrap();
+    let entry = |h: &Hud, id: &str| h.widgets.iter().find(|w| w.id == id).unwrap().clone();
+    let refresh = |h: &mut Hud, ts, version| {
+        h.refresh(ts, 2, 1, 0, |_, key| match key {
+            "global.revision" => version,
+            "global.row20" if version > 1 => 2_000_015,
+            _ => 1_000_003,
+        })
+        .unwrap();
+    };
+    refresh(&mut hud, 0, 1);
+    assert_eq!(entry(&hud, "pages").text, "1/5  >");
+    assert!(entry(&hud, "pages").tooltip.is_empty());
+    assert!(entry(&hud, "focus4").hidden);
+    assert!(!entry(&hud, "group4").hidden);
+    assert_eq!(entry(&hud, "name1").text, "任务1");
+    assert!(entry(&hud, "alert").hidden);
+    refresh(&mut hud, 100, 2);
+    assert_eq!(entry(&hud, "alert").text, "已完成  ·  任务20");
+    assert!(!entry(&hud, "alert").hidden);
+    for _ in 0..4 {
+        hud.interact("pages", [0; 5]).unwrap();
+    }
+    assert_eq!(entry(&hud, "state4").text, "完成");
+    assert_eq!(entry(&hud, "focus4").arg, 20);
+    assert!(!entry(&hud, "focus4").hidden);
+    assert!(entry(&hud, "group4").hidden);
+    assert!(entry(&hud, "alert").hidden);
+    hud.interact("fold", [0; 5]).unwrap();
+    assert!(entry(&hud, "name4").hidden);
+    assert!(entry(&hud, "focus4").hidden);
+    assert!(!entry(&hud, "alert").hidden);
+    refresh(&mut hud, 3400, 2);
+    assert!(entry(&hud, "alert").hidden);
+    hud.interact("fold", [0; 5]).unwrap();
+    hud.interact("pages", [0; 5]).unwrap();
+    assert_eq!(entry(&hud, "pages").text, "1/5  >");
+    assert!(entry(&hud, "focus4").hidden);
+}
+
+#[test]
+fn gameplay_sdk_storywatch_voice_changes_only_with_a_page_or_explicit_replay() {
+    use super::presentation::Hud;
+    let tmp = tempfile::tempdir().unwrap();
+    let path = plugin(tmp.path(), "radio", "story.radio", "");
+    fs::write(
+        path.join("hud.lua"),
+        include_str!("../../../examples/gameplay/Storywatch/Plugins/Radio/ui.lua"),
+    )
+    .unwrap();
+    let mut p = Project::read(tmp.path()).unwrap();
+    p.plugins[0].layout = serde_json::from_str(include_str!(
+        "../../../examples/gameplay/Storywatch/Plugins/Radio/ui.json"
+    ))
+    .unwrap();
+    p.plugins[0].data = serde_json::from_str(include_str!(
+        "../../../examples/gameplay/Storywatch/Plugins/Radio/game.json"
+    ))
+    .unwrap();
+    let mut hud = Hud::load(&p.plugins[0]).unwrap();
+    let refresh = |h: &mut Hud, ts, page| {
+        h.refresh(ts, 2, 1, 0, |_, key| match key {
+            "global.page" | "global.serial" => page,
+            "global.log1" => page * 4,
+            "global.log2" if page > 2 => (page - 1) * 4,
+            _ => 0,
+        })
+        .unwrap();
+    };
+    refresh(&mut hud, 0, 2);
+    assert_eq!(hud.take_voice().as_deref(), Some("radio-contact.wav"));
+    refresh(&mut hud, 850, 2);
+    assert!(hud.take_voice().is_none());
+    refresh(&mut hud, 900, 3);
+    assert_eq!(hud.take_voice().as_deref(), Some("radio-silence.wav"));
+    for click in ["history", "earlier"] {
+        assert!(hud.interact(click, [0; 5]).unwrap().is_none());
+        assert_eq!(hud.take_voice().as_deref(), Some(""));
+    }
+    assert!(hud.interact("replay", [0; 5]).unwrap().is_none());
+    assert_eq!(hud.take_voice().as_deref(), Some("radio-contact.wav"));
+    refresh(&mut hud, 1200, 0);
+    assert_eq!(hud.take_voice().as_deref(), Some(""));
+}
+
+#[test]
 fn gameplay_sdk_bound_ui_errors_and_rejects_invalid_data() {
     use super::presentation::Hud;
     let tmp = tempfile::tempdir().unwrap();

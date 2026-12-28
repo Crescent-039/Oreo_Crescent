@@ -94,7 +94,10 @@ impl Driver {
                         error = Some("command_not_submitted")
                     } else if sent.len() != 1 {
                         error = Some("unexpected_command_count")
-                    } else if sent[0]["plugin"] != self.plan.plugin || sent[0]["command"] != *name {
+                    } else if sent[0]["plugin"]
+                        != e.plugin.as_ref().unwrap_or(&self.plan.plugin).as_str()
+                        || sent[0]["command"] != *name
+                    {
                         error = Some("command_mismatch")
                     } else if e.arg.is_some_and(|arg| sent[0]["arg"] != arg) {
                         error = Some("argument_mismatch")
@@ -198,7 +201,9 @@ impl Recorder {
                     d.mailbox.as_mut(),
                 )
             } else {
-                edge(step, &d.plan.plugin, size, &mut row, widgets)
+                let plugin = step.plugin.as_ref().unwrap_or(&d.plan.plugin);
+                row["plugin"] = json!(plugin);
+                edge(step, plugin, size, &mut row, widgets)
             };
             match input {
                 Ok(v) => events = v,

@@ -29,6 +29,9 @@ fn hash(data: &[u8]) -> [u8; 32] {
     sha.finalize()
 }
 fn abi(hud: bool) -> [u8; 32] {
+    framework_id(hud, hud)
+}
+fn framework_id(hud: bool, signals: bool) -> [u8; 32] {
     let mut sha = Sha256::new();
     sha.update(if hud { HUD_TAG } else { GAME_TAG });
     sha.update(API.as_bytes());
@@ -41,6 +44,13 @@ fn abi(hud: bool) -> [u8; 32] {
         .replace("\r\n", "\n")
         .as_bytes(),
     );
+    if signals {
+        sha.update(
+            super::presentation::SIGNALS
+                .replace("\r\n", "\n")
+                .as_bytes(),
+        );
+    }
     sha.finalize()
 }
 pub fn compiler_id(hud: bool) -> String {
@@ -61,7 +71,9 @@ fn frame(hud: bool, bytes: &[u8]) -> Result<Vec<u8>, String> {
 fn body(hud: bool, v: &[u8]) -> Result<&[u8], String> {
     if !(HEADER + 1..=HEADER + LIMIT).contains(&v.len())
         || !v.starts_with(if hud { HUD_TAG } else { GAME_TAG })
-        || v[8..40] != abi(hud)
+        // Older HUDs ship their own self-contained Lua prelude. Their
+        // original widget records need no update or simulation migration.
+        || (v[8..40] != abi(hud) && !(hud && v[8..40] == framework_id(true,false)))
     {
         return Err("incompatible Oreo record, rebuild this mod".into());
     }
@@ -295,6 +307,29 @@ mod tests {
             project.bundle(None).unwrap().unwrap()
         );
         (tmp, records)
+    }
+
+    #[test]
+    fn gameplay_sdk_classic_hud_prelude_remains_readable() {
+        let (_, records) = sample();
+        let game = decode_game(&records.game).unwrap();
+        let mut plain = Vec::new();
+        push(&mut plain, &serde_json::to_vec(&game.plugins).unwrap());
+        let lua = format!(
+            "{}\nUI.create{{id='classic',w=12,h=20}}\nreturn snapshot()",
+            include_str!("presentation.lua")
+        );
+        push(&mut plain, lua.as_bytes());
+        let mut bytes = frame(true, &plain).unwrap();
+        bytes[8..40].copy_from_slice(&framework_id(true, false));
+        let mut hud = decode_hud(&bytes, &game.plugins).unwrap().remove(0);
+        hud.refresh(0, 0, 1, 0, |_, _| {
+            panic!("classic HUD must not schedule events")
+        })
+        .unwrap();
+        assert_eq!(hud.widgets[0].id, "classic");
+        *bytes.last_mut().unwrap() ^= 1;
+        assert!(decode_hud(&bytes, &game.plugins).is_err());
     }
 
     #[test]

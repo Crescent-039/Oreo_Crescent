@@ -98,6 +98,7 @@ pub(super) struct Gameplay {
     pub root: PathBuf,
     dev: developer::Inspector,
     huds: Vec<Hud>,
+    speaking: Option<usize>,
     pub shapes: Vec<Shape>,
     pub world: Vec<(u64, String, Color, i32, i32)>,
     pub art: Vec<String>,
@@ -173,6 +174,36 @@ impl Gameplay {
             state.huds.push(hud);
         }
         Ok(state)
+    }
+    pub(super) fn voice(&mut self, mut player: Option<&mut crate::audio::sfx::SfxPlayer>) {
+        for (index, hud) in self.huds.iter_mut().enumerate() {
+            let Some(name) = hud.take_voice() else {
+                continue;
+            };
+            let Some(sfx) = player.as_deref_mut() else {
+                continue;
+            };
+            if name.is_empty() {
+                if self.speaking == Some(index) {
+                    sfx.stop_hud_voice();
+                    self.speaking = None;
+                }
+                continue;
+            }
+            sfx.stop_hud_voice();
+            self.speaking = None;
+            if sfx.voice_volume() <= 0.0 {
+                continue;
+            }
+            match crate::sim::gameplay_sdk::check::voice_bytes(&self.root, &name) {
+                Ok(data) => {
+                    if sfx.play_hud_voice(&name, &data) {
+                        self.speaking = Some(index);
+                    }
+                }
+                Err(err) => log::warn!(target:"gameplay","{} voice: {err}",hud.id),
+            }
+        }
     }
     pub(super) fn mirror_pause(&mut self, paused: bool) {
         self.dirty |= self.dev.paused != paused;
@@ -546,7 +577,7 @@ impl Gameplay {
         ];
         self.canvas = canvas;
         let stamp = (self.tick, ms / 100, canvas, self.selected, self.viewer, at);
-        if self.stamp == Some(stamp) && !self.dirty {
+        if self.stamp == Some(stamp) && !self.dirty && !self.huds.iter().any(|h| h.due(ms)) {
             return;
         }
         self.stamp = Some(stamp);
@@ -595,11 +626,17 @@ impl Gameplay {
         let mut tooltip = None;
         self.hits.clear();
         self.routes.clear();
-        for (i, hud) in self.huds.iter().enumerate() {
-            let id = &hud.id;
-            if values.get(-1, &format!("{id}:disabled")).is_some() {
+        for (i, hud) in self.huds.iter_mut().enumerate() {
+            if values.get(-1, &format!("{}:disabled", hud.id)).is_some() {
                 continue;
             }
+            if let Err(err) = hud.refresh(ms, self.tick, self.viewer, self.selected, |id, b| {
+                read.read(id, b, 0)
+            }) {
+                log::error!(target:"gameplay","{} UI subscription: {err}",hud.id);
+                self.feedback = Some((err, ms + 1800));
+            }
+            let id = &hud.id;
             for (name, route) in routes(id, values.fields(-1)) {
                 self.routes.insert((i, name.to_owned()), route);
             }

@@ -35,7 +35,20 @@ impl Launch {
         }
     }
 
-    fn write_profile(self, dir: &Path, player: Option<&Script>) -> Result<()> {
+    // An interactive campaign launcher may opt in to speech. Probes and
+    // headless trials never inherit that preference or the player's settings.
+    fn voice_gain(self, preference: Option<&str>) -> f32 {
+        if self.frames().is_some() {
+            return 0.0;
+        }
+        let percent = preference
+            .and_then(|s| s.parse::<u8>().ok())
+            .filter(|v| *v <= 100)
+            .unwrap_or(0);
+        f32::from(percent) / 100.0
+    }
+
+    fn write_profile(self, dir: &Path, player: Option<&Script>, voice: Option<&str>) -> Result<()> {
         let [w, h] = match self {
             Self::Map(size, _) | Self::Campaign(size, _) => size.pixels(),
             Self::Test(_) => player.map_or([1280, 720], |script| script.size),
@@ -45,8 +58,9 @@ impl Launch {
             LaunchMode::Borderless => ("no", "yes", "no"),
             LaunchMode::Exclusive => ("no", "yes", "yes"),
         };
+        let voice = self.voice_gain(voice);
         let profile = format!(
-            "[Intro]\nPlay=no\n[Audio]\nSoundVolume=0\nVoiceVolume=0\nScoreVolume=0\nMusicVolume=0\nInGameMusic=no\n\
+            "[Intro]\nPlay=no\n[Audio]\nSoundVolume=0\nVoiceVolume={voice}\nScoreVolume=0\nMusicVolume=0\nInGameMusic=no\n\
              [Video]\nScreenWidth={w}\nScreenHeight={h}\nWindowed={windowed}\nFullScreen={full}\n\
              [VERA]\nGameResolution={w}x{h}\nFullScreen={full}\nExclusiveFullscreen={exclusive}\n"
         );
@@ -553,7 +567,8 @@ impl Workspace {
                     .context("input needs a frame limit")?,
             )?;
         }
-        launch.write_profile(tmp.path(), player)?;
+        let voice = std::env::var("OREO_STUDIO_VOICE_VOLUME").ok();
+        launch.write_profile(tmp.path(), player, voice.as_deref())?;
         if let Some(seed) = seed {
             let spawn = tmp.path().join("spawn.ini");
             let sample = fs::read_to_string(&spawn)? == studio_session::offline(true);
@@ -572,6 +587,7 @@ impl Workspace {
             .env_remove("OREO_LUA_SYNC_PROBE")
             .env_remove("OREO_LUA_SYNC_LOG")
             .env_remove("OREO_STUDIO_PROBE")
+            .env_remove("OREO_STUDIO_VOICE_VOLUME")
             .env_remove("OREO_STUDIO_CAMPAIGN")
             .env_remove("VERA20K_SPAWN_FRAME_COST")
             .env("RUST_LOG", "info,gameplay=info,ext_module=info")
@@ -857,13 +873,21 @@ fn gameplay_studio_resolution_is_only_applied_to_interactive_matches() -> Result
     for (launch, input, [w, h]) in [
         (Launch::Map(full, LaunchMode::Windowed), None, [1920, 1080]),
         (Launch::Map(small, LaunchMode::Windowed), None, [1280, 720]),
-        (Launch::Campaign(full, LaunchMode::Windowed), None, [1920, 1080]),
-        (Launch::Campaign(large, LaunchMode::Windowed), None, [2560, 1440]),
+        (
+            Launch::Campaign(full, LaunchMode::Windowed),
+            None,
+            [1920, 1080],
+        ),
+        (
+            Launch::Campaign(large, LaunchMode::Windowed),
+            None,
+            [2560, 1440],
+        ),
         (Launch::Test(20), None, [1280, 720]),
         (Launch::Test(20), Some(&script), [1720, 928]),
     ] {
         let dir = tempfile::tempdir_in(game.path())?;
-        launch.write_profile(dir.path(), input)?;
+        launch.write_profile(dir.path(), input, None)?;
         let ini = fs::read_to_string(dir.path().join("VERA.INI"))?;
         assert_eq!(ini, fs::read_to_string(dir.path().join("RA2MD.ini"))?);
         assert!(ini.contains(&format!(
@@ -880,12 +904,30 @@ fn gameplay_studio_resolution_is_only_applied_to_interactive_matches() -> Result
         (Launch::Campaign(uhd, LaunchMode::Borderless), "no"),
     ] {
         let dir = tempfile::tempdir_in(game.path())?;
-        launch.write_profile(dir.path(), None)?;
+        launch.write_profile(dir.path(), None, None)?;
         let ini = fs::read_to_string(dir.path().join("VERA.INI"))?;
         assert!(ini.contains("Windowed=no\nFullScreen=yes"));
         assert!(ini.contains(&format!(
             "GameResolution=3840x2160\nFullScreen=yes\nExclusiveFullscreen={flag}\n"
         )));
+    }
+    for (launch, value, expected) in [
+        (Launch::Campaign(full, LaunchMode::Windowed), "82", "0.82"),
+        (Launch::Map(full, LaunchMode::Windowed), "100", "1"),
+        (Launch::Campaign(full, LaunchMode::Windowed), "101", "0"),
+        (
+            Launch::Campaign(full, LaunchMode::Windowed),
+            "0\nSoundVolume=1",
+            "0",
+        ),
+        (Launch::Test(20), "82", "0"),
+    ] {
+        let dir = tempfile::tempdir_in(game.path())?;
+        launch.write_profile(dir.path(), None, Some(value))?;
+        let ini = fs::read_to_string(dir.path().join("VERA.INI"))?;
+        assert!(ini.contains(&format!("\nVoiceVolume={expected}\n")));
+        assert!(!ini.contains("SoundVolume=1"));
+        assert_eq!(ini, fs::read_to_string(dir.path().join("RA2MD.ini"))?);
     }
     let mut player = script;
     player.size = [3840, 2160];

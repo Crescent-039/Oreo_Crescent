@@ -1085,6 +1085,14 @@
       "id",
       "fn"
     ],
+    "UI.onChange": [
+      "binding",
+      "fn"
+    ],
+    "UI.onUpdate": [
+      "period",
+      "fn"
+    ],
     "UI.send": [
       "command",
       "arg"
@@ -1093,6 +1101,9 @@
       "id",
       "field",
       "value"
+    ],
+    "UI.voice": [
+      "file"
     ],
     "View.set": [
       "name",

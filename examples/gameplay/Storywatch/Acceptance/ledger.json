@@ -1,0 +1,171 @@
+{
+  "version": 1,
+  "plugin": "ice.beacon",
+  "map": "project/polar.map",
+  "actors": {
+    "pilot": {
+      "owner": "human",
+      "type": "YTNK"
+    }
+  },
+  "goal": "定位指挥部，折叠目标栏接收医生支线，再展开定位哨所并返回北门。",
+  "targets": [
+    "story.goals/@layout/fold",
+    "story.goals/@layout/focus3",
+    "story.goals/@layout/alert",
+    "story.radio/@layout/answer2"
+  ],
+  "frames": 222,
+  "resolutions": [
+    [
+      800,
+      600
+    ]
+  ],
+  "captures": [
+    7,
+    69,
+    172,
+    188,
+    202,
+    211,
+    220
+  ],
+  "inputs": [
+    {
+      "frame": 4,
+      "op": "check",
+      "widget": "slateTitle",
+      "text": "零  号  回  声",
+      "plugin": "story.radio"
+    },
+    {
+      "frame": 8,
+      "op": "key",
+      "widget": "advance",
+      "key": "J",
+      "command": "read",
+      "arg": 8,
+      "plugin": "story.radio"
+    },
+    {
+      "frame": 15,
+      "op": "click",
+      "widget": "typing",
+      "plugin": "story.radio"
+    },
+    {
+      "frame": 19,
+      "op": "click",
+      "widget": "skip",
+      "command": "read",
+      "arg": 20,
+      "plugin": "story.radio"
+    },
+    {
+      "frame": 24,
+      "op": "click",
+      "widget": "answer1",
+      "command": "read",
+      "arg": 25,
+      "plugin": "story.radio"
+    },
+    {
+      "frame": 29,
+      "op": "click",
+      "widget": "advance",
+      "command": "read",
+      "arg": 32,
+      "plugin": "story.radio"
+    },
+    {
+      "plugin": "story.goals",
+      "frame": 35,
+      "op": "check",
+      "widget": "name1",
+      "text": "守住南极指挥部"
+    },
+    {
+      "plugin": "story.goals",
+      "frame": 37,
+      "op": "click",
+      "widget": "focus1",
+      "command": "focus",
+      "arg": 2
+    },
+    {
+      "plugin": "story.goals",
+      "frame": 39,
+      "op": "click",
+      "widget": "fold"
+    },
+    {
+      "frame": 170,
+      "op": "check",
+      "plugin": "story.goals",
+      "widget": "alert",
+      "text": "新支线  ·  接回林医生"
+    },
+    {
+      "frame": 175,
+      "op": "click",
+      "plugin": "story.goals",
+      "widget": "fold"
+    },
+    {
+      "frame": 179,
+      "op": "check",
+      "plugin": "story.goals",
+      "widget": "name3",
+      "text": "接回林医生"
+    },
+    {
+      "frame": 183,
+      "op": "click",
+      "plugin": "story.radio",
+      "widget": "advance",
+      "command": "read",
+      "arg": 48
+    },
+    {
+      "frame": 192,
+      "op": "check",
+      "plugin": "story.radio",
+      "widget": "answer2",
+      "text": "加固北门"
+    },
+    {
+      "frame": 200,
+      "op": "click",
+      "plugin": "story.radio",
+      "widget": "answer1",
+      "command": "read",
+      "arg": 57
+    },
+    {
+      "frame": 205,
+      "op": "click",
+      "plugin": "story.goals",
+      "widget": "focus3",
+      "command": "focus",
+      "arg": 4
+    },
+    {
+      "frame": 215,
+      "op": "click",
+      "plugin": "story.goals",
+      "widget": "focus2",
+      "command": "focus",
+      "arg": 3
+    }
+  ],
+  "assertions": [
+    {
+      "frame": 219,
+      "actor": "pilot",
+      "metric": "attribute",
+      "name": "choice",
+      "value": 1
+    }
+  ]
+}

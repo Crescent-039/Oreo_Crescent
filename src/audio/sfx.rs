@@ -1220,6 +1220,8 @@ pub struct SfxPlayer {
     /// [`Self::advance_voice_queue`] observes it finished and reports the end
     /// time to `vox` (`StreamPlayer::GetEndTime` stand-in).
     eva_player: Option<LiveSfxOutput>,
+    /// A local Workshop line may be interrupted without editing the EVA queue.
+    hud_voice: Option<LiveSfxOutput>,
     /// Set on the mixer thread the moment the current EVA sample runs out,
     /// as the channel's done callback `0x00407A30` stamps the stream's end
     /// time `+0x20` on the audio thread rather than at the next pump.
@@ -1385,6 +1387,7 @@ impl SfxPlayer {
             now_ms: 0,
             vox: VoxQueue::new(),
             eva_player: None,
+            hud_voice: None,
             eva_ran_out: None,
             taunt_player: None,
             eva_stream_volume: VolumeInterp::new(VOLUME_SCALE, 0),
@@ -2104,6 +2107,33 @@ impl SfxPlayer {
         self.taunt_player = Some(output);
     }
 
+    pub(crate) fn stop_hud_voice(&mut self) {
+        if let Some(output) = self.hud_voice.take() {
+            output.stop();
+        }
+    }
+
+    /// Share the Voice slider, focus mute and pause policies. No event-pool
+    /// allocation, announcer priority or simulation RNG participates.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn play_hud_voice(&mut self, name: &str, data: &[u8]) -> bool {
+        self.stop_hud_voice();
+        if self.voice_volume <= 0.0 || self.movie_held {
+            return false;
+        }
+        let Some(decoded) = decode_hud_voice(name, data) else {
+            log::warn!("Could not decode Workshop voice {name}");
+            return false;
+        };
+        self.hud_voice = self.start_voice_output(decoded, VOLUME_SCALE, SfxChannel::EvaStream);
+        if self.streams_paused() {
+            if let Some(output) = &self.hud_voice {
+                output.player.pause();
+            }
+        }
+        self.hud_voice.is_some()
+    }
+
     /// Whether the taunt stream has audio left to play.
     pub(crate) fn taunt_stream_busy(&self) -> bool {
         self.taunt_player
@@ -2396,8 +2426,7 @@ impl SfxPlayer {
         if !self.health.reopen_due(now_ms) {
             return;
         }
-        let (health, target) =
-            crate::audio::output_health::OutputHealth::for_system_default();
+        let (health, target) = crate::audio::output_health::OutputHealth::for_system_default();
         let Ok(device) = open_sfx_sink(&health, target) else {
             return;
         };
@@ -2405,6 +2434,7 @@ impl SfxPlayer {
         self.clear_sound_pool();
         // The old device's stream goes with it, held or not.
         self.drop_eva_stream();
+        self.stop_hud_voice();
         if let Some(output) = self.taunt_player.take() {
             output.player.stop();
         }
@@ -2748,7 +2778,12 @@ impl SfxPlayer {
             }
         }
         let streams_paused = self.streams_paused();
-        for output in self.eva_player.iter().chain(self.taunt_player.iter()) {
+        for output in self
+            .eva_player
+            .iter()
+            .chain(self.taunt_player.iter())
+            .chain(self.hud_voice.iter())
+        {
             if streams_paused {
                 output.player.pause();
             } else {
@@ -2811,6 +2846,7 @@ impl SfxPlayer {
             .values()
             .chain(self.eva_player.iter())
             .chain(self.taunt_player.iter())
+            .chain(self.hud_voice.iter())
         {
             output.apply_scales(scales);
         }
@@ -2845,6 +2881,7 @@ impl SfxPlayer {
         // it no longer keeps the streams it stops.
         self.movie_held = false;
         self.stop_eva_stream();
+        self.stop_hud_voice();
         // SpeechSystem::Stop `0x00752CA0`: every scenario exit and the
         // restart stop the taunt stream.
         if let Some(output) = self.taunt_player.take() {
@@ -3143,6 +3180,24 @@ pub(crate) fn upmix_i16_to_f32_stereo(out: &mut Vec<f32>, samples: &[i16], chann
             [f, f]
         }));
     }
+}
+
+/// Bound sample count before allocating the interleaved stereo output.
+#[cfg(not(target_arch = "wasm32"))]
+fn decode_hud_voice(filename: &str, data: &[u8]) -> Option<DecodedAudio> {
+    let clip = crate::assets::wav_file::WavFile::parse(data)?;
+    if clip.format_tag != 1
+        || clip.bits_per_sample != 16
+        || !(1..=2).contains(&clip.channels)
+        || !(8000..=48000).contains(&clip.sample_rate)
+    {
+        return None;
+    }
+    let stride = usize::from(clip.channels) * 2;
+    if clip.data.len() % stride != 0 || clip.data.len() / stride > clip.sample_rate as usize * 30 {
+        return None;
+    }
+    decode_wav(data, filename)
 }
 
 /// Decode a WAV file into interleaved f32 stereo samples.

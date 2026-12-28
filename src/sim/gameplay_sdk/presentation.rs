@@ -69,12 +69,33 @@ pub struct Intent {
 struct Output {
     nodes: Vec<Widget>,
     intent: Option<Intent>,
+    voice: Option<String>,
+    #[serde(default)]
+    watch: Vec<String>,
+    #[serde(default)]
+    interval: u64,
+}
+
+fn binding_name(b: &str) -> bool {
+    matches!(b, "frame" | "selection" | "health" | "strength")
+        || b.split_once('.').is_some_and(|(prefix, k)| {
+            matches!(prefix, "unit" | "house" | "global")
+                && k.len() <= 112
+                && k.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        })
 }
 
 fn parsed(text: &str) -> Result<Output, String> {
     let result: Output = serde_json::from_str(text).map_err(|e| e.to_string())?;
     if result.nodes.len() > 128 {
         return Err("more than 128 widgets".into());
+    }
+    if result.watch.len() > 24
+        || result.watch.iter().any(|b| !binding_name(b))
+        || (result.interval != 0 && !(20..=60000).contains(&result.interval))
+    {
+        return Err("invalid UI subscription".into());
     }
     let mut known = std::collections::BTreeSet::new();
     for w in &result.nodes {
@@ -149,13 +170,7 @@ fn parsed(text: &str) -> Result<Output, String> {
             if b.is_empty() {
                 continue;
             }
-            let valid = b.split_once('.').is_some_and(|(prefix, k)| {
-                matches!(prefix, "unit" | "house" | "global")
-                    && k.len() <= 112
-                    && k.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-            });
-            if !valid && !matches!(b.as_str(), "frame" | "selection" | "health" | "strength") {
+            if !binding_name(b) {
                 return Err(error(&format!("invalid binding {b}")));
             }
         }
@@ -163,14 +178,44 @@ fn parsed(text: &str) -> Result<Output, String> {
     if result.intent.as_ref().is_some_and(|i| !key(&i.command)) {
         return Err("invalid UI intent".into());
     }
+    if result
+        .voice
+        .as_deref()
+        .is_some_and(|s| !s.is_empty() && !voice_name(s))
+    {
+        return Err("expected a local WAV basename".into());
+    }
     Ok(result)
+}
+
+pub(super) fn voice_name(name: &str) -> bool {
+    name.len() <= 96
+        && name.len() > 4
+        && name.to_ascii_lowercase().ends_with(".wav")
+        && !name.starts_with('.')
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || b"._-".contains(&ch))
 }
 
 pub struct Hud {
     pub widgets: Vec<Widget>,
     pub id: String,
     vm: Option<PresentationLua>,
+    signals: Signals,
+    voice: Option<String>,
 }
+
+#[derive(Default)]
+struct Signals {
+    fields: Vec<(String, Option<i64>)>,
+    interval: u64,
+    next: u64,
+}
+
+pub(super) const SIGNALS: &str = include_str!("signals.lua");
+
 impl Hud {
     pub fn load(p: &Plugin) -> Result<Self, String> {
         Self::load_source(&p.id, &Self::source(p))
@@ -187,22 +232,126 @@ impl Hud {
             }
         }
         if let Some(src) = &p.presentation {
+            script.push_str("\nlocal voice_files={");
+            if let Some(files) = p.data.get("files").and_then(|f| f.as_array()) {
+                for name in files
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .filter(|s| voice_name(s))
+                {
+                    script.push('"');
+                    script.push_str(name);
+                    script.push_str("\",");
+                }
+            }
+            script.push_str("}\n");
+            script.push_str(&SIGNALS.replace("\r\n", "\n"));
+            if let Some(data) = p.data.get("hud") {
+                script.push_str("\nUI.content=");
+                lua_value(data, &mut script);
+            }
             script.push_str("\nlocal function build()\n");
             script.push_str(src);
-            script.push_str("\nend\nbuild()\n");
+            script.push_str("\nend\nbuild()\nreturn begin_ui()");
+        } else {
+            script.push_str("\nreturn snapshot()");
         }
-        script.push_str("\nreturn snapshot()");
         script
     }
     pub(super) fn load_source(id: &str, script: &str) -> Result<Self, String> {
         let (vm, output) = PresentationLua::load(script)?;
         let output = parsed(&output)?;
-        let active = output.nodes.iter().any(|w| w.callback);
+        let active = output.nodes.iter().any(|w| w.callback)
+            || output.interval != 0
+            || !output.watch.is_empty();
         Ok(Self {
             widgets: output.nodes,
             id: id.to_owned(),
             vm: active.then_some(vm),
+            voice: None,
+            signals: Signals {
+                fields: output.watch.into_iter().map(|name| (name, None)).collect(),
+                interval: output.interval,
+                next: 0,
+            },
         })
+    }
+    pub fn due(&self, ms: u64) -> bool {
+        self.signals.interval != 0 && ms >= self.signals.next
+    }
+    /// None means no change. An empty string stops this HUD's previous line.
+    pub fn take_voice(&mut self) -> Option<String> {
+        self.voice.take()
+    }
+    /// Presentation-only updates have no path to the command outbox. Errors
+    /// quarantine the subscription and keep the last valid layout clickable.
+    pub fn refresh(
+        &mut self,
+        ms: u64,
+        frame: u32,
+        house: i64,
+        selection: i64,
+        read: impl Fn(&str, &str) -> i64,
+    ) -> Result<(), String> {
+        let pulse = self.due(ms);
+        if !pulse && self.signals.fields.is_empty() {
+            return Ok(());
+        }
+        let mut signals = std::mem::take(&mut self.signals);
+        let vm = self.vm.as_mut().ok_or("missing UI observer")?;
+        let mut changed = false;
+        for (i, (field, old)) in signals.fields.iter_mut().enumerate() {
+            let value = read(&self.id, field);
+            if *old != Some(value) {
+                vm.event("@value", [i as i64 + 1, value, 0, 0, 0])?;
+                *old = Some(value);
+                changed = true;
+            }
+        }
+        if pulse {
+            signals.next = ms.saturating_add(signals.interval);
+        }
+        if changed || pulse {
+            let update = vm
+                .event(
+                    "@refresh",
+                    [ms as i64, frame.into(), house, selection, pulse.into()],
+                )
+                .and_then(|raw| {
+                    if raw.is_empty() {
+                        return Ok(());
+                    }
+                    let output = parsed(&raw)?;
+                    if output.intent.is_some()
+                        || output.nodes.iter().any(|edit| {
+                            !self
+                                .widgets
+                                .iter()
+                                .any(|w| w.id == edit.id && w.kind == edit.kind)
+                        })
+                    {
+                        return Err("UI observers may only update existing widgets".into());
+                    }
+                    for edit in output.nodes {
+                        let index = self
+                            .widgets
+                            .iter()
+                            .position(|w| w.id == edit.id)
+                            .expect("checked above");
+                        self.widgets[index] = edit;
+                    }
+                    if let Some(line) = output.voice {
+                        self.voice = Some(line)
+                    }
+                    Ok(())
+                });
+            if let Err(reason) = update {
+                let _ = vm.event("@rollback", [0; 5]);
+                return Err(reason);
+            }
+        }
+        self.signals = signals;
+        Ok(())
     }
     /// Reorder local entries in the owning model. A later UI callback
     /// rebuilds the whole snapshot and must preserve this order.
@@ -226,6 +375,9 @@ impl Hud {
         let vm = self.vm.as_mut().ok_or("inactive presentation callback")?;
         let output = parsed(&vm.event(id, args)?)?;
         self.widgets = output.nodes;
+        if let Some(line) = output.voice {
+            self.voice = Some(line)
+        }
         Ok(output.intent)
     }
 }

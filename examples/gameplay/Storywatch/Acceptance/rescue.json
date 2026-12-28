@@ -1,0 +1,273 @@
+{
+  "version": 1,
+  "plugin": "ice.beacon",
+  "map": "project/polar.map",
+  "actors": {
+    "pilot": {
+      "owner": "human",
+      "type": "YTNK"
+    }
+  },
+  "goal": "验证救援车从冰隙哨所回站，核对救援结局。",
+  "targets": [
+    "story.radio/@layout/answer1",
+    "story.radio/@layout/answer2",
+    "story.radio/commands/read"
+  ],
+  "frames": 1395,
+  "resolutions": [
+    [
+      1280,
+      720
+    ]
+  ],
+  "captures": [
+    6,
+    18,
+    25,
+    94,
+    171,
+    181,
+    189,
+    267,
+    421,
+    631,
+    1340,
+    1377
+  ],
+  "inputs": [
+    {
+      "frame": 4,
+      "op": "check",
+      "widget": "slateTitle",
+      "text": "零  号  回  声",
+      "plugin": "story.radio"
+    },
+    {
+      "frame": 8,
+      "op": "key",
+      "widget": "advance",
+      "key": "J",
+      "command": "read",
+      "arg": 8,
+      "plugin": "story.radio"
+    },
+    {
+      "frame": 15,
+      "op": "click",
+      "widget": "typing",
+      "plugin": "story.radio"
+    },
+    {
+      "frame": 19,
+      "op": "click",
+      "widget": "skip",
+      "command": "read",
+      "arg": 20,
+      "plugin": "story.radio"
+    },
+    {
+      "frame": 24,
+      "op": "click",
+      "widget": "answer1",
+      "command": "read",
+      "arg": 25,
+      "plugin": "story.radio"
+    },
+    {
+      "frame": 29,
+      "op": "click",
+      "widget": "advance",
+      "command": "read",
+      "arg": 32,
+      "plugin": "story.radio"
+    },
+    {
+      "plugin": "story.goals",
+      "frame": 35,
+      "op": "check",
+      "widget": "name1",
+      "text": "守住南极指挥部"
+    },
+    {
+      "plugin": "story.goals",
+      "frame": 39,
+      "op": "click",
+      "widget": "fold"
+    },
+    {
+      "plugin": "story.goals",
+      "frame": 45,
+      "op": "click",
+      "widget": "fold"
+    },
+    {
+      "frame": 115,
+      "op": "key",
+      "widget": "pulse",
+      "key": "K",
+      "command": "pulse",
+      "arg": 0
+    },
+    {
+      "frame": 132,
+      "op": "click",
+      "widget": "repair",
+      "command": "repair",
+      "arg": 0
+    },
+    {
+      "plugin": "story.goals",
+      "frame": 168,
+      "op": "check",
+      "widget": "name3",
+      "text": "接回林医生"
+    },
+    {
+      "frame": 173,
+      "op": "check",
+      "widget": "speaker",
+      "text": "祁远",
+      "plugin": "story.radio"
+    },
+    {
+      "frame": 177,
+      "op": "click",
+      "widget": "advance",
+      "command": "read",
+      "arg": 48,
+      "plugin": "story.radio"
+    },
+    {
+      "frame": 181,
+      "op": "check",
+      "widget": "answer1",
+      "text": "派车折返",
+      "plugin": "story.radio"
+    },
+    {
+      "frame": 185,
+      "op": "click",
+      "widget": "answer1",
+      "command": "read",
+      "arg": 57,
+      "plugin": "story.radio"
+    },
+    {
+      "frame": 191,
+      "op": "click",
+      "widget": "advance",
+      "command": "read",
+      "arg": 64,
+      "plugin": "story.radio"
+    },
+    {
+      "frame": 1340,
+      "op": "check",
+      "widget": "speaker",
+      "text": "祁远",
+      "plugin": "story.radio"
+    },
+    {
+      "frame": 1356,
+      "op": "click",
+      "widget": "advance",
+      "command": "read",
+      "arg": 80,
+      "plugin": "story.radio"
+    },
+    {
+      "frame": 1368,
+      "op": "check",
+      "widget": "speaker",
+      "text": "陆霁",
+      "plugin": "story.radio"
+    },
+    {
+      "plugin": "story.goals",
+      "frame": 1370,
+      "op": "check",
+      "widget": "state3",
+      "text": "完成"
+    }
+  ],
+  "assertions": [
+    {
+      "frame": 16,
+      "actor": "pilot",
+      "metric": "attribute",
+      "name": "phase",
+      "value": 1
+    },
+    {
+      "frame": 27,
+      "actor": "pilot",
+      "metric": "attribute",
+      "name": "route",
+      "value": 1
+    },
+    {
+      "frame": 35,
+      "actor": "pilot",
+      "metric": "attribute",
+      "name": "phase",
+      "value": 2
+    },
+    {
+      "frame": 120,
+      "actor": "pilot",
+      "metric": "attribute",
+      "name": "pulses",
+      "value": 1
+    },
+    {
+      "frame": 190,
+      "actor": "pilot",
+      "metric": "attribute",
+      "name": "choice",
+      "value": 1
+    },
+    {
+      "frame": 201,
+      "actor": "pilot",
+      "metric": "attribute",
+      "name": "phase",
+      "value": 3
+    },
+    {
+      "frame": 1388,
+      "actor": "pilot",
+      "metric": "attribute",
+      "name": "arrived",
+      "value": 3
+    },
+    {
+      "frame": 1388,
+      "actor": "pilot",
+      "metric": "attribute",
+      "name": "outcome",
+      "value": 1
+    },
+    {
+      "frame": 1388,
+      "actor": "pilot",
+      "metric": "attribute",
+      "name": "phase",
+      "value": 4
+    },
+    {
+      "frame": 1388,
+      "actor": "pilot",
+      "metric": "attribute",
+      "name": "wave",
+      "value": 5
+    },
+    {
+      "frame": 1388,
+      "actor": "pilot",
+      "metric": "attribute",
+      "name": "saved",
+      "value": 1
+    }
+  ]
+}

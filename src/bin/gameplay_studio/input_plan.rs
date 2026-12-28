@@ -15,6 +15,9 @@ pub(crate) struct Script {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Edge {
     pub frame: u32,
+    /// The actor/assertion plug-in can differ from the owner of a HUD control.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turn: Option<Turn>,
     pub op: String,
@@ -85,6 +88,7 @@ impl Script {
                         && turn
                             .choice
                             .is_none_or(|n| turn.policy == "manual" && (1..=48).contains(&n))
+                        && e.plugin.is_none()
                         && e.widget.is_none()
                         && e.key.is_none()
                         && e.command.is_none()
@@ -104,6 +108,10 @@ impl Script {
             }
             let mouse = matches!(op, "click" | "drag" | "move");
             let named = e.widget.is_some();
+            ensure!(
+                e.plugin.as_deref().is_none_or(|p| named && name(p)),
+                "input {n}: plugin requires a named HUD widget and a valid ID"
+            );
             ensure!(
                 matches!(op, "check" | "key") || mouse,
                 "unsupported input at frame {n}"
@@ -174,6 +182,35 @@ impl Script {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn only_scripted_widget_inputs_can_change_the_hud_plugin() {
+    for (edge, ok) in [
+        (
+            serde_json::json!({"frame":1,"op":"check","widget":"name","plugin":"story.goals"}),
+            true,
+        ),
+        (
+            serde_json::json!({"frame":1,"op":"click","widget":"name","plugin":"../map"}),
+            false,
+        ),
+        (
+            serde_json::json!({"frame":1,"op":"click","point":[10,20],"plugin":"story.goals"}),
+            false,
+        ),
+        (
+            serde_json::json!({"frame":1,"op":"turn","turn":{"policy":"novice"},"plugin":"story.goals"}),
+            false,
+        ),
+    ] {
+        let script: Script = serde_json::from_value(serde_json::json!({
+            "plugin":"ice.beacon","size":[1280,720],"inputs":[edge]
+        }))
+        .unwrap();
+        assert_eq!(script.validate(2).is_ok(), ok);
     }
 }
 

@@ -1037,6 +1037,7 @@ pub(super) fn render_frame(state: &mut AppState, pass: HudPass) {
                     || state.external_launch.trial.visual_active(),
             );
             hud.update(&view, viewport, at, ms);
+            hud.voice(state.audio.sfx_player.as_mut());
             hud_delivery::drain(ui, &view, &mut out, &mut state.external_launch.trial);
         }
         ui.run_frame(gui, &view, &inputs, &selected, dt, &mut out);

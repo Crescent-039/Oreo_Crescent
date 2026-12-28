@@ -1,0 +1,13 @@
+[
+  {"id":"support","kind":"panel","anchor":"top-right","x":16,"y":14,"w":250,"h":166,"show_if":"global.battle","color":"#4F536E","background":"#091522EF"},
+  {"id":"cap","kind":"label","anchor":"top-right","x":16,"y":14,"w":250,"h":3,"show_if":"global.battle","background":"#CBACFF"},
+  {"id":"head","kind":"label","anchor":"top-right","x":97,"y":23,"w":155,"h":26,"show_if":"global.battle","text":"十七站指挥部","color":"#EADBFF"},
+  {"id":"wave","kind":"label","anchor":"top-right","x":19,"y":23,"w":79,"h":26,"show_if":"global.incoming","text":"第 {value} 波","bind":"global.wave","color":"#BAA6DE"},
+  {"id":"hp","kind":"bar","anchor":"top-right","x":30,"y":55,"w":222,"h":9,"show_if":"global.battle","bind":"global.health","maximum":"global.limit","color":"#7ADFAE"},
+  {"id":"energy","kind":"label","anchor":"top-right","x":30,"y":71,"w":222,"h":24,"show_if":"global.battle","text":"备用电量   {value} / 100","bind":"global.power","color":"#C1C9DF"},
+  {"id":"charge","kind":"bar","anchor":"top-right","x":30,"y":100,"w":222,"h":6,"show_if":"global.battle","bind":"global.power","max":100,"color":"#B395FE"},
+  {"id":"pulse","kind":"button","anchor":"top-right","x":146,"y":117,"w":106,"h":34,"show_if":"global.battle","text":"K  脉冲","tooltip":"消耗 45，打击北门追兵","command":"pulse","enable_if":"global.fire","hotkey":"K","capture_hotkey":true,"color":"#FBCF89"},
+  {"id":"repair","kind":"button","anchor":"top-right","x":30,"y":117,"w":106,"h":34,"show_if":"global.battle","text":"L  检修","tooltip":"消耗 30，检修基地和车辆","command":"repair","enable_if":"global.repair","hotkey":"L","capture_hotkey":true,"color":"#8BE6C7"},
+  {"id":"pulseCd","kind":"cooldown","anchor":"top-right","x":146,"y":153,"w":106,"h":6,"show_if":"global.battle","command":"pulse","color":"#FBCF89"},
+  {"id":"repairCd","kind":"cooldown","anchor":"top-right","x":30,"y":153,"w":106,"h":6,"show_if":"global.battle","command":"repair","color":"#8BE6C7"}
+]
