@@ -361,16 +361,38 @@ fn start_list(map: &MapFile, n: u8) -> Result<Vec<Point>> {
         .collect()
 }
 
+pub(super) fn is_multiplayer_map(map: &MapFile) -> bool {
+    map.ini
+        .section_or_empty("Basic")
+        .read_bool("MultiplayerOnly", false)
+}
+
 fn inspect(map: &MapFile, stock: Option<&Catalog>, limits: &Limits, bytes: &[u8]) -> Result<Value> {
-    let cap = skirmish_player_capacity(&map.ini);
-    let points = multiplayer_start_waypoints_for_capacity(&map.waypoints, cap);
-    ensure!(
-        (2..=30).contains(&points.len()),
-        "expected 2..30 start waypoints"
-    );
-    let starts = start_list(map, points.len() as u8)?;
+    let multiplayer = is_multiplayer_map(map);
+    let starts = if multiplayer {
+        let cap = skirmish_player_capacity(&map.ini);
+        let points = multiplayer_start_waypoints_for_capacity(&map.waypoints, cap);
+        ensure!(
+            (2..=30).contains(&points.len()),
+            "expected 2..30 start waypoints"
+        );
+        start_list(map, points.len() as u8)?
+    } else {
+        Vec::new()
+    };
     let grid = survey::Grid::from_map(map, stock)?;
     let mut report = grid.report(&starts, limits)?;
+    if !multiplayer
+        && !map.ini.section_or_empty("Basic").is_present("MultiplayerOnly")
+        && multiplayer_start_waypoints_for_capacity(&map.waypoints, skirmish_player_capacity(&map.ini))
+            .len()
+            >= 2
+        && let Some(warnings) = report["warnings"].as_array_mut()
+    {
+        warnings.push(json!(
+            "MultiplayerOnly is absent; treating map as single-player and skipping start-waypoint checks."
+        ));
+    }
     report["theater"] = json!(map.header.theater);
     if let Some(style) = Surface::parse(&map.ini).map_err(|e| anyhow!("surface: {e}"))? {
         report["surface"] = json!(style);

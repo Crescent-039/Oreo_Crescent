@@ -332,10 +332,19 @@ impl Desk {
             &format!("{} × {}", int(&a["size"][0]), int(&a["size"][1])),
             "可用地图区域的宽和高。",
         );
+        let players = int(&a["players"]);
         p.fact(
             "玩家起点",
-            &int(&a["players"]).to_string(),
-            "从地图解析到的有效出生点。",
+            &if players == 0 {
+                "单人任务".to_owned()
+            } else {
+                players.to_string()
+            },
+            if players == 0 {
+                "非多人遭遇战地图，不按多人出生点校验。"
+            } else {
+                "从地图解析到的有效出生点。"
+            },
         );
         p.fact(
             "地景物件",
@@ -371,18 +380,22 @@ impl Desk {
                 );
             }
             if id.ends_with(".map") && !id.trim_start_matches("project/").contains('/') {
-                p.action(
-                    "land/style",
-                    "地表换肤",
-                    "map",
-                    "保留地图布局与触发器，只调整地表、天气和痕迹。可在预览后撤销。",
-                );
-                p.action(
-                    "prod/region",
-                    "局部装饰",
-                    "tree",
-                    "指定格子范围与种子，在安全位置散布树木。确认前可以预览。",
-                );
+                if !s(&a["theater"]).eq_ignore_ascii_case("LUNAR") {
+                    p.action(
+                        "land/style",
+                        "地表换肤",
+                        "map",
+                        "保留地图布局与触发器，只调整地表、天气和痕迹。可在预览后撤销。",
+                    );
+                }
+                if players >= 2 {
+                    p.action(
+                        "prod/region",
+                        "局部装饰",
+                        "tree",
+                        "指定格子范围与种子，在安全位置散布树木。确认前可以预览。",
+                    );
+                }
             }
         } else if a["ok"] != true {
             p.action(
