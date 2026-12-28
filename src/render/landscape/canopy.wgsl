@@ -94,8 +94,11 @@ fn fs_crown(input:VertexOutput)->@location(0) vec4f{
     let u=input.uv.x-h*h*sway*(1.+flutter*0.062);
     if u<0.014 || u>0.986 || input.uv.y<0.014 || input.uv.y>0.986 {discard;}
     let origin=vec2f(id-floor(id/8.)*8.,floor(id/8.));
-    let uv=(origin+vec2f(u,input.uv.y))/8.;
     let level=min(input.canvas_top,3.65);
+    // Trilinear filtering uses both adjacent levels. At LOD 4 an entire
+    // plant is only eight texels wide: keep both footprints in its cell.
+    let margin=vec2f(0.5*exp2(ceil(level))/128.);
+    let uv=(origin+clamp(vec2f(u,input.uv.y),margin,1.-margin))/8.;
     let wood=textureSampleLevel(plant_book,geo_sampler,uv,0,level);
     let leaves=textureSampleLevel(plant_book,geo_sampler,uv,1,level);
     let needles=leaves.rgb/max(0.01,leaves.a);
@@ -103,7 +106,7 @@ fn fs_crown(input:VertexOutput)->@location(0) vec4f{
     let frost=geo.climate.x;
     let autumn=geo.sky.z;
     let winter=geo.sky.w;
-    let spring=geo.options.x;
+    let spring=geo.drift.w;
     let fall=saturate(autumn*0.28+winter+0.11*spring);
     let shed=smoothstep(fall-0.23,fall+0.05,needles.g)*(1.-smoothstep(0.81,0.98,winter));
     let cover=select(shed,1.,evergreen||tuft);

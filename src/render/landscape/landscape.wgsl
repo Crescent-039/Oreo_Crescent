@@ -2,12 +2,12 @@
 struct SurfaceParams {
     detail: vec4f, // contribution, reciprocal scale, variation, gravel
     climate: vec4f, // snow, moisture, biome, contact samples/cell
-    drift: vec4f, // noise offset, committed seconds, position in year
+    drift: vec4f, // noise offset, committed seconds, spring
     plants:vec4f, // forest, understory, breeze, gust
     air:vec4f, // storm front, precipitation, snowflakes, cloud
     sky:vec4f, // night, horizon, autumn, winter
     sea:vec4f, // current speed, reflection, aquatic life, erosion
-    options:vec4f, // spring, summer, splash count, seasonal palette
+    options:vec4f, // ground autumn, ground spring, splash count, seasonal palette
     homes:array<vec4f,8>,
     splashes:array<vec4f,24>,
 };
@@ -102,8 +102,8 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
         let clay=mix(vec3f(0.64,0.48,0.295),soil.rgb,0.61)*(0.98+speck*0.47+0.23*cloud);
         albedo=mix(albedo,clay*(1.-0.25*rain),exposed);
         let change=(1.-soil_mask)*(1.-rock_mask)*(1.-exposed)*geo.options.w;
-        albedo*=mix(vec3f(1.),vec3f(1.24,0.935,0.79),change*geo.sky.z);
-        albedo*=mix(vec3f(1.),vec3f(0.91,1.12,1.07),change*geo.options.x);
+        albedo*=mix(vec3f(1.),vec3f(1.24,0.935,0.79),change*geo.options.x);
+        albedo*=mix(vec3f(1.),vec3f(0.91,1.12,1.07),change*geo.options.y);
     }
     let snow_albedo=frost.rgb*(1.0+0.05*cloud+scattered*0.055);
     albedo=mix(albedo,snow_albedo,snow);

@@ -99,8 +99,7 @@ impl Landscape {
             && [color, depth]
                 .iter()
                 .all(|v| v.texture().usage().contains(Usage::TEXTURE_BINDING));
-        let weather = super::atmosphere::active(&self.style);
-        if !reflect && !weather {
+        if !reflect && !self.passes.light && !self.passes.precipitation {
             return;
         }
         let mut cached = self.mirror.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -174,18 +173,13 @@ impl Landscape {
             pass.set_bind_group(3, &sheet.reflect, &[]);
             pass.draw(0..6, 0..tiles.1);
         }
-        if weather {
+        if self.passes.light {
             pass.set_pipeline(&self.pipeline.sky);
             pass.draw(0..3, 0..1);
-            if self.style.precipitation > 0
-                || matches!(
-                    self.style.weather,
-                    super::Weather::Storm | super::Weather::Blizzard
-                )
-            {
-                pass.set_pipeline(&self.pipeline.precipitation);
-                pass.draw(0..3, 0..1);
-            }
+        }
+        if self.passes.precipitation {
+            pass.set_pipeline(&self.pipeline.precipitation);
+            pass.draw(0..3, 0..1);
         }
     }
 }

@@ -28,10 +28,11 @@ fn cloud_at(p:vec2f)->f32{
 fn fs_sky(input:SkyVertex)->@location(0) vec4f{
     let p=input.position.xy/camera.zoom+camera.camera_pos;
     if tactical_a_raw_at(input.position.xy)<=5u {discard;}
-    let shade=cloud_at(p)*geo.air.w;
+    var shade=0.;
+    if geo.air.w>0. {shade=cloud_at(p)*geo.air.w;}
     let night=geo.sky.x;
     let sunset=geo.sky.y;
-    let storm=geo.air.x;
+    let storm=geo.air.x*smoothstep(0.,0.35,geo.air.w);
     let light=mix(vec3f(1.),vec3f(0.29,0.365,0.57),night)
         *mix(vec3f(1.),vec3f(1.07,0.86,0.70),sunset);
     let wet=1.-shade*0.37-0.145*storm;

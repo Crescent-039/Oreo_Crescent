@@ -684,6 +684,8 @@ impl Desk {
         p.heading(
             if existing {
                 "地表换肤"
+            } else if c.authored() {
+                "翡翠河谷"
             } else {
                 "生成地形"
             },
@@ -712,7 +714,7 @@ impl Desk {
             p.button(
                 "land/layout",
                 if c.authored() {
-                    "返回自由布局"
+                    "自由布局"
                 } else {
                     "翡翠河谷"
                 },
@@ -809,13 +811,18 @@ impl Desk {
                     "将此种子填入起始种子，候选数改为 1 可以复现。",
                 );
                 p.fact(
-                    "树木 / 岩石",
+                    "程序化林地",
+                    &format!("目标 {}%", int(&report["surface"]["forest"])),
+                    "可生长区域中的目标林地比例。会避让桥面、道路和起点，随季节和天气变化，单位可穿行。",
+                );
+                p.fact(
+                    "实体树 / 岩石",
                     &format!(
                         "{} / {}",
                         int(&report["scenery"]["trees"]["placed"]),
                         int(&report["scenery"]["rocks"]["placed"])
                     ),
-                    "已避开起点、道路和重要通路。",
+                    "写入地图、影响通行的实体数量。已避开起点、道路和重要通路。",
                 );
             }
             p.fact(
@@ -837,7 +844,7 @@ impl Desk {
                 ),
                 "查看最高地面等级和坡面数量。",
             );
-            p.body("示意图显示布局。保存后可在工坊试玩中查看实际材质、车辙和季节效果。");
+            p.body("示意图显示布局。写入后点击试玩，查看实际林地、天气、材质和车辙。");
             pending(self, p, v);
             return;
         }
@@ -1001,6 +1008,9 @@ impl Studio {
         d.composer.update(&key, text)?;
         d.mark_dirty(w);
         d.composer.editing.clear();
+        // A text confirmation has no background query to repaint the page.
+        // Drop the previous approval immediately, including its write action.
+        self.draw_desk(w);
         w.set_feedback("参数已更新，请重新生成预览。".into());
         Ok(())
     }

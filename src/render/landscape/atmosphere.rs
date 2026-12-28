@@ -21,46 +21,61 @@ fn blend(a: f32) -> f32 {
     p * p * (3. - 2. * p)
 }
 
-fn year(pos: f32) -> [f32; 4] {
+pub(super) fn year(pos: f32) -> [f32; 4] {
     std::array::from_fn(|k| {
         let a = (pos - k as f32).abs();
         1. - blend(a.min(4. - a))
     })
 }
 
-pub(super) fn active(s: &Surface) -> bool {
-    s.clouds > 0
-        || s.precipitation > 0
-        || s.day_cycle > 0
-        || matches!(s.weather, Weather::Storm | Weather::Blizzard)
+#[derive(Default, Clone, Copy, PartialEq, Debug)]
+pub(super) struct Passes {
+    pub(super) light: bool,
+    pub(super) precipitation: bool,
+}
+
+impl Passes {
+    // Read the actual strengths supplied to the shaders. A clear day with
+    // a configured rainfall budget should not consume either full-screen pass.
+    pub(super) fn for_frame(u: &[f32; FLOATS]) -> Self {
+        Self {
+            light: u[19] > 0. || u[20] > 0. || u[21] > 0.,
+            precipitation: u[17].max(u[18]) > 0.002,
+        }
+    }
 }
 
 #[derive(Default)]
 pub(super) struct WeatherFrame {
     sources: HashSet<u64>,
     seen: HashSet<u64>,
-    rings: VecDeque<([i32; 2], u32)>,
+    rings: VecDeque<(u64, [i32; 2], u32)>,
 }
 impl WeatherFrame {
     pub(super) fn begin(&mut self, frame: u32, previous: Option<u32>) {
-        if previous.is_some_and(|p| frame < p || frame - p > 5) {
+        if previous.is_some_and(|p| frame < p) {
             self.rings.clear();
             self.seen.clear();
         }
         std::mem::swap(&mut self.seen, &mut self.sources);
         self.seen.clear();
         self.rings
-            .retain(|&(_, t)| frame.saturating_sub(t) < LIFETIME);
+            .retain(|&(_, _, t)| frame.saturating_sub(t) < LIFETIME);
     }
 
     pub(super) fn impact(&mut self, id: u64, pos: [i32; 2], frame: u32) {
-        if !self.seen.insert(id) || self.sources.contains(&id) {
+        // A briefly culled explosion must not restart its wave. Age the
+        // original in simulation time, including frames skipped by the GPU.
+        if !self.seen.insert(id)
+            || self.sources.contains(&id)
+            || self.rings.iter().any(|&(source, _, _)| source == id)
+        {
             return;
         }
         if self.rings.len() >= RINGS {
             self.rings.pop_front();
         }
-        self.rings.push_back((pos, frame));
+        self.rings.push_back((id, pos, frame));
     }
 
     pub(super) fn write(
@@ -69,6 +84,7 @@ impl WeatherFrame {
         s: &Surface,
         frame: u32,
         homes: &[[f32; 2]; 8],
+        palette: [u8; 2],
     ) {
         let season = phase(s, frame);
         let [summer, autumn, winter, spring] = year(season);
@@ -109,7 +125,7 @@ impl WeatherFrame {
         let horizon = blend(1. - sun.abs() * 2.1);
         output[10..32].copy_from_slice(&[
             time,
-            season,
+            spring,
             pct(s.forest),
             pct(s.understory),
             breeze,
@@ -126,8 +142,8 @@ impl WeatherFrame {
             pct(s.reflections),
             pct(s.life),
             pct(s.wear),
-            spring,
-            summer,
+            pct(palette[0]),
+            pct(palette[1]),
             self.rings.len() as f32,
             if s.weather == Weather::Seasons || s.season_offset != 0 {
                 1.
@@ -139,7 +155,7 @@ impl WeatherFrame {
             output[32 + i * 4] = x;
             output[33 + i * 4] = y;
         }
-        for (i, &([x, y], born)) in self.rings.iter().enumerate() {
+        for (i, &(_, [x, y], born)) in self.rings.iter().enumerate() {
             let age = frame.saturating_sub(born) as f32 / LIFETIME as f32;
             output[64 + i * 4..68 + i * 4].copy_from_slice(&[
                 x as f32 / 256.,
@@ -155,6 +171,34 @@ impl WeatherFrame {
 mod tests {
     use super::*;
     #[test]
+    fn weather_only_draws_contributing_passes() {
+        let layers = |weather, clouds, day_cycle, frame| {
+            let s = Surface {
+                weather,
+                clouds,
+                day_cycle,
+                precipitation: 75,
+                gusts: 100,
+                ..Default::default()
+            };
+            let u = super::super::uniforms(
+                &s,
+                super::super::climate(&s, frame),
+                &WeatherFrame::default(),
+                frame,
+                &[[0.; 2]; 8],
+            );
+            let p = Passes::for_frame(&u);
+            [p.light, p.precipitation]
+        };
+        assert_eq!(layers(Weather::Clear, 0, 0, 0), [false, false]);
+        assert_eq!(layers(Weather::Rain, 0, 0, 0), [false, true]);
+        assert_eq!(layers(Weather::Clear, 20, 0, 0), [true, false]);
+        assert_eq!(layers(Weather::Clear, 0, 3600, 1800), [true, false]);
+        assert_eq!(layers(Weather::Blizzard, 0, 0, 0), [true, true]);
+    }
+
+    #[test]
     fn seasons_loop_and_cohorts_crossfade() {
         let s = Surface {
             weather: Weather::Seasons,
@@ -169,6 +213,19 @@ mod tests {
         assert_eq!(year(phase(&s, 240)), [0., 0., 1., 0.]);
     }
     #[test]
+    fn a_splash_keeps_its_original_age_across_culling_and_skipped_frames() {
+        let mut w = WeatherFrame::default();
+        w.impact(17, [5, 6], 20);
+        w.begin(21, Some(20));
+        w.begin(22, Some(21));
+        w.impact(17, [8, 9], 22);
+        w.begin(28, Some(22));
+        assert_eq!(w.rings.len(), 1);
+        assert_eq!(w.rings[0], (17, [5, 6], 20));
+        w.begin(20 + LIFETIME, Some(28));
+        assert!(w.rings.is_empty());
+    }
+    #[test]
     fn splash_is_bounded_and_never_teleports() {
         let mut w = WeatherFrame::default();
         for id in 0..80 {
@@ -177,7 +234,7 @@ mod tests {
         assert_eq!(w.rings.len(), RINGS);
         w.begin(21, Some(20));
         w.impact(79, [4, 5], 21);
-        assert!(w.rings.iter().all(|(p, _)| *p == [0, 7]));
+        assert!(w.rings.iter().all(|(_, p, _)| *p == [0, 7]));
         w.begin(0, Some(21));
         assert!(w.rings.is_empty());
     }

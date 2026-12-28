@@ -17,7 +17,7 @@ fn mirror_bank(p:vec2f)->f32{
 fn fs_mirror_record(input:SkyVertex)->@location(0) vec4f{
     let dims=vec2f(textureDimensions(mirror_color));
     let pixel=input.uv*dims;
-    if tactical_a_raw_at(pixel)<127u {return vec4f(0.);}
+    if tactical_a_raw_at(floor(pixel)+0.5)<127u {return vec4f(0.);}
     let xy=mirror_world(pixel);
     if mirror_bank(xy)>0.83 {return vec4f(0.);}
     let base=native_z_origin_row(camera.camera_pos.y+camera.native_z_origin_y,camera.native_z_pan);
@@ -32,8 +32,9 @@ fn fs_mirror_record(input:SkyVertex)->@location(0) vec4f{
     for(var k=1;k<=18;k++){
         let d=f32(k)*3.+f32(k*k)*0.28;
         let uv=pixel-vec2f(0.,d*camera.zoom);
-        if uv.y<1. || tactical_a_raw_at(uv)<127u {break;}
-        let z=textureLoad(mirror_depth,vec2i(uv),0);
+        let texel=vec2i(floor(uv));
+        if texel.y<0 || tactical_a_raw_at(vec2f(texel)+0.5)<127u {break;}
+        let z=textureLoad(mirror_depth,texel,0);
         let row=world_row_from_native_depth(z,base);
         let h=row-(y-d);
         let shore=mirror_bank(xy-vec2f(d/30.));
@@ -51,8 +52,9 @@ fn fs_mirror_record(input:SkyVertex)->@location(0) vec4f{
     }
     if gain<0.025 {return vec4f(0.);}
     let uv=pixel-vec2f(0.,hit*camera.zoom);
-    if uv.y<0. || tactical_a_raw_at(uv)<127u {return vec4f(0.);}
-    let source=textureLoad(mirror_color,vec2i(uv),0).rgb;
+    let texel=vec2i(floor(uv));
+    if texel.y<0 || tactical_a_raw_at(vec2f(texel)+0.5)<127u {return vec4f(0.);}
+    let source=textureLoad(mirror_color,texel,0).rgb;
     return vec4f(source*gain,gain);
 }
 

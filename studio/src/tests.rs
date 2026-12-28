@@ -184,6 +184,103 @@ fn desktop_resolution_picker() -> Result<()> {
 }
 
 #[test]
+#[ignore = "needs stock digital game data via OREO_FORGE_TEST_DATA"]
+fn desktop_emerald_valley() -> Result<()> {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let data = std::env::var_os("OREO_FORGE_TEST_DATA").context("missing stock data")?;
+    let base = tempfile::tempdir()?;
+    let root = base.path().join("Mods/Watershed");
+    project::create_project(&root)?;
+    let mut ws = project::Workspace::open(&root, None, false)?;
+    let desk = project::forge::desktop::Desktop::open(&ws, Some(data.into()))?;
+    let (w, _poll) = create(move |op, v| {
+        if op == "workbench" {
+            desk.dispatch(v)
+        } else {
+            ws.dispatch(&format!("/api/{op}"), &serde_json::to_vec(&v)?)
+        }
+    })?;
+    let window = w.window();
+    window.set_size(PhysicalSize::new(1366, 810));
+    w.show()?;
+    let wait = |ready: fn(&WorkView) -> bool| {
+        let start = std::time::Instant::now();
+        while start.elapsed().as_secs() < 45 {
+            slint::platform::update_timers_and_animations();
+            if ready(&w.get_work()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!(
+            "timeout at {} ({}, {})",
+            w.get_work().heading,
+            w.get_feedback(),
+            w.get_dialog_title()
+        );
+    };
+    let act = |op: &str, id: &str| w.invoke_desk_click(op.into(), id.into());
+    wait(|p| p.revision.len() == 10 && p.revision.bytes().all(|v| v.is_ascii_hexdigit()));
+    act("page", "production");
+    wait(|p| p.section == "production" && p.tabs.row_count() == 4);
+    act("sub", "maps");
+    wait(|p| p.buttons.iter().any(|b| b.key == "land/new"));
+    act("do", "land/new");
+    wait(|p| p.buttons.iter().any(|b| b.key == "land/layout"));
+    snapshot(window, "emerald-new")?;
+    act("do", "land/layout");
+    wait(|p| p.has_image && p.actions.iter().any(|b| b.key == "prod/apply"));
+    let target = root.join("Maps/EmeraldValley.map");
+    assert!(!target.exists());
+    assert!(
+        w.get_work()
+            .facts
+            .iter()
+            .any(|f| f.title == "程序化林地" && f.sub == "目标 30%")
+    );
+    snapshot(window, "emerald-preview")?;
+    act("do", "land/options");
+    wait(|p| {
+        p.rows
+            .iter()
+            .any(|r| r.key == "land/edit//surface/forest" && r.tag == "30")
+    });
+    snapshot(window, "emerald-controls")?;
+    window.set_size(PhysicalSize::new(1040, 680));
+    snapshot(window, "emerald-narrow")?;
+    act("select", "land/edit//surface/forest");
+    assert!(!w.get_dialog_title().is_empty());
+    w.invoke_action("confirm".into(), "35".into());
+    wait(|p| {
+        p.rows
+            .iter()
+            .any(|r| r.key == "land/edit//surface/forest" && r.tag == "35")
+    });
+    assert!(!w.get_work().actions.iter().any(|a| a.key == "prod/apply"));
+    assert!(w.get_work().actions.iter().any(|a| a.key == "land/preview"));
+    act("do", "land/preview");
+    wait(|p| {
+        p.facts
+            .iter()
+            .any(|f| f.title == "程序化林地" && f.sub == "目标 35%")
+    });
+    assert!(!target.exists());
+    act("do", "prod/apply");
+    assert_eq!(w.get_dialog_title(), "确认工程改动");
+    w.invoke_action("confirm".into(), "".into());
+    let start = std::time::Instant::now();
+    while !target.is_file() && start.elapsed().as_secs() < 45 {
+        slint::platform::update_timers_and_animations();
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let map = std::fs::read(&target)?;
+    let raw = String::from_utf8_lossy(&map);
+    assert!(raw.contains("Forest=35") && raw.contains("Weather=Seasons"));
+    w.hide()?;
+    Ok(())
+}
+
+#[test]
 fn desktop_editor() -> Result<()> {
     slint::platform::set_platform(Box::new(Headless)).unwrap();
     let base = tempfile::tempdir()?;

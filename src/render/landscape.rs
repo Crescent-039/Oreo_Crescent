@@ -60,6 +60,9 @@ pub(crate) fn settings(ini: &IniFile) -> Option<LandscapeProfile> {
 struct WeatherState {
     snow: u8,
     wet: u8,
+    // The cached ground reads these two exact, quantized weights. Canopy
+    // and weather motion use continuous weights outside the retained pass.
+    palette: [u8; 2],
 }
 
 /// All four phases come from the match clock, not a client frame counter.
@@ -94,13 +97,21 @@ fn climate(s: &Surface, frame: u32) -> WeatherState {
             (a + (x - a) * t, b + (y - b) * t)
         }
     };
+    let [_, autumn, _, spring] = atmosphere::year(atmosphere::phase(s, frame));
     WeatherState {
+        palette: [autumn, spring].map(|v| (v * 100.).round() as u8),
         snow: snow.round() as u8,
         wet: wet.round() as u8,
     }
 }
 
-fn uniforms(s: &Surface, w: WeatherState) -> [f32; 12] {
+fn uniforms(
+    s: &Surface,
+    w: WeatherState,
+    sky: &atmosphere::WeatherFrame,
+    frame: u32,
+    homes: &[[f32; 2]; 8],
+) -> [f32; atmosphere::FLOATS] {
     let biome = match s.biome {
         Biome::Meadow => 0.,
         Biome::Tundra => 1.,
@@ -108,7 +119,8 @@ fn uniforms(s: &Surface, w: WeatherState) -> [f32; 12] {
         Biome::Volcanic => 3.,
         Biome::Coast => 4.,
     };
-    [
+    let mut u = [0.; atmosphere::FLOATS];
+    u[..10].copy_from_slice(&[
         s.strength as f32 / 100.0,
         100.0 / s.scale as f32,
         s.variation as f32 / 100.0,
@@ -119,9 +131,9 @@ fn uniforms(s: &Surface, w: WeatherState) -> [f32; 12] {
         marks::RES as f32,
         (s.seed % 257) as f32 / 257.0,
         (s.seed / 257) as f32 / 256.0,
-        0.,
-        0.,
-    ]
+    ]);
+    sky.write(&mut u, s, frame, homes, w.palette);
+    u
 }
 
 pub(crate) struct Landscape {
@@ -133,6 +145,7 @@ pub(crate) struct Landscape {
     device: wgpu::Device,
     base_views: [wgpu::TextureView; 5],
     sky: atmosphere::WeatherFrame,
+    passes: atmosphere::Passes,
     mirror: mirror::Mirror,
     atlas: marks::Atlas,
     wake_atlas: marks::Atlas,
@@ -215,17 +228,15 @@ impl Landscape {
         let wake_atlas = wakes.atlas(device);
         let material = materials::upload(device, queue, assets, &style);
         let weather = climate(&style, 0);
+        let sky = atmosphere::WeatherFrame::default();
         let constants = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Landscape weather"),
             size: (atmosphere::FLOATS * 4) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        queue.write_buffer(
-            &constants,
-            0,
-            bytemuck::cast_slice(&uniforms(&style, weather)),
-        );
+        let initial = uniforms(&style, weather, &sky, 0, &[[0.; 2]; 8]);
+        queue.write_buffer(&constants, 0, bytemuck::cast_slice(&initial));
         let placeholder;
         let water = match water {
             Some(view) => view,
@@ -261,7 +272,8 @@ impl Landscape {
         );
         Some(Self {
             style,
-            sky: Default::default(),
+            sky,
+            passes: atmosphere::Passes::for_frame(&initial),
             mirror: Default::default(),
             pipeline,
             bindings,
@@ -360,10 +372,9 @@ impl Landscape {
             }
         }
         // Animate above the terrain cache. Only changes to ground or
-        // accumulated wetness and snow should invalidate TerrainPicture.
-        let mut u = [0.; atmosphere::FLOATS];
-        u[..12].copy_from_slice(&uniforms(&self.style, w));
-        self.sky.write(&mut u, &self.style, frame, homes);
+        // its quantized weather and season should invalidate TerrainPicture.
+        let u = uniforms(&self.style, w, &self.sky, frame, homes);
+        self.passes = atmosphere::Passes::for_frame(&u);
         queue.write_buffer(&self.constants, 0, bytemuck::cast_slice(&u));
         if frame % 30 == 0 && log::log_enabled!(log::Level::Debug) {
             log::debug!(
@@ -458,6 +469,34 @@ mod tests {
     }
 
     #[test]
+    fn restored_ground_cannot_reuse_a_different_season_color() {
+        let s = Surface {
+            weather: Weather::Seasons,
+            period: 14400,
+            ..Default::default()
+        };
+        let sky = atmosphere::WeatherFrame::default();
+        // Autumn and spring have similar moisture and little snow. A
+        // renderer using only those two channels would mix cached strips.
+        let mut keys = std::collections::BTreeMap::new();
+        let mut found = false;
+        for f in 0..s.period {
+            let w = climate(&s, f);
+            let u = uniforms(&s, w, &sky, f, &[[0.; 2]; 8]);
+            assert_eq!(u[28..30], w.palette.map(|v| f32::from(v) / 100.));
+            if let Some(prev) = keys.insert((w.wet, w.snow), w) {
+                if prev.palette != w.palette {
+                    assert_ne!(prev, w);
+                    found = true;
+                }
+            }
+        }
+        assert!(found);
+        assert_eq!(climate(&s, 3600).palette, [100, 0]);
+        assert_eq!(climate(&s, 10800).palette, [0, 100]);
+    }
+
+    #[test]
     fn climate_uses_match_time_and_round_trips() {
         let mut s = Surface {
             weather: Weather::Seasons,
@@ -472,6 +511,13 @@ mod tests {
         assert_eq!(climate(&s, 999).snow, 100);
         s.weather = Weather::Rain;
         s.snow = Some(55);
-        assert_eq!(climate(&s, 480), WeatherState { wet: 100, snow: 0 });
+        assert_eq!(
+            climate(&s, 480),
+            WeatherState {
+                wet: 100,
+                snow: 0,
+                palette: [0, 0]
+            }
+        );
     }
 }
