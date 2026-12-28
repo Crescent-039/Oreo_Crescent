@@ -5,7 +5,8 @@ use std::collections::{HashSet, VecDeque};
 const RINGS: usize = 24;
 const LIFETIME: u32 = 76;
 
-pub(super) const FLOATS: usize = 64 + RINGS * 4;
+pub(super) const COVER_CLOCK: usize = 64 + RINGS * 4;
+pub(super) const FLOATS: usize = COVER_CLOCK + 4;
 
 pub(super) fn phase(s: &Surface, frame: u32) -> f32 {
     let speed = if s.weather == Weather::Seasons {
@@ -187,6 +188,7 @@ mod tests {
                 &WeatherFrame::default(),
                 frame,
                 &[[0.; 2]; 8],
+                None,
             );
             let p = Passes::for_frame(&u);
             [p.light, p.precipitation]

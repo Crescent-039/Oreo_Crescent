@@ -1,7 +1,10 @@
 //! Procedural botanical atlas. Build each crown in 3-D, project at the
 //! battlefield angle, keep bare branches separate from seasonal foliage.
 //! Red = incident light, green = leaf cohort, blue = snow retention.
+//! The wood plane reuses green for leafless broken timber.
 //! All attributes are stored with coverage, for filtered subpixel twigs.
+mod fracture;
+
 use std::f32::consts::TAU;
 const SIDE: usize = 128;
 pub(super) const SIZE: u32 = 1024;
@@ -289,6 +292,7 @@ pub(super) fn layers() -> Vec<u8> {
             }
         }
     }
+    fracture::pack(&mut atlas[..PLANE * 4]);
     atlas
 }
 
@@ -300,7 +304,7 @@ pub(super) fn texture(
     let side = if active { SIZE } else { 1 };
     let levels = if active { 5 } else { 1 };
     let tex = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("Bare branches and seasonal leaves"),
+        label: Some("Bare branches, seasonal leaves and broken timber"),
         size: wgpu::Extent3d {
             width: side,
             height: side,

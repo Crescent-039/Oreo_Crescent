@@ -11,6 +11,19 @@ const BARREN: Pixel = [0, 0, 0, 1];
 const CLEARED: Pixel = [0, 0, 0, 255];
 const STRIP: usize = 16;
 const DOWN_MS: u64 = 10_000;
+const FADE_MS: u64 = 1_000;
+// A deadline always lies in the next ten seconds. A local window keeps
+// the GPU's float time exact even in a very long game.
+const PERIOD_MS: u64 = 32_768;
+const _: () = assert!(FADE_MS <= DOWN_MS && DOWN_MS < PERIOD_MS && PERIOD_MS <= 0xfe00);
+
+/// BA = progress and zero during the fall. A settled root stores its
+/// 16-bit deadline biased away from zero and the 0xff clear sentinel.
+/// The shader interpolates the last second without any texture traffic.
+fn settled([x, y, _, _]: Pixel, due: u64) -> Pixel {
+    let [lo, hi] = ((due % PERIOD_MS) as u16).to_le_bytes();
+    [x, y, lo, hi + 1]
+}
 const FALL_STEP: u32 = 17; // 15 committed frames, including settling.
 const MAX_STEP: u32 = 384; // Same discontinuity threshold as unit motion.
 
@@ -77,9 +90,9 @@ impl GroundCover {
                     if u64::from(age) >= DOWN_MS {
                         continue;
                     }
-                    this.removals.push_back((DOWN_MS - u64::from(age), i));
-                    pixel[2] = 255;
-                    pixel[3] = 0;
+                    let due = DOWN_MS - u64::from(age);
+                    this.removals.push_back((due, i));
+                    pixel = settled(pixel, due);
                 } else {
                     this.falling.push(i);
                 }
@@ -92,7 +105,7 @@ impl GroundCover {
 
     pub(super) fn snapshot(&self) -> Vec<[u32; 2]> {
         let fixed = self.cells.iter().enumerate().filter_map(|(i, &p)| {
-            (p != EMPTY && p != BARREN && p[2] < 255).then_some([i as u32, u32::from_le_bytes(p)])
+            (p == CLEARED || (p != EMPTY && p[3] == 0)).then_some([i as u32, u32::from_le_bytes(p)])
         });
         let down = self.removals.iter().filter_map(|&(due, i)| {
             let mut p = self.cells[i];
@@ -122,6 +135,15 @@ impl GroundCover {
                 self.write(i, CLEARED);
             }
         }
+    }
+
+    pub(super) fn clock_uniform(&self) -> [f32; 4] {
+        [
+            (self.active_ms % PERIOD_MS) as f32,
+            FADE_MS as f32,
+            PERIOD_MS as f32,
+            0.,
+        ]
     }
 
     fn write(&mut self, i: usize, value: Pixel) {
@@ -200,11 +222,15 @@ impl GroundCover {
                         return false;
                     }
                     p[2] = p[2].saturating_add(step);
-                    self.write(i, p);
                     if p[2] == 255 {
-                        self.removals.push_back((self.active_ms + DOWN_MS, i));
+                        let due = self.active_ms + DOWN_MS;
+                        self.removals.push_back((due, i));
+                        self.write(i, settled(p, due));
+                        false
+                    } else {
+                        self.write(i, p);
+                        true
                     }
-                    p[2] < 255
                 });
                 self.falling = active;
                 self.vehicles.retain(|_, (tick, _)| *tick == last);
@@ -372,7 +398,7 @@ mod tests {
         assert_eq!(c.cells[8][..2], first[..2]);
         assert_eq!(c.falling.len(), 2);
         c.begin(17);
-        assert_eq!(c.cells[8][2], 255);
+        assert_eq!(c.cells[8], settled(first, DOWN_MS));
         assert!(c.falling.is_empty());
         assert!(!c.begin(17));
         assert_eq!(c.snapshot().len(), 2);
@@ -461,7 +487,7 @@ mod tests {
         copy.begin(20);
         assert!(copy.falling.is_empty());
         assert_eq!(copy.cells[7], CLEARED);
-        assert_eq!(copy.cells[0][2], 255);
+        assert_eq!(copy.cells[0], settled(direction([1, 0]), DOWN_MS));
     }
 
     #[test]
@@ -477,7 +503,8 @@ mod tests {
         assert!(c.removals.is_empty());
         c.advance_clock(16_000);
         move_to(&mut c, 17, [25, 10]);
-        assert_eq!(c.cells[0][2], 255);
+        let full = settled(direction([1, 0]), 25_500);
+        assert_eq!(c.cells[0], full);
         assert_eq!(c.removals.len(), 1);
         c.dirty.fill(None);
         let down = c.snapshot();
@@ -489,7 +516,7 @@ mod tests {
         c.advance_clock(25_999);
         move_to(&mut c, 18, [40, 10]);
         assert_eq!(c.removals.len(), 1);
-        assert_eq!(c.cells[0], [218, 218, 255, 0]);
+        assert_eq!(c.cells[0], full);
         assert!(c.dirty.iter().all(Option::is_none));
         c.advance_clock(26_000);
         move_to(&mut c, 19, [50, 10]);
@@ -500,6 +527,41 @@ mod tests {
         move_to(&mut c, 20, [60, 10]);
         assert!(c.falling.is_empty());
         assert!(c.dirty.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn fade_deadline_wraps_on_gpu_and_round_trips_during_the_last_second() {
+        let remaining = |c: &GroundCover| {
+            let [_, _, lo, tag] = c.cells[0];
+            let due = u16::from_le_bytes([lo, tag - 1]) as u32;
+            let [now, fade, window, _] = c.clock_uniform();
+            assert_eq!(fade, 1000.);
+            (due + window as u32 - now as u32) % window as u32
+        };
+        let mut c = patch();
+        c.advance_clock(0);
+        c.advance_clock(23_200);
+        move_to(&mut c, 1, [8, 8]);
+        move_to(&mut c, 2, [9, 8]);
+        c.begin(17);
+        assert_eq!(remaining(&c), 10_000);
+        let texture = c.cells[0];
+        c.dirty.fill(None);
+        for (time, left) in [(32_200, 1_000), (32_700, 500), (32_800, 400)] {
+            c.advance_clock(time);
+            assert_eq!(remaining(&c), left);
+            assert_eq!(c.cells[0], texture);
+            assert!(c.dirty.iter().all(Option::is_none));
+        }
+        let mut copy = GroundCover::new([6, 6], &[0, 4, 0, 0].repeat(36), &c.snapshot());
+        assert_eq!(copy.snapshot(), c.snapshot());
+        copy.advance_clock(2_000_000);
+        assert_eq!(remaining(&copy), 400);
+        copy.advance_clock(2_000_400);
+        assert_eq!(copy.cells[0], CLEARED);
+        c.build(49, [0, 0], 1, [(0, 0)].into_iter());
+        assert_eq!(c.cells[0], CLEARED);
+        assert_eq!(c.snapshot(), copy.snapshot());
     }
 
     #[test]
@@ -523,10 +585,10 @@ mod tests {
         assert_eq!(restored.cells[2], CLEARED);
         restored.advance_clock(230_000);
         restored.advance_clock(233_999);
-        assert_eq!(restored.cells[0][2], 255);
+        assert_eq!(restored.cells[0], settled(direction([1, 0]), 4_000));
         restored.advance_clock(234_000);
         assert_eq!(restored.cells[0], CLEARED);
-        assert_eq!(restored.cells[1][2], 255);
+        assert_eq!(restored.cells[1], settled(direction([1, 0]), 6_000));
         restored.advance_clock(236_000);
         assert!(restored.removals.is_empty());
         assert_eq!(restored.cells[..3], [CLEARED; 3]);
@@ -545,7 +607,7 @@ mod tests {
         move_to(&mut c, 2, [20, 10]);
         c.begin(17);
         c.advance_clock(8_999);
-        assert_eq!(c.cells[0][2], 255);
+        assert_eq!(c.cells[0], settled(direction([1, 0]), DOWN_MS));
         c.advance_clock(9_000);
         assert_eq!(c.cells[0], CLEARED);
         move_to(&mut c, 18, [10, 257]);
@@ -632,7 +694,12 @@ mod tests {
         c.advance_clock(500);
         c.begin(45);
         c.flush(&gpu.queue, &field);
-        assert_eq!(inspect(4, 1023, 1023), [38, 218, 255, 0]);
+        let encoded = settled(direction([0, 1]), DOWN_MS);
+        assert_eq!(inspect(4, 1023, 1023), encoded);
+        c.advance_clock(10_000);
+        assert_eq!(c.clock_uniform(), [9500., 1000., 32768., 0.]);
+        assert!(c.dirty.iter().all(Option::is_none));
+        assert_eq!(inspect(4, 1023, 1023), encoded);
         c.advance_clock(10_499);
         assert!(c.dirty.iter().all(Option::is_none));
         c.advance_clock(10_500);

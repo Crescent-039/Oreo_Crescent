@@ -56,9 +56,20 @@ fn planted(idx:u32,instance:Instance,shadow:bool)->VertexOutput{
     // Root state is stored separately from flow and habitat. A foundation
     // removes the crown and shadow together, including during a fall.
     let contact=textureLoad(geo_field,vec2i(p),4,0);
-    if contact.a>0.5 {return v;}
+    let tag=u32(round(contact.a*255.));
+    if tag==255u {return v;}
     let down=contact.r>0.;
-    let age=saturate(contact.b*select(1.,1.6,bush||weed));
+    var opacity=1.;
+    var age=saturate(contact.b*select(1.,1.6,bush||weed));
+    if down && tag!=0u {
+        // Two bytes give a bounded deadline in active match milliseconds.
+        // This branch is entered only between settling and CPU removal.
+        let deadline=u32(round(contact.b*255.))+((tag-1u)<<8u);
+        let period=u32(geo.cover_clock.z);
+        let left=(deadline+period-u32(geo.cover_clock.x))%period;
+        opacity=smoothstep(0.,geo.cover_clock.y,f32(left));
+        age=1.;
+    }
     let shade=select(0.,1.,shadow);
     let motion=gale(p)*(0.71+0.45*k.z)*select(1.,0.83,stamp>=16. && stamp<32.)*(1.-smoothstep(0.,0.42,age));
     let at=instance.position-instance.diamond_offset+vec2f(30.,15.);
@@ -106,7 +117,7 @@ fn planted(idx:u32,instance:Instance,shadow:bool)->VertexOutput{
     v.diamond=vec2f(30.,15.);
     v.z_adjust=stamp;
     v.canvas_top=max(0.,log2(124./max(0.5,camera.zoom*width))-0.32);
-    v.shore_corners=vec4f(motion,n.y,select(1.,lod,weed),shade+age*0.25);
+    v.shore_corners=vec4f(motion,n.y,select(1.,lod,weed)*opacity,shade+age*0.25);
     return v;
 }
 
@@ -132,9 +143,27 @@ fn fs_crown(input:VertexOutput)->@location(0) vec4f{
     // Trilinear filtering uses both adjacent levels. At LOD 4 an entire
     // plant is only eight texels wide: keep both footprints in its cell.
     let margin=vec2f(0.5*exp2(ceil(level))/128.);
-    let uv=(origin+clamp(vec2f(u,input.uv.y),margin,1.-margin))/8.;
-    let wood=textureSampleLevel(plant_book,geo_sampler,uv,0,level);
-    let leaves=textureSampleLevel(plant_book,geo_sampler,uv,1,level);
+    let tc=clamp(vec2f(u,input.uv.y),margin,1.-margin);
+    let uv=(origin+tc)/8.;
+    let shadow=input.shore_corners.w>0.5;
+    let pressed=fract(input.shore_corners.w)*4.;
+    let split=select(smoothstep(0.47,0.79,pressed),0.,tuft);
+    var wood=vec4f(0.);
+    var leaves=vec4f(0.);
+    if split<1. {
+        wood=textureSampleLevel(plant_book,geo_sampler,uv,0,level);
+        leaves=textureSampleLevel(plant_book,geo_sampler,uv,1,level);
+        // Strip the canopy on the way down, including conifer needles.
+        if !tuft {leaves*=1.-smoothstep(0.19,0.67,pressed);}
+    }
+    if split>0. {
+        // The wood layer's spare G channel holds 32 pairs of fragments:
+        // premultiplied bark lighting above, matching silhouettes below.
+        let debris_uv=(vec2f(origin.x,origin.y%4.)+tc)/8.;
+        let lit=textureSampleLevel(plant_book,geo_sampler,debris_uv,0,level).g;
+        let mask=textureSampleLevel(plant_book,geo_sampler,debris_uv+vec2f(0.,0.5),0,level).g;
+        wood=mix(wood,vec4f(lit,0.,lit*0.55,mask),split);
+    }
     let needles=leaves.rgb/max(0.01,leaves.a);
     let bark=wood.rgb/max(0.01,wood.a);
     let frost=geo.climate.x;
@@ -146,11 +175,9 @@ fn fs_crown(input:VertexOutput)->@location(0) vec4f{
     let cover=select(shed,1.,evergreen||tuft);
     let a=leaves.a*cover;
     var alpha=wood.a*(1.-a)+a;
-    let shadow=input.shore_corners.w>0.5;
-    let pressed=fract(input.shore_corners.w)*4.;
     if shadow {
         let root=vec2f((input.uv.x-0.5)*7.,(input.uv.y-119./128.)*4.2);
-        alpha=max(alpha,(1.-smoothstep(0.,1.,dot(root,root)))*0.91);
+        alpha=max(alpha,(1.-smoothstep(0.,1.,dot(root,root)))*0.91*(1.-split));
     }
     if alpha<0.038 {discard;}
     let faded=select(1.,1.-smoothstep(0.22,0.93,frost),tuft);
@@ -176,6 +203,11 @@ fn fs_crown(input:VertexOutput)->@location(0) vec4f{
     col*=1.-geo.climate.y*0.12;
     if id<16. && phase>0.69 {col=mix(col,vec3f(0.95,0.67,0.63),spring*smoothstep(0.68,0.91,needles.g));}
     var grain=mix(vec3f(0.25,0.18,0.11),vec3f(0.43,0.35,0.28),phase)*(bark.r*1.66);
+    if split>0. {
+        let raw=mix(vec3f(0.56,0.345,0.15),vec3f(0.91,0.695,0.39),phase);
+        let log_color=mix(vec3f(0.112,0.062,0.028),vec3f(0.51,0.319,0.173),saturate(bark.r*1.33));
+        grain=mix(grain,mix(log_color,raw,smoothstep(0.72,0.955,bark.r)),split);
+    }
     if tuft {
         grain=select(vec3f(0.74,0.68,0.35),vec3f(0.35,0.24,0.12),id>=48.);
         if id>=56. {grain=mix(vec3f(0.88,0.64,0.08),vec3f(0.92,0.89,0.76),phase);}
@@ -185,7 +217,7 @@ fn fs_crown(input:VertexOutput)->@location(0) vec4f{
     col=mix(col,snowCol,onTop*frost);
     grain=mix(grain,vec3f(0.82,0.87,0.92),smoothstep(0.18,0.72,bark.b)*frost);
     col=(grain*wood.a*(1.-a)+col*a)/alpha;
-    // Low, trampled crowns lose skylight, but still follow snow and season.
-    col=mix(col,col*vec3f(0.84,0.69,0.63)+vec3f(0.025,0.013,0.004),pressed*(1.-0.66*frost));
+    // Fallen wood follows snow and ambient light, with no seasonal foliage.
+    col=mix(col,col*vec3f(0.84,0.69,0.63)+vec3f(0.025,0.013,0.004),pressed*(1.-0.66*frost)*(1.-0.63*split));
     return vec4f(lit_terrain(input,vec4f(saturate(col),1.)),alpha*visibility);
 }

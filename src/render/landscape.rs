@@ -121,6 +121,7 @@ fn uniforms(
     sky: &atmosphere::WeatherFrame,
     frame: u32,
     homes: &[[f32; 2]; 8],
+    cover: Option<&underfoot::GroundCover>,
 ) -> [f32; atmosphere::FLOATS] {
     let biome = match s.biome {
         Biome::Meadow => 0.,
@@ -143,6 +144,9 @@ fn uniforms(
         (s.seed / 257) as f32 / 256.0,
     ]);
     sky.write(&mut u, s, frame, homes, w.palette);
+    if let Some(cover) = cover {
+        u[atmosphere::COVER_CLOCK..].copy_from_slice(&cover.clock_uniform());
+    }
     u
 }
 
@@ -273,7 +277,7 @@ impl Landscape {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let initial = uniforms(&style, weather, &sky, 0, &[[0.; 2]; 8]);
+        let initial = uniforms(&style, weather, &sky, 0, &[[0.; 2]; 8], cover.as_ref());
         queue.write_buffer(&constants, 0, bytemuck::cast_slice(&initial));
         let placeholder;
         let water = match water {
@@ -430,7 +434,7 @@ impl Landscape {
         }
         // Animate above the terrain cache. Only changes to ground or
         // its quantized weather and season should invalidate TerrainPicture.
-        let u = uniforms(&self.style, w, &self.sky, frame, homes);
+        let u = uniforms(&self.style, w, &self.sky, frame, homes, self.cover.as_ref());
         self.passes = atmosphere::Passes::for_frame(&u);
         queue.write_buffer(&self.constants, 0, bytemuck::cast_slice(&u));
         if frame % 30 == 0 && log::log_enabled!(log::Level::Debug) {
@@ -539,7 +543,7 @@ mod tests {
         let mut found = false;
         for f in 0..s.period {
             let w = climate(&s, f);
-            let u = uniforms(&s, w, &sky, f, &[[0.; 2]; 8]);
+            let u = uniforms(&s, w, &sky, f, &[[0.; 2]; 8], None);
             assert_eq!(u[28..30], w.palette.map(|v| f32::from(v) / 100.));
             if let Some(prev) = keys.insert((w.wet, w.snow), w) {
                 if prev.palette != w.palette {

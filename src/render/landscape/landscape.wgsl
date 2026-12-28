@@ -10,6 +10,7 @@ struct SurfaceParams {
     options:vec4f, // ground autumn, ground spring, splash count, seasonal palette
     homes:array<vec4f,8>,
     splashes:array<vec4f,24>,
+    cover_clock:vec4f, // active ms, fade ms, period ms, reserved
 };
 @group(2) @binding(1) var geo_field: texture_2d_array<f32>;
 @group(2) @binding(2) var geo_material: texture_2d_array<f32>;
