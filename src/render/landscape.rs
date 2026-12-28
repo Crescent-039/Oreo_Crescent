@@ -7,6 +7,8 @@ mod field;
 mod marks;
 mod materials;
 mod mirror;
+mod occlusion;
+pub(crate) use occlusion::Foliage;
 mod pipeline;
 mod underfoot;
 
@@ -164,6 +166,7 @@ pub(crate) struct Landscape {
     sky: atmosphere::WeatherFrame,
     passes: atmosphere::Passes,
     mirror: mirror::Mirror,
+    leaves: Option<occlusion::Canopies>,
     atlas: marks::Atlas,
     wake_atlas: marks::Atlas,
     wakes: marks::Wakes,
@@ -320,6 +323,7 @@ impl Landscape {
             sky,
             passes: atmosphere::Passes::for_frame(&initial),
             mirror: Default::default(),
+            leaves: vegetation.then(|| occlusion::Canopies::new(device, batch)),
             pipeline,
             bindings,
             constants,

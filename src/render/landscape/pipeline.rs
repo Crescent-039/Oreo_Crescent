@@ -10,6 +10,7 @@ pub(super) struct Pipelines {
     pub(super) shade: wgpu::RenderPipeline,
     pub(super) crown: wgpu::RenderPipeline,
     pub(super) woodland: wgpu::RenderPipeline,
+    pub(super) foliage: wgpu::RenderPipeline,
     pub(super) sky: wgpu::RenderPipeline,
     pub(super) precipitation: wgpu::RenderPipeline,
     pub(super) reflect: wgpu::RenderPipeline,
@@ -44,6 +45,8 @@ fn shader_source() -> String {
             "\n",
             include_str!("atmosphere.wgsl"),
             "\n",
+            include_str!("occlusion/reference.wgsl"),
+            "\n",
             include_str!("canopy.wgsl"),
             "\n",
             include_str!("mirror.wgsl")
@@ -72,6 +75,7 @@ fn terrain_and_water_validate_as_one_shader_module() {
         "vs_crown",
         "vs_woodland",
         "fs_woodland",
+        "fs_foliage",
         "vs_branch_shadow",
         "fs_crown",
         "vs_sky",
@@ -151,6 +155,18 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
     });
     let make =
         |label, layout: &wgpu::PipelineLayout, vertex, fragment, format, water: bool, blend| {
+            let targets = [
+                Some(wgpu::ColorTargetState {
+                    format,
+                    blend,
+                    write_mask: wgpu::ColorWrites::ALL,
+                }),
+                Some(wgpu::ColorTargetState {
+                    format: super::occlusion::FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::RED,
+                }),
+            ];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(layout),
@@ -167,11 +183,7 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
                     entry_point: Some(fragment),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
+                    targets: &targets[..if fragment == "fs_foliage" { 2 } else { 1 }],
                     compilation_options: Default::default(),
                 }),
                 primitive: wgpu::PrimitiveState::default(),
@@ -182,7 +194,7 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
                 .then_some(wgpu::DepthStencilState {
                     format: wgpu::TextureFormat::Depth32Float,
                     depth_write_enabled: Some(!water),
-                    depth_compare: Some(if fragment == "fs_crown" {
+                    depth_compare: Some(if matches!(fragment, "fs_crown" | "fs_foliage") {
                         wgpu::CompareFunction::LessEqual
                     } else if vertex == "vs_sky" {
                         wgpu::CompareFunction::Always
@@ -211,7 +223,7 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
             blend,
         )
     };
-    let crown = botanical("Ground foliage and canopy edges", "vs_crown");
+    let crown = botanical("Low cover and fallen timber", "vs_crown");
     let woodland = make(
         "Opaque seasonal canopy and branches",
         &pipeline_layout,
@@ -219,6 +231,15 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
         "fs_woodland",
         batch.target_format(),
         false,
+        blend,
+    );
+    let foliage = make(
+        "Front foliage and transmission",
+        &pipeline_layout,
+        "vs_woodland",
+        "fs_foliage",
+        batch.target_format(),
+        true,
         blend,
     );
     let shade = botanical("Tree shadows", "vs_branch_shadow");
@@ -368,6 +389,7 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
         shade,
         crown,
         woodland,
+        foliage,
         sky,
         precipitation,
         record,

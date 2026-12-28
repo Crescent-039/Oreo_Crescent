@@ -14,6 +14,7 @@ fn crowns_occlude_the_rear_sprite_but_fallen_wood_and_shadows_do_not() {
     let batch = BatchRenderer::new_with_device(device, queue, format);
     batch.write_camera(queue, camera(size));
     let p = pipeline::create(device, &batch);
+    let canopies = occlusion::Canopies::new(device, &batch);
     let book = canopy::texture(device, queue, true);
     let placeholder = gpu.target([1, 1], format).create_view(&Default::default());
     let field = device.create_texture(&wgpu::TextureDescriptor {
@@ -85,14 +86,14 @@ fn crowns_occlude_the_rear_sprite_but_fallen_wood_and_shadows_do_not() {
     let depth = gpu.target(size, wgpu::TextureFormat::Depth32Float);
     let cv = color.create_view(&Default::default());
     let dv = depth.create_view(&Default::default());
-    let render = |adjust: Option<f32>, state| {
+    let draw = |adjust: Option<f32>, state, initial_depth, sprite_group: &wgpu::BindGroup| {
         write(4, state);
         let mut encoder = device.create_command_encoder(&Default::default());
         clear(
             &mut encoder,
             &cv,
             &dv,
-            65535,
+            initial_depth,
             wgpu::LoadOp::Clear(wgpu::Color::BLACK),
         );
         let body = sprite([0., 0.], size.map(|v| v as f32), adjust.unwrap_or(0.));
@@ -108,17 +109,38 @@ fn crowns_occlude_the_rear_sprite_but_fallen_wood_and_shadows_do_not() {
             pass.set_bind_group(2, &bindings, &[]);
             pass.set_vertex_buffer(0, verts.slice(..));
             p.vegetation(&mut pass, 1);
-            if adjust.is_some() {
-                batch.draw_zsprite_range(
-                    &mut pass,
-                    &actor,
+        }
+        let leaves = canopies.paint(
+            device,
+            &mut encoder,
+            [&cv, &dv],
+            [0, 0, size[0], size[1]],
+            |pass| {
+                pass.set_pipeline(&p.foliage);
+                pass.set_bind_group(0, batch.camera_bind_group(), &[]);
+                pass.set_bind_group(1, &tile, &[]);
+                pass.set_bind_group(2, &bindings, &[]);
+                pass.set_vertex_buffer(0, verts.slice(..));
+                pass.draw(0..6, 0..1);
+            },
+        );
+        if adjust.is_some() {
+            let mut pass = crate::app::presentation::sidebar_render::begin_main_load_pass(
+                &mut encoder,
+                &cv,
+                &dv,
+            );
+            leaves.draw(
+                &mut pass,
+                false,
+                [
+                    batch.camera_bind_group(),
+                    sprite_group,
                     batch.default_zshape_bind_group(),
-                    &body,
-                    0,
-                    1,
-                    false,
-                );
-            }
+                ],
+                &body,
+                0..1,
+            );
         }
         let reads = [
             gpu.read(&mut encoder, &color),
@@ -135,6 +157,8 @@ fn crowns_occlude_the_rear_sprite_but_fallen_wood_and_shadows_do_not() {
             .collect::<Vec<_>>();
         (pixels, z)
     };
+    let wall = |adjust, state, z| draw(adjust, state, z, &actor.bind_group);
+    let render = |adjust, state| wall(adjust, state, 65535);
     let empty = [0, 0, 0, 255];
     let upright = [0; 4];
     let down = [255, 128, 16, 40];
@@ -145,20 +169,57 @@ fn crowns_occlude_the_rear_sprite_but_fallen_wood_and_shadows_do_not() {
     let (back, back_z) = render(Some(300.), upright);
     assert_eq!(tree_z, back_z);
     assert_eq!(front, actor_only);
+    let (tree, _) = render(None, upright);
     let mut rows = std::collections::BTreeSet::new();
+    let mut hard = 0;
+    let mut soft = 0;
     for (i, &z) in tree_z.iter().enumerate() {
-        assert_eq!(z != 65535, back[i] != actor_only[i]);
         if z != 65535 {
             rows.insert(z);
             assert!((145..=229).contains(&(32768 - z)));
+            assert_eq!(back[i], tree[i], "opaque wood");
+            hard += 1;
+        } else if back[i] != actor_only[i] {
+            // Even through opaque summer foliage, the actor contributes.
+            assert_ne!(back[i], tree[i], "leaves");
+            assert!(back[i][2] > 100);
+            soft += 1;
         }
     }
-    let coverage = |zs: &[u16]| zs.iter().filter(|&&z| z != 65535).count();
-    let summer = coverage(&tree_z);
+    let summer = hard + soft;
     assert!(
-        summer > 300 && rows.len() > 8,
-        "{summer} pixels across {rows:?}"
+        soft > 700 && hard > 5 && rows.len() > 1,
+        "{hard} solid, {soft} soft, {rows:?}"
     );
+    // A foreground wall rejects both the tree and the rear body.
+    assert_eq!(wall(Some(300.), upright, 32400), wall(None, empty, 32400));
+    // A dark uniform should remain discernible, but only behind leaves.
+    let dark = batch.create_texture_on_device(device, queue, &[0, 0, 0, 255], 1, 1, None);
+    let (silhouette, _) = draw(Some(300.), upright, 65535, &dark.bind_group);
+    let mut dark_edges = 0;
+    for (i, &z) in tree_z.iter().enumerate() {
+        if z != 65535 {
+            assert_eq!(silhouette[i], tree[i]);
+        } else if tree[i][1] > 64 && back[i] != actor_only[i] {
+            // Linear blend with a dark texel should lower green in sRGB
+            // by more than one quarter even below a dense summer crown.
+            assert!(u32::from(silhouette[i][1]) * 4 < u32::from(tree[i][1]) * 3);
+            dark_edges += 1;
+        }
+    }
+    assert!(dark_edges > 100);
+    // Move the Z seed far outside the frame. The local mask still has
+    // single-row precision at a fractional zoom and camera position.
+    let mut offset = camera(size);
+    offset.zoom = 1.35;
+    offset.camera_pos = [4.25, 50.75];
+    offset.native_z_pan = 4096.;
+    batch.write_camera(queue, offset);
+    let (solo, _) = render(Some(300.), empty);
+    assert_eq!(render(Some(-300.), upright).0, solo);
+    let (moved, _) = render(Some(300.), upright);
+    assert!(moved.iter().zip(&solo).filter(|(a, b)| a != b).count() > summer);
+    batch.write_camera(queue, camera(size));
     let (timber, timber_z) = render(None, down);
     assert!(timber.iter().any(|p| p[0] > 32));
     assert_eq!(timber_z, clear_depth);
@@ -166,10 +227,12 @@ fn crowns_occlude_the_rear_sprite_but_fallen_wood_and_shadows_do_not() {
     // Leaf drop must also expose the space between limbs in depth.
     constants[23] = 1.;
     queue.write_buffer(&u, 0, bytemuck::cast_slice(&constants));
-    let winter = coverage(&render(None, upright).1);
+    let (bare, bare_z) = render(Some(300.), upright);
+    let winter = bare.iter().zip(&actor_only).filter(|(a, b)| a != b).count();
+    assert!(bare_z.iter().any(|z| *z != 65535));
     assert!(winter > 30 && winter < summer);
     eprintln!(
-        "Tree depth: {summer} summer pixels, {winter} bare, {} rows, 0 after falling",
+        "Tree depth: {summer} summer pixels ({hard} solid, {soft} soft), {winter} bare, {} rows, 0 after falling",
         rows.len()
     );
 }

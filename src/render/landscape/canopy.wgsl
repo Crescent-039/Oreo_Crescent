@@ -11,7 +11,7 @@ fn gale(p:vec2f)->f32{
     return (geo.plants.z*0.021+geo.plants.w*0.014+geo.air.x*zone*0.153)*(wave+0.46*gust);
 }
 
-fn planted(idx:u32,instance:Instance,shadow:bool,solid:bool)->VertexOutput{
+fn planted(idx:u32,instance:Instance,shadow:bool,raised:bool)->VertexOutput{
     let vertex=idx%6u;
     var v=tile_vertex(vertex,instance);
     v.position=vec4f(2.,2.,0.,1.);
@@ -29,7 +29,7 @@ fn planted(idx:u32,instance:Instance,shadow:bool,solid:bool)->VertexOutput{
     let adult=geo.plants.x>0. && n.x<forest*0.74 && !wet && slope==0u;
     let bush=!adult && !wet && k.x<(0.15+forest*0.32)*geo.plants.y;
     let weed=!adult && !bush;
-    if (shadow || solid) && weed {return v;}
+    if (shadow || raised) && weed {return v;}
     let lod=smoothstep(0.30,0.70,camera.zoom);
     let tufts=select(select(0.54,0.46,fringe),0.09+0.96*mask.r,wet);
     if weed && (geo.plants.y==0. || lod==0. || n.z>geo.plants.y*tufts) {return v;}
@@ -70,9 +70,9 @@ fn planted(idx:u32,instance:Instance,shadow:bool,solid:bool)->VertexOutput{
         opacity=smoothstep(0.,geo.cover_clock.y,f32(left));
         age=1.;
     }
-    // Fallen limbs belong to the ground when the crown has broken up.
-    // Avoid even rasterising those instances in the occluding draw.
-    if solid && (age>=0.67 || geo.detail.x<0.5) {return v;}
+    // A root is emitted either as ground cover or as raised wood and
+    // leaves. Each screen draw is still just the visible tile stream.
+    if !shadow && raised!=(!weed && age<0.67) {return v;}
     let shade=select(0.,1.,shadow);
     let motion=gale(p)*(0.71+0.45*k.z)*select(1.,0.83,stamp>=16. && stamp<32.)*(1.-smoothstep(0.,0.42,age));
     let at=instance.position-instance.diamond_offset+vec2f(30.,15.);
@@ -197,7 +197,9 @@ fn plant_pixel(input:VertexOutput,solid:bool)->FragOutput{
         return FragOutput(vec4f(0.009,0.012,0.013,alpha*visibility*(0.47-0.14*geo.sky.x)),input.position.z);
     }
     let standing=!tuft && pressed<0.67;
-    let stamps=standing && alpha*visibility*(1.-split)>=0.5;
+    // Only exposed, solid wood blocks the actor outright. Leaves,
+    // including needles, have a separate transmission mask.
+    let stamps=standing && wood.a*(1.-a)*visibility*(1.-split)>=0.5;
     if stamps!=solid {discard;}
     var depth=input.position.z;
     if standing {
@@ -256,3 +258,20 @@ fn fs_crown(input:VertexOutput)->FragOutput{return plant_pixel(input,false);}
 
 @fragment
 fn fs_woodland(input:VertexOutput)->FragOutput{return plant_pixel(input,true);}
+
+struct FoliageOutput {
+    @location(0) color:vec4f,
+    @location(1) veil:u32,
+    @builtin(frag_depth) depth:f32,
+};
+
+// This sweep follows static bodies. Hardware Z rejects leaves behind
+// them. The colour and coverage come from a single, identical sample.
+@fragment
+fn fs_foliage(input:VertexOutput)->FoliageOutput{
+    let pixel=plant_pixel(input,false);
+    let opacity=clamp(u32(round(pixel.color.a*15.)),1u,15u);
+    let height=leaf_reference(input.position.xy)-decoded_native_z(pixel.depth);
+    let packed=(opacity<<12u)|u32(clamp(height+2048,0,4095));
+    return FoliageOutput(pixel.color,packed,pixel.depth);
+}

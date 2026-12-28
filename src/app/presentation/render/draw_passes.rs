@@ -955,10 +955,30 @@ pub(super) fn dispatch_draw_passes(
     renderer
         .terrain_draw_renderer
         .note_external_passes(encoder, 1);
+    // Sample the visible leaves after solid bases, before mobile bodies.
+    // Only ground sprites receive the mask, never the air or UI sweeps.
+    let foliage = match_state.match_presentation.tile_atlas.as_ref().and_then(|atlas| {
+        atlas.landscape.as_ref()?.draw_foliage(
+            encoder,
+            [view, &world_depth],
+            tactical,
+            &renderer.batch_renderer,
+            &atlas.zdepth_bind_group,
+            pool.get("terrain")?,
+        )
+    });
+    if foliage.is_some() {
+        renderer.terrain_draw_renderer.note_external_passes(encoder, 1);
+    }
     for layer in 0..=3 {
+        let phase = if layer == 2 && let Some(leaves) = &foliage {
+            merge_passes::ObjectDrawPhase::Woodland(leaves)
+        } else {
+            merge_passes::ObjectDrawPhase::Display
+        };
         merge_passes::draw_native_object_pass(
             encoder,
-            super::merge_passes::ObjectDrawPhase::Display,
+            phase,
             view,
             &world_depth,
             &mut renderer.terrain_draw_renderer,

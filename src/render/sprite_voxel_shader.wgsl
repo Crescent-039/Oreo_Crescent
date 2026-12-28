@@ -359,6 +359,10 @@ fn voxel_byte(in: VertexOutput) -> u32 {
 // through the signed manual compare (`voxel_needs_manual_depth`).
 @fragment
 fn fs_main(in: VertexOutput) -> FragOutput {
+    return read_sprite(in);
+}
+
+fn read_sprite(in: VertexOutput) -> FragOutput {
     // Sinking naval units intersect their clip rectangle with the retained
     // waterline before blitting. Discard pixels at or below the waterline here
     // and clamp the bottom clip row inside native_candidate so bottom-seeded

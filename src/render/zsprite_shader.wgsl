@@ -313,6 +313,10 @@ fn zsprite_store(input: VertexOutput, color: vec4f, index: u32, z: i32) -> FragO
 // reach one through the signed manual compare (`shp_needs_manual_depth`).
 @fragment
 fn fs_main(input: VertexOutput) -> FragOutput {
+    return read_sprite(input);
+}
+
+fn read_sprite(input: VertexOutput) -> FragOutput {
     let index: u32 = textureLoad(source_indices, source_texel(input.uv), 0).r;
     let color = sampled_source_color(input.uv, index, input.source_palette);
     if (source_alpha_hidden(color.a)) {
