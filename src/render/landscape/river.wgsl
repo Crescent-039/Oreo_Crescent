@@ -1,15 +1,18 @@
 // Geodesic drainage is encoded in the final two channels of the physical
 // plane. Advect two patches out of phase so texture stretch never accumulates.
-fn river_velocity(p:vec2f,cell:vec2f)->vec2f {
+fn river_sample(p:vec2f,cell:vec2f)->vec3f {
     // A stationary map may have only the three terrain control layers.
-    if geo.sea.x==0. {return vec2f(0.);}
+    if geo.sea.x==0. {return vec3f(0.);}
     let dims=vec2f(textureDimensions(geo_field));
     let base=clamp(p/dims,vec2f(0.0005),vec2f(0.9995));
     let physical=clamp(cell,vec2f(0.5),dims-0.5)/dims;
     let uv=select(base,physical,geo.finish.w>0.);
-    return (textureSampleLevel(geo_field,geo_sampler,uv,3,0.).ba*255.-128.)/118.*geo.sea.x;
+    let tex=textureSampleLevel(geo_field,geo_sampler,uv,3,0.);
+    // R is reed or forest density on land. Only allow a wake in open
+    // water, where the interpolated habitat code is zero.
+    let energy=tex.r*(1.-smoothstep(0.06,0.22,tex.g*255.));
+    return vec3f((tex.ba*255.-128.)/118.*geo.sea.x,energy*abs(geo.sea.x));
 }
-
 fn river_swirl(p:vec2f,time:f32,velocity:vec2f)->vec4f{
     let stamp=p/8.75+geo.drift.xy;
     let speed=velocity*0.32;

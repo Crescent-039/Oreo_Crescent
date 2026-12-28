@@ -14,6 +14,8 @@ struct SurfaceParams {
     finish:vec4f, // relief, ecology, exposed rock, shallow water
     scars:vec4f, // crater relief, weather interaction, cached solar cast xy
     sun:vec4f, // ground cast xy per height, daylight, grade contrast
+    look:vec4f, // aerial perspective, hydrodynamics, transit particles, detail budget
+    haze:vec4f, // valley fog, sandstorm, local lightning, heat
 };
 @group(2) @binding(1) var geo_field: texture_2d_array<f32>;
 @group(2) @binding(2) var geo_material: texture_2d_array<f32>;

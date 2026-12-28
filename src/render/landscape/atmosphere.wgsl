@@ -86,5 +86,11 @@ fn fs_weather(input:SkyVertex)->@location(0) vec4f{
     let body=saturate(snow*0.81+showers*0.28);
     let air=intensity.y*0.035+intensity.x*0.018;
     let sun=1.-geo.sky.x*0.48;
-    return vec4f(mix(tint,vec3f(0.91,0.96,1.),saturate(snow))*sun,(body+air)*saturate(f32(raw)/127.));
+    let drops=mix(tint,vec3f(0.91,0.96,1.),saturate(snow))*sun;
+    let cover=saturate(body+air);
+    var haze=vec4f(0.);
+    if any(geo.haze>vec4f(0.002)) {haze=valley_air(p,mirror_world(input.position.xy));}
+    let opacity=cover+min(0.56,haze.a)*(1.-cover);
+    let color=mix(haze.rgb/max(0.001,haze.a),drops,cover/max(0.001,opacity));
+    return vec4f(color,opacity*saturate(f32(raw)/127.));
 }

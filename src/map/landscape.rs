@@ -29,6 +29,7 @@ pub enum Weather {
     Blizzard,
     Snow,
     Seasons,
+    Sandstorm,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +90,10 @@ pub struct Surface {
     pub shore_detail: u8,
     pub slope_contrast: u8,
     pub sun_shadows: u8,
+    pub air_depth: u8,
+    pub water_motion: u8,
+    pub contact_fx: u8,
+    pub detail_budget: u8,
 }
 
 impl Default for Surface {
@@ -128,6 +133,10 @@ impl Default for Surface {
             shore_detail: 75,
             slope_contrast: 85,
             sun_shadows: 75,
+            air_depth: 40,
+            water_motion: 76,
+            contact_fx: 78,
+            detail_budget: 85,
         }
     }
 }
@@ -159,6 +168,10 @@ impl Surface {
             self.shore_detail,
             self.slope_contrast,
             self.sun_shadows,
+            self.air_depth,
+            self.water_motion,
+            self.contact_fx,
+            self.detail_budget,
         ]
         .into_iter()
         .any(|v| v > 100)
@@ -238,6 +251,7 @@ impl Surface {
                 "clear" => Weather::Clear,
                 "rain" => Weather::Rain,
                 "storm" => Weather::Storm,
+                "sandstorm" => Weather::Sandstorm,
                 "blizzard" => Weather::Blizzard,
                 "snow" => Weather::Snow,
                 "seasons" => Weather::Seasons,
@@ -279,6 +293,10 @@ impl Surface {
         number!("ShoreDetail", v.shore_detail);
         number!("SlopeContrast", v.slope_contrast);
         number!("SunShadows", v.sun_shadows);
+        number!("AirDepth", v.air_depth);
+        number!("WaterMotion", v.water_motion);
+        number!("ContactFx", v.contact_fx);
+        number!("DetailBudget", v.detail_budget);
         if let Some(n) = string("Snow") {
             v.snow = Some(n.parse().map_err(|_| "invalid terrain Snow")?);
         }
@@ -342,6 +360,10 @@ impl Surface {
                 defaults.slope_contrast,
             ),
             ("SunShadows", self.sun_shadows, defaults.sun_shadows),
+            ("AirDepth", self.air_depth, defaults.air_depth),
+            ("WaterMotion", self.water_motion, defaults.water_motion),
+            ("ContactFx", self.contact_fx, defaults.contact_fx),
+            ("DetailBudget", self.detail_budget, defaults.detail_budget),
         ] {
             if value != default {
                 let _ = writeln!(s, "{key}={value}");

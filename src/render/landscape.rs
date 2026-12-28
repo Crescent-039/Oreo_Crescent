@@ -105,7 +105,7 @@ fn climate(s: &Surface, frame: u32) -> WeatherState {
     let p = frame as f32 / s.period as f32;
     let rise = |v: f32| v * v * (3.0 - 2.0 * v);
     let (snow, wet) = match s.weather {
-        Weather::Clear => (snow, wet),
+        Weather::Clear | Weather::Sandstorm => (snow, wet),
         Weather::Snow | Weather::Blizzard => (snow + (100.0 - snow) * rise(p.min(1.0)), wet * 0.8),
         Weather::Rain | Weather::Storm => {
             let v = rise(p.min(1.0));
@@ -137,7 +137,7 @@ fn climate(s: &Surface, frame: u32) -> WeatherState {
 }
 
 fn weathering_step(s: &Surface, w: WeatherState) -> u32 {
-    if matches!(s.weather, Weather::Clear) {
+    if matches!(s.weather, Weather::Clear | Weather::Sandstorm) {
         0
     } else {
         (u32::from(w.wet.max(w.snow)) * u32::from(s.weathering) + 600) / 1200

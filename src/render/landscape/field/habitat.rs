@@ -1,5 +1,6 @@
 //! A physical, non-projected plane for roots and water. Do not interpolate
 //! categorical land data across a cliff; only the direction vector is linear.
+mod eddies;
 use super::*;
 use crate::map::landscape::Surface;
 use std::collections::VecDeque;
@@ -94,7 +95,11 @@ pub(super) fn extend(
     w: usize,
     style: &Surface,
 ) {
-    let flow = (style.current != 0).then(|| drainage(cells, w));
+    let mut flow = (style.current != 0).then(|| drainage(cells, w));
+    let eddies = flow
+        .as_mut()
+        .filter(|_| style.water_motion != 0)
+        .map(|f| eddies::bend(cells, w, f, style));
     let n = cells.len();
     let greenery = style.forest != 0 || style.understory != 0;
     let mut strength = vec![0u8; n];
@@ -179,7 +184,12 @@ pub(super) fn extend(
             wooded
         };
         let [dx, dy] = flow.as_ref().map_or([128, 128], |v| v[i]);
-        data.extend_from_slice(&[wooded, habitat, dx, dy]);
+        let intensity = if c.kind == SEA {
+            eddies.as_ref().map_or(0, |v| v[i])
+        } else {
+            wooded
+        };
+        data.extend_from_slice(&[intensity, habitat, dx, dy]);
     }
     log::info!(
         "Landscape ecology: {count}/{sites} woodland cells, target {}%, current {}",

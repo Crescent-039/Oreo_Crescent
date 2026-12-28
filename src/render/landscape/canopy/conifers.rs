@@ -1,7 +1,7 @@
 //! Alternate, unevenly spaced lateral boughs. Old pines keep dead
 //! stubs low on the bole and carry their living weight in a high crown.
 //! Spruce retain long drooping skirts. Fir tips sweep up into the light.
-use super::{BranchPoint as Pt, Seedling, TAU};
+use super::{Seedling, TAU};
 
 impl Seedling {
     pub(super) fn conifer(&mut self, index: usize) {

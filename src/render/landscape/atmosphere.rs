@@ -8,7 +8,9 @@ const LIFETIME: u32 = 76;
 pub(super) const COVER_CLOCK: usize = 64 + RINGS * 4;
 pub(super) const DETAILS: usize = COVER_CLOCK + 4;
 pub(super) const SUN: usize = DETAILS + 8;
-pub(super) const FLOATS: usize = SUN + 4;
+pub(super) const LOOK: usize = SUN + 4;
+pub(super) const HAZE: usize = LOOK + 4;
+pub(super) const FLOATS: usize = HAZE + 4;
 
 // Cached ground colour depends only on this bin and the other weather
 // keys. Moving crowns and cast silhouettes follow the continuous arc.
@@ -42,12 +44,16 @@ pub(super) fn sunlight(s: &Surface, frame: u32) -> [f32; 4] {
     let [x, y] = cast(solar_arc(s, frame));
     let fixed = sun_step(s, frame) as f32 * std::f32::consts::TAU / 256.;
     let day = blend((fixed.cos() + 0.12) / 0.46);
-    let cloud =
-        (s.clouds as f32 / 100.).max(if matches!(s.weather, Weather::Storm | Weather::Blizzard) {
+    let cloud = (s.clouds as f32 / 100.).max(
+        if matches!(
+            s.weather,
+            Weather::Storm | Weather::Blizzard | Weather::Sandstorm
+        ) {
             0.73
         } else {
             0.
-        });
+        },
+    );
     [
         x,
         y,
@@ -89,7 +95,7 @@ impl Passes {
     pub(super) fn for_frame(u: &[f32; FLOATS]) -> Self {
         Self {
             light: u[19] > 0. || u[20] > 0. || u[21] > 0.,
-            precipitation: u[17].max(u[18]) > 0.002,
+            precipitation: u[17].max(u[18]) > 0.002 || u[HAZE..HAZE + 4].iter().any(|v| *v > 0.002),
         }
     }
 }
@@ -150,7 +156,10 @@ impl WeatherFrame {
         let [summer, autumn, winter, spring] = year(season);
         let time = frame as f32 / 30.;
         let pct = |v: u8| f32::from(v) / 100.;
-        let extreme = matches!(s.weather, Weather::Storm | Weather::Blizzard);
+        let extreme = matches!(
+            s.weather,
+            Weather::Storm | Weather::Blizzard | Weather::Sandstorm
+        );
         let gust = if extreme { 1.0 } else { pct(s.gusts) };
         let breeze = pct(s.wind);
         let front = 0.5 + 0.32 * (time * 0.172).sin() + 0.18 * (time * 0.333 + 1.72).sin();
@@ -220,6 +229,39 @@ impl WeatherFrame {
             power,
             s.slope_contrast as f32 / 85.,
         ]);
+        output[LOOK..LOOK + 4].copy_from_slice(&[
+            pct(s.air_depth),
+            pct(s.water_motion),
+            pct(s.contact_fx),
+            pct(s.detail_budget),
+        ]);
+        // Dry air needs no second screen pass. Overcast reduces the
+        // sun shafts, but spray, spindrift and dust have their own tint.
+        let volume = pct(s.air_depth) * pct(s.strength);
+        let fog = volume * (horizon * (1.0 - 0.38 * night) + rain * 0.52 + snowfall * 0.42).min(1.);
+        let dust = if s.weather == Weather::Sandstorm {
+            volume * (0.83 + 0.17 * front)
+        } else {
+            0.
+        };
+        let heat = if matches!(s.biome, super::Biome::Volcanic | super::Biome::Badlands) {
+            volume
+                * blend((sun - 0.32) * 1.7)
+                * (1. - rain.max(snowfall)).max(0.)
+                * (1. - output[4])
+                * (1. - output[5])
+        } else {
+            0.
+        };
+        let flash = if s.weather == Weather::Storm {
+            // One soft, local glow in the cloud bank, never a white frame.
+            let cycle = 477 + u32::from(s.seed) % 137;
+            let at = (frame % cycle + u32::from(s.seed) % cycle) % cycle;
+            volume * blend(1. - at.abs_diff(83) as f32 / 8.)
+        } else {
+            0.
+        };
+        output[HAZE..HAZE + 4].copy_from_slice(&[fog, dust, flash, heat]);
         for (i, &[x, y]) in homes.iter().enumerate() {
             output[32 + i * 4] = x;
             output[33 + i * 4] = y;
@@ -294,6 +336,8 @@ mod tests {
         assert_eq!(layers(Weather::Clear, 20, 0, 0), [true, false]);
         assert_eq!(layers(Weather::Clear, 0, 3600, 1800), [true, false]);
         assert_eq!(layers(Weather::Blizzard, 0, 0, 0), [true, true]);
+        assert_eq!(layers(Weather::Sandstorm, 0, 0, 0), [true, true]);
+        assert_eq!(layers(Weather::Clear, 0, 3600, 900), [true, true]);
     }
 
     #[test]

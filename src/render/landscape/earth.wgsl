@@ -11,6 +11,7 @@ struct Survey {
     water:f32,
     material_normal:vec3f,
     cut_face:f32,
+    occlusion:f32,
 };
 
 // Height here is cosmetic, in world pixels. Both slopes use map axes,
@@ -39,7 +40,7 @@ fn pit_fill(depth:f32,exposed:f32)->f32 {
 }
 
 fn deposit(p:vec2f, kind:u32, ramp:u32, absolute:vec2f, d:vec2f) -> Survey {
-    let pos=p*geo.climate.w;
+    var pos=p*geo.climate.w;
     let hard=kind==3u || kind==6u;
     let wall=kind==2u;
     let climate=geo.climate.xy;
@@ -51,8 +52,13 @@ fn deposit(p:vec2f, kind:u32, ramp:u32, absolute:vec2f, d:vec2f) -> Survey {
     var grad=vec2f(0.);
     var water=0.;
     var height=0.;
+    var occlusion=0.;
     if kind!=5u && textureDimensions(geo_marks).x>1u {
         ink=geo_ink(pos);
+        if !wall && crater>0. && ink.a+ink.b>0.009 {
+            pos=pit_sample(pos,ink,crater);
+            ink=geo_ink(pos);
+        }
         if textureDimensions(geo_debris).x>1u {
             finish=geo_sparse(pos,geo_debris,geo_debris_pages);
         }
@@ -69,6 +75,7 @@ fn deposit(p:vec2f, kind:u32, ramp:u32, absolute:vec2f, d:vec2f) -> Survey {
             // A vertical cliff cannot hold a pool.
             water=select(pit_fill(ink.a,finish.a),0.,wall);
             height=mix(height,-0.52,water);
+            if sharp>0. {occlusion=lip_shadow(pos,height,crater,crater*ink.a)*(1.-water);}
             if sharp>0. && (ink.r+ink.b+ink.a)>0.001 {
                 let u=vec2f(0.82,0.);
                 let a=earth_height(geo_ink(pos+u.xy),crater)-earth_height(geo_ink(pos-u.xy),crater);
@@ -121,7 +128,7 @@ fn deposit(p:vec2f, kind:u32, ramp:u32, absolute:vec2f, d:vec2f) -> Survey {
         }
     }
     let lift=((p.x-absolute.x)+(p.y-absolute.y))*15.;
-    return Survey(ink,finish,earth_normal(grad),lift+height*0.8660254,water,material_normal,cut_face);
+    return Survey(ink,finish,earth_normal(grad),lift+height*0.8660254,water,material_normal,cut_face,occlusion);
 }
 
 // Broken clods have a bright upper face, an irregular chip and a short
@@ -198,6 +205,7 @@ fn weathered_ground(base:vec3f,s:Survey,soil:vec3f,stone:vec3f,snow_col:vec3f,ki
     }
     col*=1.-saturate(pit*0.058+t.g*0.044+hollow);
     col*=1.+contrast*shadow*saturate(pit*2.7+rim)*0.68;
+    col=broken_lip(col,base,p,s,kind,snow,humidity,soil,stone,grain,grit);
     col=chips(col,p,chips_mask,stone,rock);
     // Dense, flat wreckage leaves angular blocks rather than a ring of
     // excavated soil. Scatter the larger blocks at a second spatial scale.

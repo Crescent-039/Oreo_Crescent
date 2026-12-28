@@ -166,11 +166,14 @@ fn fs_reflection(input:VertexOutput)->FragOutput{
         let cell=input.map_cell+geo_footprint(input.diamond,(input.fx_flags>>24u)&31u);
         let xy=vec2f(pos.x-pos.y,pos.x+pos.y);
         let broad=sea_tex(xy*vec2f(0.043,0.109)+geo.drift.xy+vec2f(t*0.009,t*0.043),0.);
-        let flow=river_velocity(pos,cell);
+        let channel=river_sample(pos,cell);
+        let flow=channel.xy;
+        let scatter=motion_quality()*saturate(0.61*channel.z+0.23*geo.air.y+0.32*geo.air.x);
+        attenuation*=1.-0.49*winter_edge(b,bank_depth(b))-0.54*scatter;
         let drift=vec2f(flow.x-flow.y,flow.x+flow.y);
         let shear=(broad.g-0.5)*drift*vec2f(6.,3.);
         let surface=(broad.rg-0.5)*vec2f(7.,9.)+shear;
-        displacement+=detail*(surface-0.29*displacement);
+        displacement+=detail*(surface-0.29*displacement)+scatter*(g.rg-0.5)*vec2f(11.,6.);
         facet=saturate(0.5+dot(broad.rg-0.5,vec2f(-0.52,0.81))+0.48*(g.g-0.5));
         if textureDimensions(geo_waves).x>1u {
             let wake=geo_sparse(cell*geo.climate.w,geo_waves,geo_wave_pages);

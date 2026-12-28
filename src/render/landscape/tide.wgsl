@@ -163,11 +163,16 @@ fn moving_water(p:vec2f, b:vec4f, line:f32, cell:vec2f, sight:bool, soft_bank:bo
     let crosswind=sea_tex(vec2f(xy.x*0.179+xy.y*0.041,xy.y*0.34-xy.x*0.056)+vec2f(t*0.081,-t*0.075),0.62);
     let wind_speed=0.70+0.43*open+0.49*geo.climate.y+geo.plants.z*0.28+geo.air.x*0.61;
     var current=vec4f(0.5);
-    let flow=river_velocity(p,cell);
+    let river=river_sample(p,cell);
+    let flow=river.xy;
+    let wake_energy=river.z*motion_quality();
+    let silt=river_silt(deep,b);
+    let ice=winter_edge(b,deep);
     if geo.sea.x!=0. {current=river_swirl(p,t,flow);}
     let grad=((swell.rg-0.5)*0.62+(gust.rg-0.5)*0.47+(crosswind.rg-0.5)*0.31
         +(current.rg-0.5)*0.72*abs(geo.sea.x))*wind_speed;
-    let sun=clamp(dot(grad,vec2f(-0.46,1.0)),-0.6,0.6);
+    let key=mix(vec2f(-0.46,1.0),normalize(vec2f(-geo.sun.x,0.85)),motion_quality());
+    let sun=clamp(dot(grad,key),-0.6,0.6);
     let rough=0.5+sun;
     let streaks=smoothstep(0.57,0.98,rough)*smoothstep(0.32,0.88,swell.b+gust.b*0.30);
     let glint=smoothstep(0.718,1.04,rough)*smoothstep(0.35,0.83,crosswind.b);
@@ -225,12 +230,20 @@ fn moving_water(p:vec2f, b:vec4f, line:f32, cell:vec2f, sight:bool, soft_bank:bo
         col=mix(col,floor_color*attenuation,clarity);
         col+=shelf*focus*(0.031+0.06*gust.b)*vec3f(0.76,1.0,0.85);
         let caustic=(1.-smoothstep(0.,0.085,abs(refracted-0.14-0.29*gust.a)))*focus;
-        col+=vec3f(0.18,0.22,0.17)*detail*caustic*shafts*shelf;
+        let fine=motion_quality()*smoothstep(0.28,0.84,camera.zoom)*smoothstep(0.,0.47,geo.look.w);
+        var lattice=0.;
+        if fine>0. && shelf>0.01 && geo.sun.z>0.26 {
+            lattice=sun_pool(bed,vec2f(swell.b,ripples.b),grad,flow,t)*geo.sun.z*(1.-silt);
+        }
+        col+=vec3f(0.18,0.22,0.17)*detail*(caustic*shafts+fine*lattice*0.73)*shelf;
     }
     if geo.sea.z>0. {
         let fish=river_fish(p+grad*(0.023+deep*0.13*detail),deep,geo.sea.z,t);
         col=mix(col,vec3f(0.045,0.107,0.128),fish*0.58);
     }
+    let stain=vec3f(0.389,0.339,0.205)*(0.71+0.42*current.b+0.33*(gust.b-0.5));
+    col=mix(col,stain,silt*(0.46+0.54*current.g));
+    col=river_wake(col,p,t,flow,wake_energy,crosswind);
     col+=vec3f(0.048,0.079,0.081)*(current.b-0.5)*abs(geo.sea.x);
     col+=vec3f(0.60,0.89,1.0)*(0.096*sun+(0.112*streaks+0.34*glint)*shafts);
     col+=vec3f(0.038,0.058,0.086)*(ripples.b-0.5)*(0.47+open*0.53);
@@ -257,6 +270,7 @@ fn moving_water(p:vec2f, b:vec4f, line:f32, cell:vec2f, sight:bool, soft_bank:bo
         col=river_rocks(col,p,b,deep,flow,crosswind);
     }
     if geo.air.y>0.0 {col+=rain_rings(p,t)*vec3f(0.21,0.28,0.33);}
+    if soft_bank {col=river_ice(col,p,b,flow,ice,t);}
     if sight && geo.options.z>0. {
         let impact=water_contact(cell,swell.b,flow,crosswind);
         let tint=mix(vec3f(0.49,0.414,0.265),vec3f(0.19,0.43,0.43),deep);
@@ -277,7 +291,9 @@ fn moving_water(p:vec2f, b:vec4f, line:f32, cell:vec2f, sight:bool, soft_bank:bo
             let churned=detail*saturate(0.76*wake.b+wake.a)*(1.-deep)*(0.37+0.43*churn);
             col=mix(col,vec3f(0.43,0.41,0.31),churned);
             let pileup=wash*min(1.,wake.r+wake.b)*bubbles*(0.75+crest*0.45);
-            let trail=wake.r*(0.21+0.96*broken_front)+wake.b*(0.28+0.73*churn)+pileup;
+            let bow=motion_quality()*smoothstep(0.13,0.69,wake.g+wake.r)
+                *smoothstep(0.08,0.64,spume.g*0.82+spume.b*0.34+sun)*(1.-wake.a);
+            let trail=wake.r*(0.21+0.96*broken_front)+wake.b*(0.28+0.73*churn)+pileup+0.66*bow;
             let froth=mix(vec3f(0.29,0.58,0.80),vec3f(0.88,0.97,1.0),broken_front);
             col=mix(col,froth,saturate(trail));
         }
