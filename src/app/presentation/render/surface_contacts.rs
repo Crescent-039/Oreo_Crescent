@@ -119,12 +119,13 @@ pub(crate) fn observe_ground_cover(
             };
             // Seeing any occupied cell admits a multi-cell structure. The
             // build cursor, clearance ring, bib and bounding box do not.
-            if known(base[0], base[1])
+            if unrestricted
+                || e.seen.observer.owner_is_allied
                 || object.foundation.cell_offsets().any(|(dx, dy)| {
                     base[0]
                         .checked_add_signed(dx)
                         .zip(base[1].checked_add_signed(dy))
-                        .is_some_and(|(x, y)| known(x, y))
+                        .is_some_and(|(x, y)| visible(x, y))
                 })
             {
                 cover.build(

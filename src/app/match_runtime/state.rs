@@ -218,17 +218,21 @@ impl MatchState {
         self.sim_runtime.runtime().map(|rt| rt.view())
     }
 
-    /// Process contacts at the committed tick, even outside the camera.
-    pub(super) fn observe_cover(
+    /// Process visual contacts at the committed tick, even outside the camera.
+    /// Movement, occupation, navigation and the frame hash are already final.
+    pub(super) fn present_surface_changes(
         &mut self,
+        committed: bool,
         local: Option<&str>,
-        updates: &[crate::map::overlay::OverlayEntry],
+        removals: &[(u16, u16)],
+        updates: Vec<crate::map::overlay::OverlayEntry>,
     ) {
-        if let Some(surface) = self
-            .match_presentation
-            .tile_atlas
-            .as_mut()
-            .and_then(|a| a.landscape.as_mut())
+        if committed
+            && let Some(surface) = self
+                .match_presentation
+                .tile_atlas
+                .as_mut()
+                .and_then(|a| a.landscape.as_mut())
             && surface.cover.is_some()
         {
             crate::app::presentation::render::observe_ground_cover(
@@ -236,8 +240,24 @@ impl MatchState {
                 &self.sim_runtime,
                 local,
                 self.sandbox_full_visibility,
-                updates,
+                &updates,
             );
+        }
+        // The same tick may clear a cell and then place a wall on it.
+        // Remove stale identities before inserting the final occupied set.
+        if !removals.is_empty() {
+            let dropped = self.match_presentation.overlays.remove_cells(removals);
+            if dropped != 0 {
+                log::trace!("Dropped {dropped} erased overlay cells from state.overlays");
+            }
+        }
+        if !updates.is_empty() {
+            // OverlayGrid is authoritative. Keep the render index in sync
+            // for new ore, walls and changes of identity on existing cells.
+            let synced = self.match_presentation.overlays.upsert_occupied(updates);
+            if synced != 0 {
+                log::trace!("Synced {synced} occupied cells from OverlayGrid to state.overlays");
+            }
         }
     }
 

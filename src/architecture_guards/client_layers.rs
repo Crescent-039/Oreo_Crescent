@@ -719,7 +719,7 @@ const LAYER_PINS: &[(&str, Layer, usize)] = &[
     ("app/match_runtime/scenario_pause.rs", Layer::Input, 1),
     ("app/match_runtime/sim_host.rs", Layer::Presentation, 4),
     ("app/match_runtime/sim_tick.rs", Layer::Entry, 9),
-    ("app/match_runtime/sim_tick.rs", Layer::Presentation, 16),
+    ("app/match_runtime/sim_tick.rs", Layer::Presentation, 15),
     ("app/match_runtime/sim_tick.rs", Layer::Input, 11),
     ("app/match_runtime/sim_tick.rs", Layer::Messages, 1),
     ("app/match_runtime/sound_dispatch.rs", Layer::Messages, 1),

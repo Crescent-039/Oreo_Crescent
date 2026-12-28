@@ -17,7 +17,7 @@ pub(crate) struct GroundCover {
     height: usize,
     cells: Vec<Pixel>,
     falling: Vec<usize>,
-    dirty: Vec<Range<usize>>,
+    dirty: Vec<Option<[Range<usize>; 2]>>,
     last: Option<u32>,
     vehicles: LookupMap<u64, (u32, [i32; 2])>,
     buildings: LookupMap<u64, (u32, [u16; 2], u32)>,
@@ -43,7 +43,7 @@ impl GroundCover {
             height,
             cells,
             falling: Vec::new(),
-            dirty: vec![width..0; height.div_ceil(STRIP)],
+            dirty: vec![None; height.div_ceil(STRIP)],
             last: None,
             vehicles: Default::default(),
             buildings: Default::default(),
@@ -81,45 +81,45 @@ impl GroundCover {
 
     fn write(&mut self, i: usize, value: Pixel) {
         self.cells[i] = value;
-        let x = i % self.width;
-        let bounds = &mut self.dirty[(i / self.width) / STRIP];
-        bounds.start = bounds.start.min(x);
-        bounds.end = bounds.end.max(x + 1);
+        let (x, y) = (i % self.width, i / self.width);
+        let [xs, ys] = self.dirty[y / STRIP].get_or_insert([x..x + 1, y..y + 1]);
+        xs.start = xs.start.min(x);
+        xs.end = xs.end.max(x + 1);
+        ys.start = ys.start.min(y);
+        ys.end = ys.end.max(y + 1);
     }
 
     // One upload per changed strip, independent of the number of roots hit.
     // The retained ground and the river's flow channels never change.
     pub(super) fn flush(&mut self, queue: &wgpu::Queue, field: &wgpu::Texture) {
-        for (strip, bounds) in self.dirty.iter_mut().enumerate() {
-            if bounds.start >= bounds.end {
-                continue;
-            }
-            let y = strip * STRIP;
-            let i = y * self.width + bounds.start;
+        for [xs, ys] in self.dirty.iter_mut().filter_map(Option::take) {
+            // Keep the map stride for rows in between, but never stage
+            // unrelated rows. A lone moving root is one four-byte texel.
+            let start = ys.start * self.width + xs.start;
+            let end = (ys.end - 1) * self.width + xs.end;
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: field,
                     mip_level: 0,
                     aspect: wgpu::TextureAspect::All,
                     origin: wgpu::Origin3d {
-                        x: bounds.start as u32,
-                        y: y as u32,
+                        x: xs.start as u32,
+                        y: ys.start as u32,
                         z: 4,
                     },
                 },
-                bytemuck::cast_slice(&self.cells[i..]),
+                bytemuck::cast_slice(&self.cells[start..end]),
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(4 * self.width as u32),
                     rows_per_image: None,
                 },
                 wgpu::Extent3d {
-                    width: bounds.len() as u32,
-                    height: (self.height - y).min(STRIP) as u32,
+                    width: xs.len() as u32,
+                    height: ys.len() as u32,
                     depth_or_array_layers: 1,
                 },
             );
-            *bounds = self.width..0;
         }
     }
 
@@ -429,15 +429,77 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs a GPU to check the contact plane against live flow data"]
+    fn gpu_holds_headings_progress_and_removal_separate_from_flow() {
+        use crate::render::terrain_draw_gpu_tests::Gpu;
+        let gpu = Gpu::new();
+        let field = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Ground cover readback"),
+            size: wgpu::Extent3d {
+                width: 1024,
+                height: 1024,
+                depth_or_array_layers: 5,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let flow: Pixel = [183, 4, 99, 192];
+        gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                origin: wgpu::Origin3d {
+                    x: 1023,
+                    y: 1023,
+                    z: 3,
+                },
+                ..field.as_image_copy()
+            },
+            &flow,
+            Default::default(),
+            wgpu::Extent3d::default(),
+        );
+        let inspect = |layer, x, y| {
+            let view = field.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: layer,
+                array_layer_count: Some(1),
+                ..Default::default()
+            });
+            gpu.read_float_texels(&view, [x, y], [1, 1])[0].map(|v| (v * 255.).round() as u8)
+        };
+        let mut c = GroundCover::new([1024, 1024], &flow.repeat(1024 * 1024), &[]);
+        move_to(&mut c, 15, [256 * 1023 + 128, 256 * 1022 + 128]);
+        move_to(&mut c, 16, [256 * 1023 + 128, 256 * 1023 + 128]);
+        c.build(22, [0, 15], 3, [(0, 0), (1, 1), (2, 2)].into_iter());
+        c.flush(&gpu.queue, &field);
+        assert_eq!(inspect(4, 0, 15), CLEARED);
+        assert_eq!(inspect(4, 2, 17), CLEARED);
+        assert_eq!(inspect(4, 1, 17), EMPTY);
+        assert_eq!(inspect(4, 1023, 1023), direction([0, 1]));
+        c.begin(21);
+        c.build(23, [1023, 1022], 4, [(0, 0)].into_iter());
+        c.flush(&gpu.queue, &field);
+        assert_eq!(inspect(4, 1023, 1022), CLEARED);
+        assert_eq!(inspect(4, 1023, 1023), [38, 218, 85, 0]);
+        c.begin(45);
+        c.flush(&gpu.queue, &field);
+        assert_eq!(inspect(4, 1023, 1023), [38, 218, 255, 0]);
+        assert_eq!(inspect(3, 1023, 1023), flow);
+        assert!(c.dirty.iter().all(Option::is_none));
+    }
+
+    #[test]
     fn far_edge_and_persistent_traffic_only_dirty_the_affected_strips() {
         let mut c = GroundCover::new([1024, 1024], &[1, 3, 0, 0].repeat(1024 * 1024), &[]);
         c.begin(144);
         c.build(1, [1023, 1023], 1, [(0, 0), (1, 0), (0, 1)].into_iter());
-        assert_eq!(c.dirty.iter().filter(|s| !s.is_empty()).count(), 1);
-        assert_eq!(c.dirty[63], 1023..1024);
-        c.dirty[63] = 1024..0;
+        assert_eq!(c.dirty.iter().flatten().count(), 1);
+        assert_eq!(c.dirty[63].take(), Some([1023..1024, 1023..1024]));
         c.begin(145);
         c.build(1, [1023, 1023], 1, [(0, 0)].into_iter());
-        assert!(c.dirty.iter().all(Range::is_empty));
+        assert!(c.dirty.iter().all(Option::is_none));
     }
 }
