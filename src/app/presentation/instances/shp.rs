@@ -1854,9 +1854,9 @@ fn shp_unit_composite(
         .map(|part| part.position[1] + part.size[1])
         .fold(f32::NEG_INFINITY, f32::max);
     let z_adjust = super::foot_depth::unit_z_adjust_in(world, entity, true, coord) as f32;
-    let z_gradient = native_z::pack_voxel_z_gradient(
-        ZGradient::Vertical,
+    let z_gradient = native_z::pack_unit_z_gradient(
         super::foot_depth::unit_bridge_split_in(world, entity, true, coord),
+        parts.iter().all(Option::is_some),
     );
     for part in parts.into_iter().flatten() {
         part.z_adjust = z_adjust;

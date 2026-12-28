@@ -9,7 +9,7 @@ pub(super) struct Pipelines {
     pub(super) water: wgpu::RenderPipeline,
     pub(super) shade: wgpu::RenderPipeline,
     pub(super) crown: wgpu::RenderPipeline,
-    pub(super) woodland: wgpu::RenderPipeline,
+    pub(super) fringe: wgpu::RenderPipeline,
     pub(super) foliage: wgpu::RenderPipeline,
     pub(super) sky: wgpu::RenderPipeline,
     pub(super) precipitation: wgpu::RenderPipeline,
@@ -23,7 +23,7 @@ pub(super) struct Pipelines {
 
 impl Pipelines {
     pub(super) fn vegetation<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, count: u32) {
-        for pipeline in [&self.shade, &self.woodland, &self.crown] {
+        for pipeline in [&self.shade, &self.crown, &self.fringe] {
             pass.set_pipeline(pipeline);
             pass.draw(0..6, 0..count);
         }
@@ -44,8 +44,6 @@ fn shader_source() -> String {
             include_str!("river.wgsl"),
             "\n",
             include_str!("atmosphere.wgsl"),
-            "\n",
-            include_str!("occlusion/reference.wgsl"),
             "\n",
             include_str!("canopy.wgsl"),
             "\n",
@@ -74,7 +72,6 @@ fn terrain_and_water_validate_as_one_shader_module() {
         "fs_landscape",
         "vs_crown",
         "vs_woodland",
-        "fs_woodland",
         "fs_foliage",
         "vs_branch_shadow",
         "fs_crown",
@@ -224,23 +221,15 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
         )
     };
     let crown = botanical("Low cover and fallen timber", "vs_crown");
-    let woodland = make(
-        "Opaque seasonal canopy and branches",
-        &pipeline_layout,
-        "vs_woodland",
-        "fs_woodland",
-        batch.target_format(),
-        false,
-        blend,
-    );
+    let fringe = botanical("Filtered woodland edges", "vs_woodland");
     let foliage = make(
-        "Front foliage and transmission",
+        "Opaque foliage, bark and visible surface",
         &pipeline_layout,
         "vs_woodland",
         "fs_foliage",
         batch.target_format(),
-        true,
-        blend,
+        false,
+        None,
     );
     let shade = botanical("Tree shadows", "vs_branch_shadow");
     let precipitation = make(
@@ -388,7 +377,7 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
         water,
         shade,
         crown,
-        woodland,
+        fringe,
         foliage,
         sky,
         precipitation,

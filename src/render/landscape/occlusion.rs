@@ -1,6 +1,6 @@
-//! Optical coverage for standing vegetation. Only the player-visible canopy
-//! reaches this attachment. Native terrain, trunks, structures and full
-//! shroud keep their ordinary clipping and the original actor draw order.
+//! Opaque vegetation participates in the ordinary depth buffer. Keep
+//! the nearest plant's Z separately to reject only the excess depth of
+//! long sprite rectangles, without changing other object interactions.
 use super::{BatchRenderer, Landscape};
 use crate::render::batch::{
     SPRITE_INSTANCE_ATTRIBUTES, SpriteInstance, VOXEL_SPRITE_SHADER, ZSPRITE_SHADER,
@@ -18,45 +18,76 @@ struct Mask {
 
 /// A frame-local handle. No mask binding escapes to air, top, UI or another map.
 pub(crate) struct Foliage {
-    receivers: [RenderPipeline; 2],
+    receivers: [RenderPipeline; 3],
     mask: BindGroup,
+    pub(crate) surface: TextureView,
 }
 
 pub(super) struct Canopies {
-    receivers: [RenderPipeline; 2],
+    receivers: [RenderPipeline; 3],
     layout: wgpu::BindGroupLayout,
     cached: Mutex<Option<Mask>>,
 }
 
-// Use the actual SHP and voxel source readers. Only the final opacity changes.
-// There is no colour replay, copy of the world depth, or per-tree draw.
+impl Foliage {
+    pub(crate) fn surface_layout() -> wgpu::BindGroupLayoutEntry {
+        wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Uint,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        }
+    }
+
+    // The Studio replay and the live draw use precisely the same test.
+    pub(crate) fn support_shader(voxel: bool) -> String {
+        let source = include_str!("occlusion/support.wgsl");
+        let input = if voxel {
+            "v.clip_position.xy, v.atlas_uv, atlas"
+        } else {
+            "v.position.xy, v.uv, source_indices"
+        };
+        format!(
+            "{source}\nfn covered_by_plant(v:VertexOutput,z:i32)->bool {{
+            return column_occluded(v,z,{input});
+        }}"
+        )
+    }
+}
+
+// Keep the actual SHP and voxel source readers, including their native Z.
 fn receiver(
     device: &Device,
     batch: &BatchRenderer,
     mask: &wgpu::BindGroupLayout,
     voxel: bool,
+    write: bool,
 ) -> RenderPipeline {
-    let (body, pixel, atlas, material) = if voxel {
+    let (body, atlas, material) = if voxel {
         (
             tactical_shader::world_source(VOXEL_SPRITE_SHADER),
-            "clip_position",
             batch.unit_atlas_bind_group_layout(),
             batch.voxel_palette_bind_group_layout(),
         )
     } else {
         (
             tactical_shader::sprite_source(ZSPRITE_SHADER),
-            "position",
             batch.texture_bind_group_layout(),
             batch.zshape_bind_group_layout(),
         )
     };
+    let source = Foliage::support_shader(voxel);
+    let read = if write { "write_sprite" } else { "read_sprite" };
     let code = format!(
-        "{body}\n{}\n{}\n@fragment fn fs_visible(i:VertexOutput)->FragOutput {{
-            return through_leaves(read_sprite(i),i.{pixel}.xy,i.fx_flags);
-        }}",
-        include_str!("occlusion/reference.wgsl"),
-        include_str!("occlusion/transmission.wgsl")
+        "{body}\n{source}\n@fragment fn fs_visible(i:VertexOutput)->FragOutput {{
+            let p={read}(i);
+            if covered_by_plant(i,decoded_native_z(p.depth)) {{discard;}}
+            return p;
+        }}"
     );
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Ground actor under foliage"),
@@ -73,7 +104,7 @@ fn receiver(
         immediate_size: 0,
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("Ground actor with partial foliage coverage"),
+        label: Some("Ground actor against a raised canopy"),
         layout: Some(&layout),
         vertex: wgpu::VertexState {
             module: &shader,
@@ -98,7 +129,7 @@ fn receiver(
         primitive: Default::default(),
         depth_stencil: Some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth32Float,
-            depth_write_enabled: Some(false),
+            depth_write_enabled: Some(write),
             depth_compare: Some(wgpu::CompareFunction::Less),
             stencil: Default::default(),
             bias: Default::default(),
@@ -112,20 +143,12 @@ fn receiver(
 impl Canopies {
     pub(super) fn new(device: &Device, batch: &BatchRenderer) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Leaf depth and opacity"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Uint,
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            }],
+            label: Some("Nearest solid plant"),
+            entries: &[Foliage::surface_layout()],
         });
         Self {
-            receivers: [false, true].map(|v| receiver(device, batch, &layout, v)),
+            receivers: [(false, false), (true, false), (false, true)]
+                .map(|(v, w)| receiver(device, batch, &layout, v, w)),
             layout,
             cached: Mutex::default(),
         }
@@ -134,7 +157,7 @@ impl Canopies {
     fn mask(&self, device: &Device, size: wgpu::Extent3d) -> Mask {
         let view = device
             .create_texture(&wgpu::TextureDescriptor {
-                label: Some("Visible leaves (4-bit opacity, 12-bit local height)"),
+                label: Some("Visible opaque plant depth"),
                 size,
                 mip_level_count: 1,
                 sample_count: 1,
@@ -146,18 +169,18 @@ impl Canopies {
             })
             .create_view(&Default::default());
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Visible leaf mask"),
+            label: Some("Visible woodland surface"),
             layout: &self.layout,
             entries: &[wgpu::BindGroupEntry {
-                binding: 0,
+                binding: 1,
                 resource: wgpu::BindingResource::TextureView(&view),
             }],
         });
         Mask { view, group }
     }
 
-    /// Draw just the leaves after static bases. Their depth is tested against
-    /// solid pixels, so a nearer wall also rules out a see-through silhouette.
+    /// Draw before static bases. Reuse the same attachment across frames,
+    /// clearing both old tips and gaps when the camera or season changes.
     pub(super) fn paint(
         &self,
         device: &Device,
@@ -188,7 +211,7 @@ impl Canopies {
             })
         };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Leaves in front of solid terrain and buildings"),
+            label: Some("Solid woodland on the terrain"),
             color_attachments: &[
                 attachment(color, wgpu::LoadOp::Load),
                 attachment(&mask.view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)),
@@ -209,11 +232,16 @@ impl Canopies {
         Foliage {
             receivers: self.receivers.clone(),
             mask: mask.group.clone(),
+            surface: mask.view.clone(),
         }
     }
 }
 
 impl Landscape {
+    pub(crate) fn has_woodland(&self, batch: &BatchRenderer) -> bool {
+        self.leaves.is_some() && batch.camera_uniform()._pad <= 0.5
+    }
+
     pub(crate) fn draw_foliage(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -245,11 +273,13 @@ impl Foliage {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         voxel: bool,
+        write: bool,
         groups: [&BindGroup; 3],
         buffer: &wgpu::Buffer,
         range: std::ops::Range<u32>,
     ) {
-        pass.set_pipeline(&self.receivers[usize::from(voxel)]);
+        debug_assert!(!voxel || !write);
+        pass.set_pipeline(&self.receivers[if write { 2 } else { usize::from(voxel) }]);
         for (i, group) in groups.into_iter().enumerate() {
             pass.set_bind_group(i as u32, group, &[]);
         }

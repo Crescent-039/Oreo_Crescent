@@ -461,9 +461,8 @@ impl Landscape {
         Some((self.pipeline.mask.as_ref()?, &self.bindings))
     }
 
-    /// The moving layer is never retained in TerrainPicture. The solid
-    /// sweep writes only current-frame world Z. The other sweeps blend
-    /// without blocking bodies, and all reuse the culled terrain stream.
+    /// Low cover, shadows and subpixel edges precede the solid crown pass.
+    /// None of the moving vegetation is retained in TerrainPicture.
     pub(crate) fn draw_vegetation<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,

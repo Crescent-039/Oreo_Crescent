@@ -162,6 +162,9 @@ pub(crate) fn observe_ground_cover(
             continue;
         };
         if touches_ground(e.place.world_z_leptons, floor) {
+            if first {
+                cover.starting_vehicle(rx, ry);
+            }
             cover.vehicle(e.stable_id(), [x, y], |x, y| known(x, y) && dry(x, y));
         }
     }

@@ -197,9 +197,9 @@ fn plant_pixel(input:VertexOutput,solid:bool)->FragOutput{
         return FragOutput(vec4f(0.009,0.012,0.013,alpha*visibility*(0.47-0.14*geo.sky.x)),input.position.z);
     }
     let standing=!tuft && pressed<0.67;
-    // Only exposed, solid wood blocks the actor outright. Leaves,
-    // including needles, have a separate transmission mask.
-    let stamps=standing && wood.a*(1.-a)*visibility*(1.-split)>=0.5;
+    // A covered leaf is a surface, just like bark. Only the filtered
+    // silhouette fringe blends into terrain without writing depth.
+    let stamps=standing && alpha*visibility*(1.-split)>=0.45;
     if stamps!=solid {discard;}
     var depth=input.position.z;
     if standing {
@@ -208,13 +208,14 @@ fn plant_pixel(input:VertexOutput,solid:bool)->FragOutput{
         let relief=textureSampleLevel(plant_book,geo_sampler,uv,2,level);
         let ray=vec2f(relief.x,relief.z)/max(vec2f(0.001),relief.yw)*160.-64.;
         let d=mix(ray.x,ray.y,saturate(a/max(0.001,alpha)));
-        // Native Z is ordered by the elevation-free root row. One view-ray
-        // pixel advances ~half a row in the isometric ground projection.
-        // Replace the decorative bias (+10) with a small root allowance;
-        // the tilted stem already contributes its projected ground offset.
-        let advance=d*0.5*input.map_cell.x*input.map_cell.y;
-        let exposed=max(3.+advance,3.-h*128.*input.map_cell.x*input.map_cell.y);
-        depth=stored_native_depth(decoded_native_z(depth)+10-i32(round(exposed)));
+        // Undo BranchPoint::project to recover the forward ground
+        // displacement. The vertical sprite gradient advances one row
+        // per three rows of rise. The root and the tilted axis already
+        // contributed their own ground row at the vertex.
+        let rise=h*128.;
+        let forward=max(0.,0.888*d-0.46*rise);
+        let advance=(rise+2.*forward)/3.*input.map_cell.x*input.map_cell.y;
+        depth=stored_native_depth(decoded_native_z(depth)+8-i32(round(advance)));
     }
     let lum=needles.r;
     var green=mix(vec3f(0.19,0.34,0.085),vec3f(0.42,0.57,0.115),phase);
@@ -250,28 +251,24 @@ fn plant_pixel(input:VertexOutput,solid:bool)->FragOutput{
     col=(grain*wood.a*(1.-a)+col*a)/alpha;
     // Fallen wood follows snow and ambient light, with no seasonal foliage.
     col=mix(col,col*vec3f(0.84,0.69,0.63)+vec3f(0.025,0.013,0.004),pressed*(1.-0.66*frost)*(1.-0.63*split));
-    return FragOutput(vec4f(lit_terrain(input,vec4f(saturate(col),1.)),alpha*visibility),depth);
+    let opacity=select(alpha*visibility,1.,solid);
+    return FragOutput(vec4f(lit_terrain(input,vec4f(saturate(col),1.)),opacity),depth);
 }
 
 @fragment
 fn fs_crown(input:VertexOutput)->FragOutput{return plant_pixel(input,false);}
 
-@fragment
-fn fs_woodland(input:VertexOutput)->FragOutput{return plant_pixel(input,true);}
-
 struct FoliageOutput {
     @location(0) color:vec4f,
-    @location(1) veil:u32,
+    @location(1) surface:u32,
     @builtin(frag_depth) depth:f32,
 };
 
-// This sweep follows static bodies. Hardware Z rejects leaves behind
-// them. The colour and coverage come from a single, identical sample.
+// Hardware Z chooses the nearest occupied branch, even where multiple
+// crowns cross. Keep that same word for the sprite footprint check.
 @fragment
 fn fs_foliage(input:VertexOutput)->FoliageOutput{
-    let pixel=plant_pixel(input,false);
-    let opacity=clamp(u32(round(pixel.color.a*15.)),1u,15u);
-    let height=leaf_reference(input.position.xy)-decoded_native_z(pixel.depth);
-    let packed=(opacity<<12u)|u32(clamp(height+2048,0,4095));
-    return FoliageOutput(pixel.color,packed,pixel.depth);
+    let pixel=plant_pixel(input,true);
+    let surface=65535u-u32(decoded_native_z(pixel.depth));
+    return FoliageOutput(pixel.color,surface,pixel.depth);
 }

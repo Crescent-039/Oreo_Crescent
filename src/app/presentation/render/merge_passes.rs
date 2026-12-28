@@ -27,7 +27,7 @@ use crate::render::tactical_draw_plan::RenderZPolicy;
 #[derive(Clone, Copy)]
 pub(super) enum ObjectDrawPhase<'a> {
     StaticTree,
-    BuildingBase,
+    BuildingBase(Option<&'a Foliage>),
     Display,
     Woodland(&'a Foliage),
 }
@@ -127,11 +127,12 @@ pub(super) fn draw_native_object_pass<'a>(
     };
     let runs = match phase {
         ObjectDrawPhase::StaticTree => &ground.static_tree_runs,
-        ObjectDrawPhase::BuildingBase => &ground.building_base_runs,
+        ObjectDrawPhase::BuildingBase(_) => &ground.building_base_runs,
         ObjectDrawPhase::Display | ObjectDrawPhase::Woodland(_) => &ground.runs,
     };
     let foliage = match phase {
         ObjectDrawPhase::Woodland(leaves) => Some(leaves),
+        ObjectDrawPhase::BuildingBase(leaves) => leaves,
         _ => None,
     };
     let camera = batch.camera_uniform();
@@ -355,10 +356,10 @@ pub(super) fn draw_native_object_pass<'a>(
                     plan_packed(&mut stages, terrain, tactical, composite);
                 }
             } else if let Some(rect) = terrain.piece_footprint(instance, tactical) {
-                // A leaf-covered body can blend, so it cannot restart
-                // the shadow count like an opaque destination store.
+                // The sprite and its canopy test must execute together,
+                // including when the building is a native depth writer.
                 let kind = if intervals
-                    && !(foliage.is_some() && run.render_z == RenderZPolicy::ReadOnly)
+                    && foliage.is_none()
                     && restarts_shadow_count(run, instance)
                 {
                     StageKind::OpaqueBody
@@ -713,6 +714,7 @@ impl StageReplay<'_> {
                         return leaves.draw(
                             pass,
                             true,
+                            false,
                             [batch.camera_bind_group(), &texture.bind_group, &palette.bind_group],
                             buffer,
                             start..start + count,
@@ -732,11 +734,12 @@ impl StageReplay<'_> {
             ObjectTexture::ShpPage(page) => {
                 if let Some(texture) = self.sprite_atlas.and_then(|atlas| atlas.page(page)) {
                     if let Some(leaves) = self.foliage
-                        && run.render_z == RenderZPolicy::ReadOnly
+                        && run.render_z != RenderZPolicy::None
                     {
                         return leaves.draw(
                             pass,
                             false,
+                            run.render_z != RenderZPolicy::ReadOnly,
                             [batch.camera_bind_group(), &texture.texture.bind_group, self.zshape],
                             buffer,
                             start..start + count,

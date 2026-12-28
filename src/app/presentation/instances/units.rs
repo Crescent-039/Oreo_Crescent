@@ -3846,6 +3846,10 @@ fn emit_turret_unit_sprites(
         draw_state,
         bounds,
     );
+    let multipart = match &pictures {
+        Some((_, gun)) => gun.is_some(),
+        None => body_entry_opt.iter().count() + turret_layers().count() > 1,
+    };
     let part = SpriteInstance {
         depth: entity_depth,
         tint,
@@ -3853,7 +3857,7 @@ fn emit_turret_unit_sprites(
         alpha,
         draw_state: body_draw_state,
         z_adjust: voxel_adjust,
-        z_gradient: pack_voxel_z_gradient(ZGradient::Vertical, split),
+        z_gradient: crate::render::native_z::pack_unit_z_gradient(split, multipart),
         zshape_origin: composite_rect,
         ..Default::default()
     };

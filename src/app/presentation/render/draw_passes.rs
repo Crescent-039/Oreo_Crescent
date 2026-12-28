@@ -784,6 +784,32 @@ pub(super) fn dispatch_draw_passes(
         surface.draw_vegetation(&mut pass, &renderer.batch_renderer, &atlas.zdepth_bind_group, tiles);
     }
 
+    // Solid foliage must precede both the static building pass and
+    // Display. The depth and the per-column guard share a single draw.
+    let foliage = if let Some(atlas) = match_state.match_presentation.tile_atlas.as_ref()
+        && let Some(surface) = &atlas.landscape
+        && surface.has_woodland(&renderer.batch_renderer)
+        && let Some(tiles) = pool.get("terrain")
+        && tiles.1 != 0
+    {
+        drop(pass);
+        renderer.terrain_draw_renderer.note_external_passes(encoder, 1);
+        let foliage = surface.draw_foliage(
+            encoder,
+            [view, &world_depth],
+            tactical,
+            &renderer.batch_renderer,
+            &atlas.zdepth_bind_group,
+            tiles,
+        );
+        renderer.terrain_draw_renderer.note_external_passes(encoder, 1);
+        pass = begin_main_load_pass(encoder, view, &world_depth);
+        pass.set_scissor_rect(tac_x, tac_y, tac_w, tac_h);
+        foliage
+    } else {
+        None
+    };
+
     let bracket_tex = match_state
         .match_presentation
         .selection_overlay
@@ -878,7 +904,7 @@ pub(super) fn dispatch_draw_passes(
             &data.object_layers[2].static_tree_runs,
         ),
         (
-            merge_passes::ObjectDrawPhase::BuildingBase,
+            merge_passes::ObjectDrawPhase::BuildingBase(foliage.as_ref()),
             &data.object_layers[2].building_base_runs,
         ),
     ] {
@@ -955,21 +981,6 @@ pub(super) fn dispatch_draw_passes(
     renderer
         .terrain_draw_renderer
         .note_external_passes(encoder, 1);
-    // Sample the visible leaves after solid bases, before mobile bodies.
-    // Only ground sprites receive the mask, never the air or UI sweeps.
-    let foliage = match_state.match_presentation.tile_atlas.as_ref().and_then(|atlas| {
-        atlas.landscape.as_ref()?.draw_foliage(
-            encoder,
-            [view, &world_depth],
-            tactical,
-            &renderer.batch_renderer,
-            &atlas.zdepth_bind_group,
-            pool.get("terrain")?,
-        )
-    });
-    if foliage.is_some() {
-        renderer.terrain_draw_renderer.note_external_passes(encoder, 1);
-    }
     for layer in 0..=3 {
         let phase = if layer == 2 && let Some(leaves) = &foliage {
             merge_passes::ObjectDrawPhase::Woodland(leaves)
@@ -1100,6 +1111,7 @@ pub(super) fn dispatch_draw_passes(
             &world_depth,
             tactical,
             data.object_layers,
+            foliage.as_ref(),
         );
     }
 

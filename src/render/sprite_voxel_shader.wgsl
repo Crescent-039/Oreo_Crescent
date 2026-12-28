@@ -84,6 +84,7 @@ struct VertexOutput {
     @location(11) @interpolate(flat) palette_light: vec4u,
     @location(12) @interpolate(flat) source_palette: u32,
     @location(13) @interpolate(flat) vxl_bounds: vec4f,
+    @location(14) @interpolate(flat) column: vec2f,
 };
 
 @vertex
@@ -144,6 +145,8 @@ fn vs_main(
     out.palette_light = instance.palette_light;
     out.source_palette = instance.source_palette;
     out.vxl_bounds = vec4f(instance.uv_origin, instance.uv_origin + instance.uv_size);
+    out.column = vec2f(out.vxl_bounds.w,
+        select(0., instance.uv_size.y / max(instance.size.y, 1.), angle == 0.));
     return out;
 }
 

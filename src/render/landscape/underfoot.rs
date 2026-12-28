@@ -241,6 +241,22 @@ impl GroundCover {
         true
     }
 
+    /// Only seed the cells directly under visible, grounded start units.
+    /// A newly revealed or teleported vehicle later in the match must not
+    /// make a stationary tree disappear. Never erase a restored fall.
+    pub(crate) fn starting_vehicle(&mut self, x: u16, y: u16) {
+        if !matches!(self.last, Some(0 | 1))
+            || x as usize >= self.width
+            || y as usize >= self.height
+        {
+            return;
+        }
+        let i = y as usize * self.width + x as usize;
+        if self.cells[i] == EMPTY {
+            self.write(i, CLEARED);
+        }
+    }
+
     pub(crate) fn vehicle(
         &mut self,
         id: u64,
@@ -420,6 +436,26 @@ mod tests {
         move_to(&mut c, 1, [256, 256]);
         move_to(&mut c, 2, [255, 255]);
         assert_eq!(c.falling, [7, 0]);
+    }
+
+    #[test]
+    fn opening_vehicle_leaves_the_neighbouring_trees_and_saved_falls_alone() {
+        let mut c = patch();
+        assert!(c.begin(0));
+        c.starting_vehicle(1, 1);
+        c.starting_vehicle(6, 0);
+        c.starting_vehicle(1, 1);
+        assert_eq!(c.cells[7], CLEARED);
+        assert_eq!(c.snapshot().len(), 1);
+        assert_eq!(c.cells[8], EMPTY);
+        c.vehicle(7, [384, 384], |_, _| true);
+        move_to(&mut c, 1, [640, 384]);
+        assert_eq!(c.falling, [8]);
+        c.starting_vehicle(2, 1);
+        assert_eq!(c.cells[8], direction([1, 0]));
+        c.begin(23);
+        c.starting_vehicle(3, 1);
+        assert_eq!(c.cells[9], EMPTY);
     }
 
     #[test]
