@@ -7,7 +7,26 @@ const LIFETIME: u32 = 76;
 
 pub(super) const COVER_CLOCK: usize = 64 + RINGS * 4;
 pub(super) const DETAILS: usize = COVER_CLOCK + 4;
-pub(super) const FLOATS: usize = DETAILS + 8;
+pub(super) const SUN: usize = DETAILS + 8;
+pub(super) const FLOATS: usize = SUN + 4;
+
+// Cached ground colour depends only on this bin and the other weather
+// keys. Moving crowns and cast silhouettes follow the continuous arc.
+pub(super) fn sun_step(s: &Surface, frame: u32) -> u32 {
+    if s.day_cycle == 0 {
+        return 0;
+    }
+    ((u64::from(frame % s.day_cycle) * 256) / u64::from(s.day_cycle)) as u32
+}
+
+fn cast(arc: f32) -> [f32; 2] {
+    let (west, sun) = arc.sin_cos();
+    let distance = 1. + 0.54 * (1. - sun.max(0.));
+    [
+        (0.34 * sun.max(0.) + west * 1.29) * distance,
+        0.49 + 0.31 * west.abs(),
+    ]
+}
 
 pub(super) fn phase(s: &Surface, frame: u32) -> f32 {
     let speed = if s.weather == Weather::Seasons {
@@ -129,11 +148,12 @@ impl WeatherFrame {
             }
             _ => 0.,
         };
-        let sun = if s.day_cycle > 0 {
-            ((frame % s.day_cycle) as f32 * std::f32::consts::TAU / s.day_cycle as f32).cos()
+        let arc = if s.day_cycle > 0 {
+            (frame % s.day_cycle) as f32 * std::f32::consts::TAU / s.day_cycle as f32
         } else {
-            1.
+            0.
         };
+        let sun = arc.cos();
         let night = blend((0.31 - sun) / 1.09);
         let horizon = blend(1. - sun.abs() * 2.1);
         output[10..32].copy_from_slice(&[
@@ -164,6 +184,20 @@ impl WeatherFrame {
                 0.
             },
         ]);
+        // World-space cast per pixel of vertical rise. Positive x points
+        // screen right. The front ground axis is foreshortened by 1/2
+        // at projection, not here. Use a low fill when the sun has set.
+        let fixed = sun_step(s, frame) as f32 * std::f32::consts::TAU / 256.;
+        let day = blend((fixed.cos() + 0.12) / 0.46);
+        let cloud = output[19];
+        let [x, y] = cast(arc);
+        output[SUN - 2..SUN].copy_from_slice(&cast(fixed));
+        output[SUN..SUN + 4].copy_from_slice(&[
+            x,
+            y,
+            (0.28 + 0.72 * day) * (1. - 0.43 * cloud),
+            1.,
+        ]);
         for (i, &[x, y]) in homes.iter().enumerate() {
             output[32 + i * 4] = x;
             output[33 + i * 4] = y;
@@ -183,6 +217,34 @@ impl WeatherFrame {
 #[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::*;
+    #[test]
+    fn day_shadow_reverses_and_cached_grade_has_identical_solar_bins() {
+        let s = Surface {
+            day_cycle: 8192,
+            ..Default::default()
+        };
+        let sample = |frame| {
+            super::super::uniforms(
+                &s,
+                super::super::climate(&s, frame),
+                &WeatherFrame::default(),
+                frame,
+                &[[0.; 2]; 8],
+                None,
+            )
+        };
+        let noon = sample(0);
+        let dusk = sample(2048);
+        let dawn = sample(6144);
+        assert!(dusk[SUN] > 1.4 && dawn[SUN] < -1.4 && noon[SUN].abs() < 0.6);
+        assert_eq!(&noon[SUN - 2..SUN + 4], &sample(8192)[SUN - 2..SUN + 4]);
+        assert!(sample(4096)[SUN + 2] < 0.32);
+        for frame in (0..8192).step_by(32) {
+            let (a, b) = (sample(frame), sample(frame + 31));
+            assert_eq!(&a[SUN - 2..SUN], &b[SUN - 2..SUN]);
+            assert_eq!(a[SUN + 2], b[SUN + 2]);
+        }
+    }
     #[test]
     fn weather_only_draws_contributing_passes() {
         let layers = |weather, clouds, day_cycle, frame| {

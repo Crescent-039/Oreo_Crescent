@@ -97,7 +97,7 @@ fn rock_exposure(base:vec3f, p:vec2f, world:vec2f, art:vec3f, terrain:vec4f, sha
     // Narrow gullies continue through rough ground and widen at a wet foot.
     let run=abs(fract(wall.x*1.72+0.36*slab.g+0.07*wall.y)-0.5);
     let channel=1.-smoothstep(0.011,0.087+0.066*rain,run);
-    let drainage=max(bank,max(steep,fan));
+    let drainage=max(bank,max(steep*0.34,fan));
     let grooves=erosion*drainage*(1.-snow)*smoothstep(0.23,0.78,slab.b+0.4*toe);
     color*=1.-grooves*(channel*(0.18+0.23*rain)+joint*0.13);
     let silt=1.-smoothstep(0.02,0.15,abs(run-0.155));

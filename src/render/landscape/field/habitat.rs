@@ -124,7 +124,7 @@ pub(super) fn extend(
                 + 0.18 * damp
                 + (f32::from(c.vegetation) / 255. - 0.5) * 0.38
                 + 0.021 * f32::from(c.height)
-                - 0.08 * f32::from(c.slope) / 102.;
+                - if c.slope != 0 { 0.08 } else { 0. };
             let rank = (124. + 125. * v).clamp(1., 255.) as u8;
             strength[i] = rank;
             sites += 1;

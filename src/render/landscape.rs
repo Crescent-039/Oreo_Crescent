@@ -177,15 +177,13 @@ fn uniforms(
         u[atmosphere::COVER_CLOCK..atmosphere::DETAILS].copy_from_slice(&cover.clock_uniform());
     }
     let pct = |v: u8| f32::from(v) * 0.01;
-    u[atmosphere::DETAILS..].copy_from_slice(&[
+    u[atmosphere::DETAILS..atmosphere::SUN - 2].copy_from_slice(&[
         pct(s.relief),
         pct(s.ecology),
         pct(s.erosion),
         pct(s.shore_detail),
         pct(s.craters),
         pct(s.weathering),
-        0.,
-        0.,
     ]);
     u
 }
@@ -481,6 +479,9 @@ impl Landscape {
             }
             return;
         }
+        let sun_changed = self.last.is_some_and(|last| {
+            atmosphere::sun_step(&self.style, last) != atmosphere::sun_step(&self.style, frame)
+        });
         self.sky.begin(frame, self.last);
         self.last = Some(frame);
         let w = climate(&self.style, frame);
@@ -504,7 +505,8 @@ impl Landscape {
             contacts.for_each(drop);
         }
         let wake_resized = self.wakes.flush(&mut self.wake_atlas, queue, frame);
-        self.revisions.mark(&self.marks, w != self.weather);
+        self.revisions
+            .mark(&self.marks, sun_changed || w != self.weather);
         let (uploaded, resized) = self.atlas.flush(&mut self.marks, queue, frame);
         if resized || wake_resized {
             self.bindings = Self::bind(

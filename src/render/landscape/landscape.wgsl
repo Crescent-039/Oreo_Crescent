@@ -12,7 +12,8 @@ struct SurfaceParams {
     splashes:array<vec4f,24>,
     cover_clock:vec4f, // active ms, fade ms, period ms, reserved
     finish:vec4f, // relief, ecology, exposed rock, shallow water
-    scars:vec4f, // crater relief, weather interaction, reserved
+    scars:vec4f, // crater relief, weather interaction, cached solar cast xy
+    sun:vec4f, // ground cast xy per height, daylight, grade contrast
 };
 @group(2) @binding(1) var geo_field: texture_2d_array<f32>;
 @group(2) @binding(2) var geo_material: texture_2d_array<f32>;
@@ -59,7 +60,9 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     let edges=textureSampleLevel(geo_field,geo_sampler,coord,1,0.0);
     let shape=textureSampleLevel(geo_field,geo_sampler,coord,2,0.0);
     let level=terrain.r*255.0-128.0;
-    let slope=terrain.g*0.60;
+    let rise=(vec2f(terrain.g,shape.r)*255.-128.)/84.;
+    let bend=(shape.a*255.-128.)/84.;
+    let slope=min(0.60,length(rise)*0.27);
     let signed=(edges.rg*255.0-128.0)/32.0;
     let substrate=terrain.b;
     let climate=geo.climate.xy;
@@ -81,7 +84,7 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     if signed.x < 3.95 {bank=coast_profile(absolute,signed.x,shape.g);}
     let coast=bank.x;
     let beach=1.0-smoothstep(0.06,2.54,coast);
-    let rain=saturate(climate.y+beach*0.35+0.16*shape.a-max(level-3.0,0.0)*0.021);
+    let rain=saturate(climate.y+beach*0.35+0.16*saturate(bend*0.61)-max(level-3.0,0.0)*0.021);
     let dry=smoothstep(0.24,0.64,0.38-rain*0.4+cloud+speck*0.28+0.72*(0.5-edges.b));
     let soil_mask=saturate(max(dry,paths*0.95)+beach*0.66);
     // Break up runs of rough LAT tiles. The gameplay surface stays in
@@ -91,7 +94,11 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     let drift=climate.x+0.009*clamp(level,-4.0,10.0)-0.18*slope-0.11*substrate
         -0.05*paths-0.15*beach-0.32*cloud-0.26*speck+(frost.a-0.5)*0.18+scattered*0.18;
     let snow=smoothstep(0.28,0.73,drift)*saturate(climate.x*6.0);
-    var albedo=mix(mix(grass.rgb,soil.rgb,soil_mask),stone.rgb,rock_mask);
+    let mix_gain=select(geo.finish.x,0.,biome==3u);
+    let loam=transition(soil_mask,soil,grass,mix_gain);
+    let bed=mix(grass,soil,loam);
+    let granite=transition(rock_mask,stone,bed,mix_gain);
+    var albedo=mix(bed.rgb,stone.rgb,granite);
     albedo*=1.0+cloud*0.21;
     // Damp earth darkens. Low pockets become cool, reflective puddles.
     let puddles=smoothstep(0.85,1.25,rain-0.56*slope+cloud*0.39+speck*0.29);
@@ -184,7 +191,11 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     } else if (input.fx_flags >> 24u)!=0u {
         albedo*=clamp(0.95+0.07*luma,0.93,1.03);
     }
-    albedo=biotope(albedo,kind,absolute,art,terrain,edges,shape,grass,soil,stone,snow_albedo,
+    // Biotope expects magnitude, leeward exposure and drainage, not
+    // encoded signed derivatives. Neutral flats must have zero drainage.
+    let terrain_masks=vec4f(terrain.r,slope/0.60,terrain.ba);
+    let flow_masks=vec4f(0.5+dot(rise,vec2f(0.137,0.044)),shape.gb,saturate(bend*0.62));
+    albedo=biotope(albedo,kind,absolute,art,terrain_masks,edges,flow_masks,grass,soil,stone,snow_albedo,
         warp,vec4f(rain,snow,coast,background),vec4f(paths,rock_mask,soil_mask,scattered));
     if kind!=3u && kind!=6u && kind!=5u {
         // Fade on both sides of a protected strip before a hard class
@@ -194,16 +205,11 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
         albedo=mix(art,albedo,edge);
     }
 
-    let relief=shape.r*255.0/128.0;
-    let relief_art=select(0.0,0.70*(1.0-background),kind==2u);
-    // Snow already uses most of the palette range. Limit only the
-    // additional relief gain, before scene lighting and RGB565 conversion.
-    // Clipping a whole sunlit ramp to white otherwise exposes tile tints.
-    let bright=smoothstep(0.58,0.94,max(albedo.r,max(albedo.g,albedo.b)));
-    let soft=mix(relief,1.0,bright*select(0.28,0.94,relief>1.0));
-    albedo*=mix(soft,1.0,select(relief_art,0.70,kind==4u));
+    albedo=hillside(albedo,rise,bend,absolute,kind,snow,soil,stone,warp,lod);
 
     let survey=deposit(p,kind,(input.fx_flags>>24u)&31u,absolute,d);
+    albedo=substrate_response(albedo,survey,kind,absolute,rain,snow,
+        vec4f(loam,granite,puddles,flow_masks.a),vec3f(grass.a,soil.a,stone.a),rise);
     albedo=weathered_ground(albedo,survey,soil.rgb,stone.rgb,snow_albedo,kind,p,snow,rain,speck);
     return mix(art,saturate(albedo),geo.detail.x);
 }

@@ -49,7 +49,11 @@ fn shader_source() -> String {
         concat!(
             include_str!("marks.wgsl"),
             "\n",
+            include_str!("incline.wgsl"),
+            "\n",
             include_str!("earth.wgsl"),
+            "\n",
+            include_str!("response.wgsl"),
             "\n",
             include_str!("biotope.wgsl"),
             "\n",

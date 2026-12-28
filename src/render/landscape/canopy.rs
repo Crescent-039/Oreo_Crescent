@@ -4,7 +4,10 @@
 //! The wood plane reuses green for leafless broken timber. Two more
 //! planes retain projected distance and shading normals for each surface.
 //! All attributes are stored with coverage, for filtered subpixel twigs.
+mod conifers;
+mod deciduous;
 mod fracture;
+mod growth;
 
 use std::f32::consts::TAU;
 const SIDE: usize = 128;
@@ -121,127 +124,6 @@ impl Seedling {
         }
     }
 
-    /// Individual light-catching leaf sprays distributed over an ellipsoid.
-    /// Screen coordinates never enter the random stream.
-    fn spray(&mut self, p: BranchPoint, r: f32, ratio: f32, light: f32, cohort: f32) {
-        let [x, y, z] = p.project();
-        let n = (r * r * 1.98 * ratio) as usize + 13;
-        for _ in 0..n {
-            let theta = self.random.sample() * TAU;
-            let radial = self.random.sample().sqrt();
-            let dx = radial * theta.cos();
-            let dy = radial * theta.sin();
-            let front = (1. - radial * radial).max(0.).sqrt();
-            let sx = x + dx * r;
-            let sy = y + dy * r * ratio;
-            let d = z + r * front * 0.62 + self.random.range(-1.4, 1.4);
-            let sun = (-dx * 0.49 - dy * 0.85 + 0.23 * front).clamp(-1., 1.);
-            let lux = (0.57 + 0.32 * sun) * light * self.random.range(0.64, 1.29);
-            let snow = (0.40 + sun * 0.61 + self.random.range(-0.2, 0.21)).clamp(0., 1.);
-            let cohort = cohort + self.random.range(-0.16, 0.16);
-            let size = self.random.range(0.47, 1.46);
-            for a in -1..=1 {
-                for b in -1..=1 {
-                    let px = sx.round() as i32 + a;
-                    let py = sy.round() as i32 + b;
-                    let dist = (px as f32 - sx).hypot((py as f32 - sy) * 1.24);
-                    self.pixel(px, py, d, [lux, cohort, snow], size + 0.53 - dist, true);
-                }
-            }
-        }
-    }
-    fn broadleaf(&mut self, willow: bool, shrub: bool) {
-        let stem = BranchPoint(0., 0., 0.);
-        let r = if shrub {
-            0.66
-        } else if willow {
-            0.78
-        } else {
-            1.0
-        };
-        let angle = self.random.sample() * TAU;
-        let fork = stem.step(angle, 4., if shrub { 9. } else { 28. });
-        let foot = stem.step(angle, 0.5, 8.);
-        self.limb(stem, foot, 3.6, 2.65, false, [0.54, 0., 0.05]);
-        self.limb(foot, fork, 2.7, 2.35, false, [0.51, 0., 0.08]);
-        for i in 0..7 {
-            let v = stem.step(angle + i as f32 * 2.4, 7.5, 0.);
-            self.limb(v, foot, 0.43, 1.55, false, [0.43, 0., 0.13]);
-        }
-        let mut top = fork;
-        for i in 0..13 {
-            let q = i as f32 / 13.;
-            let phase = angle + i as f32 * 2.40 + self.random.range(-0.2, 0.2);
-            let joint = top.step(phase, 1.65, 3.8 * r);
-            self.limb(
-                top,
-                joint,
-                2.3 - 1.5 * q,
-                2.2 - 1.5 * q,
-                false,
-                [0.55, 0., 0.1],
-            );
-            top = joint;
-            let span = self.random.range(0.76, 1.10) * r * (1. - 0.64 * q);
-            let outer = joint.step(phase, 21. * span, 10. * r);
-            self.limb(joint, outer, 1.78 - q, 0.84, false, [0.50, 0., 0.24]);
-            for k in 0..4 {
-                let turn = phase + (k as f32 - 1.5) * 0.53;
-                let end = outer.step(turn, 14. * span, self.random.range(7.0, 18.5) * r);
-                let bark = if willow { 0.70 } else { 0.48 };
-                self.limb(outer, end, 0.8, 0.37, false, [bark, 0., 0.31]);
-                for j in 0..3 {
-                    let tip = end.step(
-                        turn + 1.1 * (j as f32 - 1.),
-                        7.2 * span,
-                        self.random.range(-5., 12.) * r,
-                    );
-                    self.limb(end, tip, 0.48, 0.15, false, [bark, 0., 0.20]);
-                    let lux = (0.64 + 0.30 * q + 0.16 * (tip.1 - tip.0) / 42.)
-                        * self.random.range(0.82, 1.14);
-                    let cluster = self.random.range(6.7, 12.4) * r;
-                    let tone = self.random.sample();
-                    self.spray(tip, cluster, 0.82, lux, tone);
-                    if willow && j == 1 {
-                        let hang = tip.step(turn, 1.5, -self.random.range(8., 21.));
-                        self.limb(tip, hang, 1.4, 0.43, true, [lux * 0.68, tone, 0.14]);
-                        self.spray(hang, 2.4, 2., lux * 0.9, tone);
-                    }
-                }
-            }
-        }
-    }
-    fn conifer(&mut self, thin: bool) {
-        let stem = BranchPoint(0., 0., 0.);
-        let tip = stem.step(0., 0., 119.);
-        self.limb(stem, tip, 2.75, 0.48, false, [0.42, 0., 0.05]);
-        let phase = self.random.sample() * TAU;
-        for i in 0..17 {
-            let q = i as f32 / 17.;
-            let start = BranchPoint(0., 0., 22. + q * 97.);
-            let spread = if thin { 24. } else { 36. };
-            for j in 0..9 {
-                let a =
-                    phase + 1.66 * i as f32 + j as f32 * TAU / 9. + self.random.range(-0.22, 0.22);
-                let length = spread * self.random.range(0.65, 1.11) * (1. - q).powf(0.82);
-                let v = start.step(a, length, -length * 0.31);
-                self.limb(start, v, 0.86, 0.15, false, [0.35, 0., 0.28]);
-                for k in 1..=6 {
-                    let t = k as f32 / 6.;
-                    let l = length * t;
-                    let p = start.step(a, l, -l * 0.46 + t * t * 6.);
-                    let shade = 0.47 + 0.32 * q + 0.32 * t - 0.20 * a.cos();
-                    let tone = self.random.sample();
-                    self.spray(p, 3.4 + 2.4 * (1. - t), 0.61, shade, tone);
-                    if k % 2 == 0 {
-                        let twig = p.step(a + 1., 3., 5.);
-                        self.limb(p, twig, 1.69, 0.3, true, [0.72 * shade, tone, 0.66]);
-                    }
-                }
-            }
-        }
-        self.spray(tip, 2.19, 1.78, 1.11, 0.7);
-    }
     fn tuft(&mut self, reed: bool) {
         for _ in 0..125 {
             let rot = self.random.sample() * TAU;
@@ -324,12 +206,14 @@ impl Seedling {
     fn grow(index: usize) -> Self {
         let mut v = Self::new(index as u32);
         match index / 8 {
-            0 | 1 => v.broadleaf(index >= 8, false),
-            2 | 3 => v.conifer(index >= 24),
-            4 => v.broadleaf(false, true),
+            0 | 1 | 4 => v.deciduous(index),
+            2 | 3 => v.conifer(index),
             5 => v.tuft(false),
             6 => v.tuft(true),
             _ => v.tuft(false),
+        }
+        if index < 40 {
+            v.skylight();
         }
         v
     }
@@ -440,6 +324,29 @@ mod tests {
         super::super::materials::minify(&mut cell, 2);
         assert!((decode(cell[0], cell[1]) + 4.).abs() < 2.);
         assert!((decode(cell[2], cell[3]) - 56.).abs() < 2.);
+    }
+
+    #[test]
+    fn crowns_leave_gaps_and_keep_depth_for_every_occupied_spot() {
+        let mut footprints = std::collections::HashSet::new();
+        for i in 0..32 {
+            let plant = Seedling::grow(i);
+            let mut width = vec![0u8; SIDE];
+            for (j, px) in plant.pixels.iter().enumerate() {
+                let a = px[3];
+                assert!(px[..3].iter().all(|&v| v <= a));
+                if a != 0 {
+                    assert!(plant.depth[j].is_finite());
+                    assert!((2..126).contains(&(j % SIDE)));
+                    if j >= AREA && a > 127 {
+                        width[(j - AREA) / SIDE] += 1;
+                    }
+                }
+            }
+            let count = width.iter().map(|&w| usize::from(w)).sum::<usize>();
+            assert!((490..8400).contains(&count), "crown {i} coverage {count}");
+            assert!(footprints.insert(width));
+        }
     }
 
     #[test]

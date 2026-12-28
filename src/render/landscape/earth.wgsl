@@ -79,7 +79,8 @@ fn deposit(p:vec2f, kind:u32, ramp:u32, absolute:vec2f, d:vec2f) -> Survey {
     }
     // An oblique key light, in map axes. Unlike a material normal this
     // should not catch small, unrelated grass bumps at the edge of the pit.
-    let cut_face=clamp(dot(grad,vec2f(0.96,-0.28))*2.7,-1.,1.);
+    let ray=solar_axis();
+    let cut_face=clamp(dot(grad,ray)*3.2/max(length(ray),0.56),-1.,1.);
     if sharp>0. {
         // Seamless, prefiltered derivatives of the same four source layers,
         // including user DDS art. No derivative of a sprite boundary.
@@ -145,7 +146,7 @@ fn chips(col:vec3f, pos:vec2f, weight:f32, stone:vec3f, hard:bool)->vec3f {
 
 fn weathered_ground(base:vec3f,s:Survey,soil:vec3f,stone:vec3f,snow_col:vec3f,kind:u32,
     p:vec2f,snow:f32,rain:f32,grain:f32)->vec3f {
-    let light=normalize(vec3f(-0.46,0.81,0.56));
+    let light=solar_normal();
     let up=vec3f(0.,0.8660254,0.5);
     let gain=dot(s.material_normal,light)-dot(up,light);
     let shadow=clamp(gain,-0.58,0.23);

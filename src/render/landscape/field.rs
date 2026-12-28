@@ -9,6 +9,7 @@ use crate::rules::terrain_rules::LandType;
 // Values are shared with landscape.wgsl. No "special" terrain is repainted
 // simply because its gameplay land type happens to be Clear.
 mod habitat;
+mod slopes;
 mod trails;
 const PRESERVE: u8 = 0;
 const GROUND: u8 = 1;
@@ -116,7 +117,7 @@ fn classify(c: &ResolvedTerrainCell, ids: &TileIds, water: WaterTiles, name: &st
     GroundSample {
         kind,
         height: i16::from(c.level as i8),
-        slope: if c.slope_type == 0 { 0 } else { 102 },
+        slope: c.slope_type,
         rough,
         vegetation,
         mapped: true,
@@ -211,7 +212,18 @@ fn coastline(cells: &[GroundSample], w: usize) -> Vec<u8> {
 // A short horizon for directional relief, an occlusion term for hollows,
 // and a low-pass distance field for soft transitions on stair-stepped banks.
 // These need no per-frame pass or extra samples from neighbouring cells.
-fn shape_at(cells: &[GroundSample], coast: &[u8], w: usize, i: usize) -> [u8; 4] {
+// Height of the centre ray of a real TMP. Lower triangles retain a
+// flat foot, upper triangles have a flat brow, and half steps (17..20)
+// shift the sheet without tilting it. Unit = half a terrain level.
+fn centre_step(slope: u8) -> i32 {
+    match slope {
+        1..=4 | 17..=20 => 1,
+        9..=16 => 2,
+        _ => 0,
+    }
+}
+
+fn shape_at(cells: &[GroundSample], coast: &[u8], w: usize, i: usize) -> [u8; 5] {
     let h = cells.len() / w;
     let neighbor = |dx: i32, dy: i32| {
         let x = (i % w) as i32 + dx;
@@ -224,22 +236,23 @@ fn shape_at(cells: &[GroundSample], coast: &[u8], w: usize, i: usize) -> [u8; 4]
     };
     let sample = |x, y| {
         let c = cells[neighbor(x, y)];
-        f32::from(c.height) + if c.slope != 0 { 0.5 } else { 0.0 }
+        f32::from(c.height) + centre_step(c.slope) as f32 * 0.5
     };
     let mut slope = [0f32; 2];
-    let mut occlusion = 0.0;
+    let mut bend = 0.0;
     let center = sample(0, 0);
-    for (d, weight) in [(1, 0.60), (2, 0.32), (4, 0.08)] {
+    for (d, weight) in [(1, 0.49), (2, 0.36), (4, 0.15)] {
         let dx = sample(d, 0) - sample(-d, 0);
         let dy = sample(0, d) - sample(0, -d);
         slope[0] += dx * weight / (2 * d) as f32;
         slope[1] += dy * weight / (2 * d) as f32;
         let valley = sample(d, 0) + sample(-d, 0) + sample(0, d) + sample(0, -d) - 4.0 * center;
-        occlusion += valley.clamp(0.0, 6.0) * weight;
+        bend += (valley / d as f32).clamp(-1.6, 1.6) * weight;
     }
-    // Sun from the upper left. Restrained contrast preserves the light
-    // grid, which will add actual local, time-of-day and fog lighting.
-    let lux = (1.0 + 0.29 * slope[0] + 0.06 * slope[1] - 0.045 * occlusion).clamp(0.61, 1.32);
+    // Preserve both components instead of baking a single sun azimuth.
+    // These signed, linearly interpolable quantities replace the old
+    // gradient magnitude, fixed light and positive-only valley bytes.
+    let encode = |v: f32| (128. + v * 84.).round().clamp(1., 255.) as u8;
     // Give bends a broad continuous contour while keeping the centre of
     // one-cell spits and inlets on the correct side of the waterline.
     let raw = i32::from(coast[i]);
@@ -298,10 +311,11 @@ fn shape_at(cells: &[GroundSample], coast: &[u8], w: usize, i: usize) -> [u8; 4]
         0
     };
     [
-        (lux * 128.0).round() as u8,
+        encode(slope[1]),
         edge as u8,
         end,
-        (occlusion.min(3.0) * 85.0) as u8,
+        encode(bend),
+        encode(slope[0]),
     ]
 }
 
@@ -321,7 +335,7 @@ fn project(data: &mut [u8], cells: &[GroundSample], w: usize) {
     let h = cells.len() / w;
     let original = data.to_vec();
     let plane = cells.len() * 4;
-    let shift = |c: GroundSample| -2 * i32::from(c.height) - i32::from(c.slope != 0);
+    let shift = |c: GroundSample| -2 * i32::from(c.height) - centre_step(c.slope);
     for (i, &cell) in cells.iter().enumerate() {
         let x = i % w;
         let y = i / w;
@@ -401,21 +415,16 @@ pub(super) fn build(
     let (surface, other) = data.split_at_mut(w * h * 4);
     let (margins, shape) = other.split_at_mut(w * h * 4);
     for (i, c) in cells.iter().enumerate() {
-        let mut slope = c.slope;
-        for j in [i.wrapping_sub(w), i + w, i.wrapping_sub(1), i + 1] {
-            if j >= cells.len() || (i % w).abs_diff(j % w) > 1 || cells[j].kind == PRESERVE {
-                continue;
-            }
-            slope = slope.max((c.height.abs_diff(cells[j].height) * 64).min(255) as u8);
-        }
+        let [dy, shore, terminal, bend, dx] = shape_at(&cells, &coast, w, i);
         let level = (128 + c.height).clamp(0, 255) as u8;
-        shape[i * 4..i * 4 + 4].copy_from_slice(&shape_at(&cells, &coast, w, i));
-        surface[i * 4..i * 4 + 4].copy_from_slice(&[level, slope, c.rough, c.kind]);
+        shape[i * 4..i * 4 + 4].copy_from_slice(&[dy, shore, terminal, bend]);
+        surface[i * 4..i * 4 + 4].copy_from_slice(&[level, dx, c.rough, c.kind]);
         margins[i * 4..i * 4 + 4].copy_from_slice(&[coast[i], roads[i], c.vegetation, natural[i]]);
     }
     if style.wear > 0 {
         trails::join_trails(&cells, w, shape, margins);
     }
+    slopes::antialias(surface, shape, w);
     project(&mut data, &cells, w);
     if planes(style) == 4 {
         habitat::extend(&mut data, &cells, &coast, &roads, w, style);
@@ -515,6 +524,50 @@ mod tests {
             assert_eq!(amount(8), 0);
             assert_eq!(amount(12), 0);
             assert_eq!(amount(13), 0);
+        }
+    }
+
+    #[test]
+    fn single_cell_ramp_encodes_both_aspects_and_a_single_brow() {
+        for slope in 0..=20 {
+            let height = crate::util::lepton::ground_height_leptons(0, slope, 128, 128).unwrap();
+            assert_eq!(centre_step(slope) * 52, height, "slope {slope}");
+        }
+        for slope in 1..=4 {
+            let w = 17;
+            let mut samples = vec![
+                GroundSample {
+                    kind: GROUND,
+                    ..Default::default()
+                };
+                w * w
+            ];
+            for (i, c) in samples.iter_mut().enumerate() {
+                let d = match slope {
+                    1 => i % w,
+                    2 => i / w,
+                    3 => 16 - i % w,
+                    _ => 16 - i / w,
+                };
+                c.height = i16::from(d > 8);
+                c.slope = if d == 8 { slope } else { 0 };
+            }
+            let coast = vec![255; w * w];
+            let at = |d: i32| {
+                let direction = match slope {
+                    1 => 1,
+                    2 => 17,
+                    3 => -1,
+                    _ => -17,
+                };
+                shape_at(&samples, &coast, w, (144 + d * direction) as usize)
+            };
+            let along = if slope % 2 == 1 { 4 } else { 0 };
+            assert_eq!(at(0)[4 - along], 128);
+            assert!((i32::from(at(0)[along]) - 128) * if slope <= 2 { 1 } else { -1 } > 20);
+            assert!(at(-1)[3] > 142 && at(1)[3] < 114);
+            assert_eq!(at(0)[3], 128);
+            assert_eq!(at(6)[along], 128);
         }
     }
 

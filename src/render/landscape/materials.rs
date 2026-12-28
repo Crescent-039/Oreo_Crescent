@@ -3,6 +3,8 @@
 use crate::assets::{asset_manager::AssetManager, picture_file::decode_dds};
 use crate::map::landscape::{Biome, Surface};
 
+mod grains;
+
 pub(super) const SIZE: u32 = 512;
 pub(super) const LEVELS: u32 = 10;
 const DDS_LIMIT: usize = 24 << 20;
@@ -128,6 +130,7 @@ fn generated(style: &Surface, layer: usize) -> Vec<u8> {
             pixels.push(alpha as u8);
         }
     }
+    grains::enrich(&mut pixels, style, layer, seed);
     pixels
 }
 
