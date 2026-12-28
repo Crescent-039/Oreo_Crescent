@@ -517,6 +517,18 @@ fn box_corners(bounds: ModelBounds) -> [Vec3; 8] {
     })
 }
 
+/// Preserve the full outline of the mesh. The map vector is a horizontal
+/// displacement per unit rise in ground space. At the isometric projection
+/// it contributes half its south coordinate in screen space, with y down.
+fn projected_silhouette(matrix: Mat4, bottom: f32, aircraft: bool, cast: [f32; 2]) -> Mat4 {
+    let mut projected = shadow_camera(matrix, bottom, aircraft);
+    let scale = matrix.z_axis.truncate().length() * if aircraft { 0.5 } else { 1. };
+    projected.w_axis.x -= f32::from_bits(SHADOW_LIGHT_X_BITS);
+    projected.z_axis = Vec4::new(cast[0] * scale, -cast[1] * scale * 0.5, 0., 0.);
+    projected.w_axis -= projected.z_axis * bottom;
+    projected
+}
+
 /// Voxel model space to the shadow's anchor-relative camera space, as
 /// `0x00753F90` projects a section's bottom-face quad: every point is moved
 /// down onto the bottom face (voxel z `bottom`), taken through the shadow's
@@ -650,6 +662,8 @@ fn page_scale(side: u32, zoom: f32, limit: u32) -> (u32, f32) {
 /// never touched, while no type declares a model.
 #[derive(Default)]
 pub struct ModelFrame {
+    /// Constant per frame. Pose keys are cleared before resolving a new cast.
+    pub(crate) map_cast: Option<[f32; 2]>,
     resolve: resolve::ModelResolve,
     page: Option<Page>,
     /// The game-pixel side the next page takes; doubled after a frame
@@ -965,7 +979,12 @@ impl ModelFrame {
         if !bottom.is_finite() {
             return None;
         }
-        let camera = shadow_camera(shadow.matrix, bottom, shadow.considered_aircraft);
+        let camera = match self.map_cast {
+            Some(cast) => {
+                projected_silhouette(shadow.matrix, bottom, shadow.considered_aircraft, cast)
+            }
+            None => shadow_camera(shadow.matrix, bottom, shadow.considered_aircraft),
+        };
         let mut extents = Extents::new();
         let mut draws = Vec::with_capacity(nodes.len());
         for (node, to_voxels, local) in nodes {
@@ -2214,6 +2233,15 @@ mod tests {
     /// (`vxl_shadow::projected_quad`).
     #[test]
     fn a_shadow_projects_onto_its_bottom_face() {
+        let foot = Vec3::new(10., 4., 2.);
+        for sign in [-1., 1.] {
+            let sky = projected_silhouette(Mat4::IDENTITY, 2., false, [sign, 0.5]);
+            assert_eq!(sky.transform_point3(foot), Vec3::new(10., 4., 0.));
+            assert_eq!(
+                sky.transform_point3(foot + Vec3::Z * 8.),
+                Vec3::new(10. + sign * 8., 2., 0.)
+            );
+        }
         let light = f32::from_bits(SHADOW_LIGHT_X_BITS);
         // A draw matrix that tips voxel z into camera y, as the camera does.
         let draw = Mat4::from_cols(Vec4::X, Vec4::Y, Vec4::new(0.0, 0.5, 1.0, 0.0), Vec4::W);

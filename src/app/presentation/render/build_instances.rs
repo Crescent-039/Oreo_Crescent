@@ -246,6 +246,8 @@ pub(super) fn build_world_instances(
     cursor: &crate::app::input::cursor::CursorTargets,
     mut visual: Option<&mut crate::app::studio_trial::Visual>,
 ) -> WorldInstances {
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    live_buildings::begin(renderer, &match_state.sim_runtime, &match_state.match_presentation);
     let breakup = config.game_config().is_none_or(|c| c.graphics.vxl_breakup);
     let hover = cursor.hover;
     let terrain_started = Instant::now();

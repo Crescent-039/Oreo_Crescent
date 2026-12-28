@@ -19,6 +19,7 @@ pub(crate) struct LightGrid {
     columns: usize,
     rows: usize,
     bins: Vec<Vec<[f32; 4]>>,
+    models: Vec<u64>,
 }
 
 impl LightGrid {
@@ -30,6 +31,7 @@ impl LightGrid {
             columns,
             rows,
             bins: vec![Vec::new(); columns * rows],
+            models: Vec::new(),
         }
     }
 
@@ -39,6 +41,40 @@ impl LightGrid {
         for row in y(bounds[1]).max(0)..=y(bounds[3]).min(self.rows as i32 - 1) {
             for col in x(bounds[0]).max(0)..=x(bounds[2]).min(self.columns as i32 - 1) {
                 self.bins[row as usize * self.columns + col as usize].push(data);
+            }
+        }
+    }
+
+    /// Mark the small fraction of screen space where a *visible* posed
+    /// model can cast a short contact shadow. The two spare float lanes
+    /// in each bin are exactly 24 integer bits each, i.e. 8 by 6 subtiles.
+    /// No model is ever appended to the lists of blast lights/buildings.
+    pub(crate) fn model_reach(&mut self, pos: [f32; 2], size: [f32; 2], cast: [f32; 2]) {
+        let extent = size[1].abs().clamp(1., 46.);
+        let fringe = 3.;
+        let mut lo = [0usize; 2];
+        let mut hi = [0usize; 2];
+        for axis in 0..2 {
+            let n = [8, 6][axis];
+            let bound = [self.columns, self.rows][axis] * n;
+            let scale = n as f32 / TILE;
+            let start = pos[axis] - self.origin[axis];
+            let end = start + size[axis];
+            let shift = extent * cast[axis];
+            let left = (start.min(end) + shift.min(0.) - fringe) * scale;
+            let right = (start.max(end) + shift.max(0.) + fringe) * scale;
+            if !(left.is_finite() && right.is_finite()) || right < 0. || left >= bound as f32 {
+                return;
+            }
+            lo[axis] = left.max(0.) as usize;
+            hi[axis] = (right as usize).min(bound - 1);
+        }
+        if self.models.is_empty() {
+            self.models.resize(self.bins.len(), 0)
+        }
+        for y in lo[1]..=hi[1] {
+            for x in lo[0]..=hi[0] {
+                self.models[y / 6 * self.columns + x / 8] |= 1u64 << ((y % 6) * 8 + x % 8);
             }
         }
     }
@@ -53,7 +89,13 @@ impl LightGrid {
         ];
         records[1][0] = tick as f32;
         for (i, bin) in self.bins.into_iter().enumerate() {
-            records[i + 2] = [records.len() as f32, bin.len() as f32, 0., 0.];
+            let mask = self.models.get(i).copied().unwrap_or(0);
+            records[i + 2] = [
+                records.len() as f32,
+                bin.len() as f32,
+                (mask & 0xffffff) as f32,
+                (mask >> 24) as f32,
+            ];
             records.extend(bin);
         }
         records
@@ -320,6 +362,23 @@ impl LivePlane {
 #[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn posed_shadow_subtiles_preserve_all_bits_and_leave_the_scene_records_alone() {
+        let mut grid = LightGrid::new([57., 36.], [220., 146.]);
+        grid.model_reach([12., -10.], [168., 180.], [0., 0.]);
+        grid.model_reach([f32::INFINITY, 4.], [32., 34.], [1., 1.]);
+        let data = grid.pack(12);
+        assert_eq!(data[2][1..], [0., 16777215., 16777215.]);
+        assert_eq!(data[3][1..], [0.; 3]);
+        assert_eq!(data.len(), 11);
+        let mut grid = LightGrid::new([57., 36.], [220., 146.]);
+        grid.model_reach([184., 92.], [12., 12.], [-1., 1.]);
+        let data = grid.pack(12);
+        assert_ne!(data[2][2], 0.);
+        assert_ne!(data[3][3], 0.);
+        assert_eq!(data[4][2], 0.);
+    }
 
     #[test]
     fn grid_includes_bottom_right_of_zoomed_view_and_culls_distant_objects() {

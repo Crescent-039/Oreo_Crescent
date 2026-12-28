@@ -188,8 +188,6 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
         let paved=mix(grit*(1.0-0.17*rain*rain),snow_albedo,dust);
         let terminal=smoothstep(0.045,0.361,shape.b*(1.0+speck*0.48+0.24*scattered));
         albedo=mix(paved,albedo,max(turf,terminal));
-    } else if (input.fx_flags >> 24u)!=0u {
-        albedo*=clamp(0.95+0.07*luma,0.93,1.03);
     }
     // Biotope expects magnitude, leeward exposure and drainage, not
     // encoded signed derivatives. Neutral flats must have zero drainage.

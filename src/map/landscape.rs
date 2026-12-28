@@ -87,6 +87,8 @@ pub struct Surface {
     pub retention: i32,
     pub weathering: u8,
     pub shore_detail: u8,
+    pub slope_contrast: u8,
+    pub sun_shadows: u8,
 }
 
 impl Default for Surface {
@@ -124,6 +126,8 @@ impl Default for Surface {
             retention: 0,
             weathering: 80,
             shore_detail: 75,
+            slope_contrast: 85,
+            sun_shadows: 75,
         }
     }
 }
@@ -153,6 +157,8 @@ impl Surface {
             self.craters,
             self.weathering,
             self.shore_detail,
+            self.slope_contrast,
+            self.sun_shadows,
         ]
         .into_iter()
         .any(|v| v > 100)
@@ -271,6 +277,8 @@ impl Surface {
         number!("Retention", v.retention);
         number!("Weathering", v.weathering);
         number!("ShoreDetail", v.shore_detail);
+        number!("SlopeContrast", v.slope_contrast);
+        number!("SunShadows", v.sun_shadows);
         if let Some(n) = string("Snow") {
             v.snow = Some(n.parse().map_err(|_| "invalid terrain Snow")?);
         }
@@ -328,6 +336,12 @@ impl Surface {
             ("Craters", self.craters, defaults.craters),
             ("Weathering", self.weathering, defaults.weathering),
             ("ShoreDetail", self.shore_detail, defaults.shore_detail),
+            (
+                "SlopeContrast",
+                self.slope_contrast,
+                defaults.slope_contrast,
+            ),
+            ("SunShadows", self.sun_shadows, defaults.sun_shadows),
         ] {
             if value != default {
                 let _ = writeln!(s, "{key}={value}");

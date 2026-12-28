@@ -28,6 +28,34 @@ fn cast(arc: f32) -> [f32; 2] {
     ]
 }
 
+fn solar_arc(s: &Surface, frame: u32) -> f32 {
+    if s.day_cycle > 0 {
+        (frame % s.day_cycle) as f32 * std::f32::consts::TAU / s.day_cycle as f32
+    } else {
+        0.
+    }
+}
+
+// Shared cast vector for the renderer, independent of the draw order.
+// Only the static grade light follows the quantized revision clock.
+pub(super) fn sunlight(s: &Surface, frame: u32) -> [f32; 4] {
+    let [x, y] = cast(solar_arc(s, frame));
+    let fixed = sun_step(s, frame) as f32 * std::f32::consts::TAU / 256.;
+    let day = blend((fixed.cos() + 0.12) / 0.46);
+    let cloud =
+        (s.clouds as f32 / 100.).max(if matches!(s.weather, Weather::Storm | Weather::Blizzard) {
+            0.73
+        } else {
+            0.
+        });
+    [
+        x,
+        y,
+        (0.28 + 0.72 * day) * (1. - 0.43 * cloud),
+        s.sun_shadows as f32 * s.strength as f32 / 10_000.,
+    ]
+}
+
 pub(super) fn phase(s: &Surface, frame: u32) -> f32 {
     let speed = if s.weather == Weather::Seasons {
         (frame % s.period) as f32 * 4. / s.period as f32
@@ -148,12 +176,7 @@ impl WeatherFrame {
             }
             _ => 0.,
         };
-        let arc = if s.day_cycle > 0 {
-            (frame % s.day_cycle) as f32 * std::f32::consts::TAU / s.day_cycle as f32
-        } else {
-            0.
-        };
-        let sun = arc.cos();
+        let sun = solar_arc(s, frame).cos();
         let night = blend((0.31 - sun) / 1.09);
         let horizon = blend(1. - sun.abs() * 2.1);
         output[10..32].copy_from_slice(&[
@@ -188,15 +211,14 @@ impl WeatherFrame {
         // screen right. The front ground axis is foreshortened by 1/2
         // at projection, not here. Use a low fill when the sun has set.
         let fixed = sun_step(s, frame) as f32 * std::f32::consts::TAU / 256.;
-        let day = blend((fixed.cos() + 0.12) / 0.46);
-        let cloud = output[19];
-        let [x, y] = cast(arc);
+        let [x, y, power, strength] = sunlight(s, frame);
+        let live_cast = if strength > 0. { [x, y] } else { cast(0.) };
         output[SUN - 2..SUN].copy_from_slice(&cast(fixed));
         output[SUN..SUN + 4].copy_from_slice(&[
-            x,
-            y,
-            (0.28 + 0.72 * day) * (1. - 0.43 * cloud),
-            1.,
+            live_cast[0],
+            live_cast[1],
+            power,
+            s.slope_contrast as f32 / 85.,
         ]);
         for (i, &[x, y]) in homes.iter().enumerate() {
             output[32 + i * 4] = x;

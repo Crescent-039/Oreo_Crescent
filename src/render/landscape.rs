@@ -212,6 +212,11 @@ pub(crate) struct Landscape {
 }
 
 impl Landscape {
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub(crate) fn sun_at(&self, frame: u32) -> Option<[f32; 4]> {
+        (self.style.sun_shadows > 0).then(|| atmosphere::sunlight(&self.style, frame))
+    }
+
     pub(crate) fn profile(&self) -> LandscapeProfile {
         LandscapeProfile {
             recipe: self.style.clone(),

@@ -173,6 +173,52 @@ pub(crate) struct PlannedObjects {
 }
 
 impl PlannedObjects {
+    /// The model page already projects GLB meshes with the map sun.
+    /// Only voxels need pose tracing. Retain soft contact at the unit base,
+    /// including when the raised pose itself leaves the edge of the view.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub(super) fn project_voxels(
+        &mut self,
+        grid: &mut crate::render::live_light::LightGrid,
+        direction: [f32; 2],
+        light: f32,
+        power: f32,
+    ) {
+        use crate::render::draw_state::FX_SHADOW;
+        let contact = 1. - power * (0.51 - 0.15 * light);
+        for parent in &self.objects {
+            let ParentSprites::Object(span) = parent.sprites else {
+                continue;
+            };
+            let pieces = &mut self.sprites.pieces[span.range()];
+            let mut shadow = false;
+            for p in &mut *pieces {
+                if p.instance.draw_state.fx_flags & FX_SHADOW != 0
+                    && matches!(
+                        p.target,
+                        ObjectTexture::UnitAtlasPage(_) | ObjectTexture::UnitPosePage(_)
+                    )
+                {
+                    p.instance.alpha *= contact;
+                    shadow = true;
+                }
+            }
+            if !shadow {
+                continue;
+            }
+            for p in pieces {
+                if p.instance.draw_state.fx_flags & FX_SHADOW == 0
+                    && matches!(
+                        p.target,
+                        ObjectTexture::UnitAtlasPage(_) | ObjectTexture::UnitPosePage(_)
+                    )
+                {
+                    grid.model_reach(p.instance.position, p.instance.size, direction);
+                }
+            }
+        }
+    }
+
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     pub(super) fn object_pieces(&self, object: &PlannedObjectInstance) -> &[ObjectPieceInstance] {
         match object.sprites {
