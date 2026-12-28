@@ -781,7 +781,7 @@ pub(super) fn dispatch_draw_passes(
         && let Some(surface) = &atlas.landscape
         && let Some(tiles) = pool.get("terrain")
     {
-        surface.draw_vegetation(&mut pass, &renderer.batch_renderer, &atlas.zdepth_bind_group, tiles);
+        surface.draw_ground_motion(&mut pass, &renderer.batch_renderer, &atlas.zdepth_bind_group, tiles);
     }
 
     // Solid foliage must precede both the static building pass and

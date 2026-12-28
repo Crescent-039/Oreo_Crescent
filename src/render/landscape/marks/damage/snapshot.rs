@@ -47,8 +47,11 @@ fn decode(text: &str) -> Result<Box<[u8; PIXELS * 4]>> {
 }
 
 fn picture(p: &str) -> Result<Page> {
+    let data = decode(p)?;
+    let deep_samples = data.chunks_exact(4).filter(|v| v[3] > 15).count() as u16;
     Ok(Page {
-        data: decode(p)?,
+        data,
+        deep_samples,
         changed: true,
     })
 }
@@ -169,7 +172,9 @@ impl History {
                 ensure!(
                     usize::from(id) < PIXELS
                         && (2..=super::strata::MAX_LAYERS).contains(&stack.len())
-                        && !age.piles.contains_key(&id),
+                        && !age.piles.contains_key(&id)
+                        && stack.iter().all(|v| !v.empty())
+                        && stack.iter().filter(|v| !v.timed()).count() <= 2,
                     "invalid surface overlap"
                 );
                 age.piles.insert(id, stack);
@@ -210,6 +215,10 @@ impl History {
                 .zip(cells)
                 .all(|(c, n)| c >= 0 && (c as u32) < n * unit)
         };
+        ensure!(
+            src.decals.len() <= cells[0] as usize * cells[1] as usize,
+            "too many authored surface decals"
+        );
         for (brush, born) in src.pending {
             let t = brush.style;
             ensure!(
@@ -237,7 +246,10 @@ impl History {
         let mut art = BTreeMap::new();
         for (k, v) in src.decals {
             ensure!(fits(k.map(i32::from), 1), "invalid authored decal");
-            art.insert(k, v);
+            ensure!(
+                art.insert(k, v).is_none(),
+                "duplicate authored surface decal"
+            );
         }
         decals
             .set(art)
@@ -317,8 +329,65 @@ mod tests {
                 .is_err()
         );
         assert!(bad.pages.is_empty() && disabled.get().is_none());
+        let mut invalid: Saved = serde_json::from_str(&text).unwrap();
+        let forged = Layer {
+            ink: [0, 0, 75, 6],
+            film: [0; 4],
+            until: 0,
+        };
+        invalid.pages[0].mixed = vec![(0, vec![forged; super::super::strata::MAX_LAYERS])];
+        assert!(
+            bad.recover(&serde_json::to_string(&invalid).unwrap(), size, &disabled)
+                .is_err()
+        );
+        assert!(bad.pages.is_empty() && disabled.get().is_none());
         let mut smaller = History::new([50; 2]);
         assert!(smaller.recover(&text, [50, 50], &disabled).is_err());
+    }
+
+    /// An opt-in integration check for snapshots from a real local game.
+    /// The supplied single-player fixture must contain a visible crater.
+    #[test]
+    #[ignore = "requires OREO_TERRAIN_TRIAL_SAVE from a current battle and a GPU"]
+    fn current_game_craters_admit_and_rebuild_both_gpu_planes() {
+        use crate::render::landscape::{marks::Atlas, restored};
+        use crate::render::terrain_draw_gpu_tests::Gpu;
+        use crate::sim::snapshot::GameSnapshot;
+
+        let file = std::env::var_os("OREO_TERRAIN_TRIAL_SAVE").expect("fresh local battle");
+        let bytes = std::fs::read(file).unwrap();
+        let mut state = GameSnapshot::load_with_resources(&bytes).unwrap();
+        let owner = state.take_scenario_resources().unwrap();
+        let (w, h) = owner.terrain().dimensions();
+        let size = [u32::from(w), u32::from(h)];
+        let map = owner.map();
+        let input = restored(map.landscape(), map.ground_cover(), map.battlefield()).unwrap();
+        let raw = input.battlefield.unwrap();
+        let gpu = Gpu::new();
+        let mut marks = History::new(size);
+        marks.retention(input.recipe.retention);
+        let decals = InitialDecals::new();
+        let mut atlas = Atlas::new(&gpu.device, &mut marks);
+        marks.recover(&raw, size, &decals).unwrap();
+        assert!(!marks.pages.is_empty() && !marks.finish.is_empty());
+        let frame = marks.frame;
+        assert_eq!(marks.dirty.len(), marks.pages.len());
+        assert_eq!(marks.film_dirty.len(), marks.finish.len());
+        assert!(atlas.flush(&mut marks, &gpu.queue, frame).0 > 0);
+        assert!(atlas.has_basins());
+        assert_eq!(atlas.flush(&mut marks, &gpu.queue, frame), (0, false));
+        let next = marks.archive(&decals).unwrap();
+        assert!(
+            next.as_str() == raw.as_ref(),
+            "restored pages changed at the same tick"
+        );
+        eprintln!(
+            "Restored {w} x {h} at {frame}, {} base pages, {} detail pages, {} bytes of local history, {} vegetation records",
+            marks.pages.len(),
+            marks.finish.len(),
+            raw.len(),
+            input.cover.len()
+        );
     }
 
     #[test]

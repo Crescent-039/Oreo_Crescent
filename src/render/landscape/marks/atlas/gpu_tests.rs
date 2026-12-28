@@ -135,6 +135,7 @@ fn exact_page_seams_growth_reuse_and_reclamation() {
     assert!(atlas.flush(&mut h, &queue, 24140).1);
     assert_eq!(atlas.bytes(), 4);
     assert_eq!(sample(&atlas, &probes), [zero; 6]);
+    assert!(!atlas.has_basins());
     // One row-sized batch per group of eight, plus a page table write.
     h.decay(24200, 0);
     let mut row = Vec::new();
@@ -159,6 +160,7 @@ fn exact_page_seams_growth_reuse_and_reclamation() {
     // The smaller plane is allocated independently and does not need
     // a duplicate of the 64 base slots. A thermal-only change only
     // updates that side. The original tread survives the timed blast.
+    assert!(atlas.has_basins());
     let baseline = atlas.bytes();
     assert_eq!(atlas.detail.budget.capacity, 0);
     let extra = [[6.5, 7.5, 0., 0.], [70.5, 7.5, 0., 0.]];

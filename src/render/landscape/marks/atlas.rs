@@ -8,6 +8,7 @@ const SHRINK_AFTER: u32 = 135;
 struct Slots {
     width: u32,
     entries: Vec<[u8; 4]>,
+    basins: usize,
     free: Vec<[u8; 2]>,
     rows: std::ops::Range<u32>,
 }
@@ -18,6 +19,7 @@ impl Slots {
         Self {
             width: w,
             entries: vec![[0; 4]; (w * h) as usize],
+            basins: 0,
             free: (0..capacity)
                 .rev()
                 .map(|i| [(i % cols) as u8, (i / cols) as u8])
@@ -32,9 +34,11 @@ impl Slots {
         [u.into(), v.into()]
     }
 
-    fn assign(&mut self, [x, y]: Key, active: bool) -> Option<Key> {
+    fn assign(&mut self, [x, y]: Key, resident: Option<bool>) -> Option<Key> {
+        let active = resident.is_some();
+        let basin = resident == Some(true);
         let entry = &mut self.entries[(y * self.width + x) as usize];
-        let [a, b, present, _] = *entry;
+        let [a, b, present, old] = *entry;
         if (present != 0) != active {
             *entry = if active {
                 let [u, v] = self
@@ -46,6 +50,13 @@ impl Slots {
                 self.free.push([a, b]);
                 [0; 4]
             };
+        }
+        if basin != (old != 0) {
+            self.basins += usize::from(basin);
+            self.basins -= usize::from(old != 0);
+            entry[3] = if basin { 255 } else { 0 };
+        }
+        if (present != 0) != active || old != entry[3] {
             if self.rows.is_empty() {
                 self.rows = y..y + 1;
             } else {
@@ -180,6 +191,9 @@ impl Atlas {
     pub(in crate::render::landscape) fn detail(&self) -> [wgpu::TextureView; 2] {
         self.detail.views()
     }
+    pub(in crate::render::landscape) fn has_basins(&self) -> bool {
+        self.main.slots.basins != 0
+    }
     pub(in crate::render::landscape) fn bytes(&self) -> u64 {
         (self.main.bytes() + self.detail.bytes()).max(4)
     }
@@ -241,7 +255,7 @@ impl Atlas {
 impl Plane {
     fn release(&mut self, key: Key) {
         if self.budget.capacity != 0 {
-            self.slots.assign(key, false);
+            self.slots.assign(key, None);
         }
     }
     fn views(&self) -> [wgpu::TextureView; 2] {
@@ -295,7 +309,7 @@ impl Plane {
         // Long wakes typically refresh every tile in a slot row. One write
         // per run avoids many small driver calls without touching a clean gap.
         for &key in dirty.iter() {
-            self.slots.assign(key, true);
+            self.slots.assign(key, Some(pages[&key].deep_samples != 0));
         }
         let location = |key: &Key| self.slots.location(*key);
         dirty.sort_unstable_by_key(|key| {
@@ -380,13 +394,20 @@ mod tests {
     #[test]
     fn page_origin_is_valid_and_slots_are_recycled() {
         let mut slots = Slots::new([256, 256], 16);
-        assert_eq!(slots.assign([255, 255], true), Some([0, 0]));
+        assert_eq!(slots.assign([255, 255], Some(false)), Some([0, 0]));
         assert_eq!(slots.entries[65535], [0, 0, 255, 0]);
-        assert_eq!(slots.assign([255, 255], true), Some([0, 0]));
+        assert_eq!(slots.assign([255, 255], Some(false)), Some([0, 0]));
         assert_eq!(slots.rows, 255..256);
-        assert_eq!(slots.assign([255, 255], false), None);
+        assert_eq!(slots.assign([255, 255], Some(true)), Some([0, 0]));
+        assert_eq!(slots.entries[65535][3], 255);
+        assert_eq!(slots.basins, 1);
+        slots.assign([255, 255], Some(false));
+        assert_eq!(slots.basins, 0);
+        slots.assign([255, 255], Some(true));
+        assert_eq!(slots.assign([255, 255], None), None);
+        assert_eq!(slots.basins, 0);
         assert_eq!(slots.entries[65535], [0; 4]);
-        assert_eq!(slots.assign([0, 0], true), Some([0, 0]));
+        assert_eq!(slots.assign([0, 0], Some(false)), Some([0, 0]));
         assert_eq!(slots.rows, 0..256);
         assert_eq!(slots.free.len(), 15);
     }

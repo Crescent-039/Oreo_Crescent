@@ -31,13 +31,19 @@ fn material_warp(absolute:vec2f) -> vec2f {
     return vec2f(textureSampleLevel(geo_material,geo_sampler,absolute/49.+seed,0,0.).a,
                  textureSampleLevel(geo_material,geo_sampler,absolute/39.-seed,1,0.).a)-0.5;
 }
+fn pit_fill(depth:f32,exposed:f32)->f32 {
+    let level=smoothstep(0.43,0.95,geo.climate.y)*geo.scars.y*(1.-exposed)
+            *(1.-smoothstep(0.49,0.89,geo.climate.x));
+    return smoothstep(0.06,0.41,depth)*smoothstep(0.19,0.78,level+depth*0.61-0.32)
+            *smoothstep(0.03,0.45,level)*geo.scars.x;
+}
+
 fn deposit(p:vec2f, kind:u32, ramp:u32, absolute:vec2f, d:vec2f) -> Survey {
     let pos=p*geo.climate.w;
     let hard=kind==3u || kind==6u;
     let wall=kind==2u;
     let climate=geo.climate.xy;
     let snow=climate.x;
-    let wet=climate.y;
     let sharp=geo.finish.x;
     let crater=geo.scars.x*select(1.,0.51,hard);
     var ink=vec4f(0.);
@@ -50,14 +56,18 @@ fn deposit(p:vec2f, kind:u32, ramp:u32, absolute:vec2f, d:vec2f) -> Survey {
         if textureDimensions(geo_debris).x>1u {
             finish=geo_sparse(pos,geo_debris,geo_debris_pages);
         }
+        // A vertical TMP face overlaps a second, horizontal tile. Only
+        // smoke can cling to the exposed rock, never the floor of a hole.
+        if wall {
+            ink=vec4f(0.,ink.g*0.44,0.,0.);
+            finish=vec4f(0.,finish.g*0.28,0.,0.);
+        }
         if any(ink>vec4f(0.001)) {
             height=earth_height(ink,crater);
             // Negative depressions fill from the bottom. A new blast melts
             // through old snow and evaporates rain at the centre.
-            let level=smoothstep(0.43,0.95,wet)*geo.scars.y*(1.-finish.a)
-                    *(1.-smoothstep(0.49,0.89,snow));
-            water=smoothstep(0.06,0.31,ink.a)*smoothstep(0.19,0.73,level+ink.a*0.61-0.32)
-                    *smoothstep(0.03,0.45,level)*geo.scars.x;
+            // A vertical cliff cannot hold a pool.
+            water=select(pit_fill(ink.a,finish.a),0.,wall);
             height=mix(height,-0.52,water);
             if sharp>0. && (ink.r+ink.b+ink.a)>0.001 {
                 let u=vec2f(0.82,0.);
@@ -208,9 +218,19 @@ fn weathered_ground(base:vec3f,s:Survey,soil:vec3f,stone:vec3f,snow_col:vec3f,ki
     let glint=mix(vec3f(0.21,0.28,0.37),vec3f(0.36,0.235,0.14),grit*oil);
     let tar=vec3f(0.054,0.056,0.079)+glint*(shine+0.36*streaks*humidity)*(0.54+grain2*0.63);
     col=mix(col,tar,glaze);
-    let margin=smoothstep(0.08,0.50,s.water)*(1.-smoothstep(0.51,0.98,s.water));
-    let pool=mix(vec3f(0.095,0.145,0.155),vec3f(0.324,0.386,0.388),shine*0.62+0.25*grain);
-    col=mix(col,pool,s.water*0.93)+vec3f(0.09,0.106,0.117)*margin*(0.18+grain2*0.8);
+    if s.water>0.002 {
+        // Light penetrates the shallow perimeter. Disturbed sediment and
+        // the pitched banks remain visible below the broken sky reflection.
+        let margin=smoothstep(0.025,0.3,s.water)*(1.-smoothstep(0.41,0.88,s.water));
+        let deep=smoothstep(0.20,0.94,pit);
+        let light=0.66+0.32*grain+0.14*grit+0.14*grain2+0.17*aspect;
+        let mud=mix(col,worn*vec3f(0.68,0.74,0.81),0.27)*(1.-0.29*margin);
+        let body=mix(vec3f(0.23,0.28,0.25),vec3f(0.112,0.201,0.218),deep)*light;
+        let rim_light=smoothstep(0.34,0.93,grit*0.47+grain2*0.54+0.21*aspect);
+        let pool=mix(mud,body,s.water*(0.48+0.38*deep));
+        col=mix(col,pool,smoothstep(0.,0.31,s.water))
+            +vec3f(0.126,0.168,0.169)*margin*rim_light;
+    }
     let ember=saturate(film.g*(0.38+1.26*smoothstep(0.62,0.96,grain2)))*(1.-s.water);
     col+=vec3f(0.84,0.229,0.037)*ember*ember;
     return col*sun;

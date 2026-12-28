@@ -105,11 +105,17 @@ fn raised_river_impacts_respect_flow_sight_and_native_depth() {
         bytemuck::cast_slice(&values),
         uniform | wgpu::BufferUsages::COPY_DST,
     );
+    let table_tex = gpu.target([2, 2], raw);
+    let ink_tex = gpu.target([32, 32], raw);
+    let ink = ink_tex.create_view(&Default::default());
+    let table = table_tex.create_view(&Default::default());
+    upload(&ink_tex, bytemuck::cast_slice(&[[0u8, 170, 0, 233]; 1024]));
+    // Leave the page table empty until the crater checks below.
     let bindings = pipeline::bind(
         device,
         &pipes.ground.get_bind_group_layout(2),
         [
-            &dummy, &map, &map, &dummy, &dummy, &dummy, &dummy, &wind, &map, &dummy, &dummy,
+            &dummy, &map, &map, &ink, &table, &dummy, &dummy, &wind, &map, &dummy, &dummy,
         ],
         &params,
     );
@@ -125,6 +131,10 @@ fn raised_river_impacts_respect_flow_sight_and_native_depth() {
             a[((150 * size[0] + 60) * 4) as usize] = 66;
         } else if fog == 2 {
             a[..135 * size[0] as usize * 4].fill(66);
+        } else if fog == 3 {
+            for row in a.chunks_exact_mut(size[0] as usize * 4) {
+                row[..60 * 4].fill(66);
+            }
         }
         upload(&sight, &a);
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -145,7 +155,7 @@ fn raised_river_impacts_respect_flow_sight_and_native_depth() {
             pass.set_bind_group(1, &atlas, &[]);
             pass.set_bind_group(2, &bindings, &[]);
             pass.set_vertex_buffer(0, vertices.slice(..));
-            for pipeline in [&pipes.ground, &pipes.water] {
+            for pipeline in [&pipes.ground, &pipes.water, &pipes.basins] {
                 pass.set_pipeline(pipeline);
                 pass.draw(0..6, 0..1);
             }
@@ -196,4 +206,45 @@ fn raised_river_impacts_respect_flow_sight_and_native_depth() {
     );
     values[66] = 0.79;
     assert_eq!(visible(values, 1).0[..above], still[..above]);
+
+    // Reuse the raised dry tile and verify the moving reflections share
+    // the same physical footprint as the baked bowl.
+    layers[0].fill([130, 0, 80, 1]);
+    layers[1].fill([245, 110, 112, 150]);
+    layers[2].fill([128, 245, 150, 128]);
+    upload(&field, bytemuck::cast_slice(&layers));
+    let mut wet = values;
+    wet[5] = 1.;
+    wet[atmosphere::DETAILS + 4..atmosphere::DETAILS + 6].fill(1.);
+    let shifted = |mut params: [f32; atmosphere::FLOATS]| {
+        params[10] += 0.79;
+        params
+    };
+    // An ordinary page with a resident bit but no basin flag never animates.
+    upload(&table_tex, bytemuck::cast_slice(&[[0u8, 0, 255, 0]; 4]));
+    let (dry_image, dry_z) = visible(wet, 0);
+    assert_eq!(dry_image, visible(shifted(wet), 0).0);
+    upload(&table_tex, bytemuck::cast_slice(&[[0u8, 0, 255, 255]; 4]));
+    let (pond, pond_z) = visible(wet, 0);
+    assert_eq!(pond_z, dry_z);
+    assert!(changes(&dry_image, &pond) > 100);
+    assert!(changes(&pond, &visible(shifted(wet), 0).0) > 100);
+    assert_eq!(pond, visible(wet, 0).0);
+    for (slot, value) in [(4, 1.), (5, 0.), (atmosphere::DETAILS + 5, 0.)] {
+        let mut off = wet;
+        off[slot] = value;
+        assert_eq!(visible(off, 0), visible(shifted(off), 0));
+    }
+    // A pool has no point-source anchor. Test both sides of a single
+    // visible cell cut by a fog boundary, pixel by pixel.
+    let (half, _) = draw(wet, 0, 3, u16::MAX);
+    let (later, _) = draw(shifted(wet), 0, 3, u16::MAX);
+    let mut lit = 0;
+    let row = size[0] as usize * 4;
+    for (a, b) in half.chunks_exact(row).zip(later.chunks_exact(row)) {
+        assert_eq!(&a[..60 * 4], &b[..60 * 4]);
+        lit += changes(&a[60 * 4..], &b[60 * 4..]);
+    }
+    assert!(lit > 50);
+    assert_eq!(draw(wet, 0, 0, 32000), draw(shifted(wet), 0, 0, 32000));
 }

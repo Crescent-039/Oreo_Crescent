@@ -10,6 +10,7 @@ pub(super) const PAGE: u32 = 32;
 mod atlas;
 mod damage;
 mod footprints;
+mod relief;
 mod revision;
 mod strata;
 use damage::{Aging, Shells};
@@ -34,6 +35,9 @@ pub(crate) enum Contact {
 struct Page {
     data: Box<[u8; BYTES]>,
     changed: bool,
+    // Base-plane alpha above the minimum depth in pit_fill. Change the
+    // residency flag at transitions only. Never scan quiet pages per draw.
+    deep_samples: u16,
 }
 
 impl Page {
@@ -41,9 +45,12 @@ impl Page {
         Self {
             data: Box::new([0; BYTES]),
             changed: false,
+            deep_samples: 0,
         }
     }
     fn write(&mut self, off: usize, rgba: [u8; 4], k: [u32; 2], dirty: &mut Vec<[u32; 2]>) {
+        self.deep_samples += u16::from(rgba[3] > 15);
+        self.deep_samples -= u16::from(self.data[off + 3] > 15);
         self.data[off..off + 4].copy_from_slice(&rgba);
         if !self.changed {
             self.changed = true;
@@ -61,6 +68,7 @@ pub(super) struct History {
     due: std::collections::BTreeSet<(u32, [u32; 2])>,
     frame: u32,
     retention: i32,
+    relief: Option<relief::Relief>,
     // Only damaged pages need these. Water and bare tire tracks share the
     // smaller base atlas. Debris has independent allocations and dirty runs.
     finish: BTreeMap<[u32; 2], Page>,
@@ -83,6 +91,17 @@ pub(super) struct History {
 }
 
 impl History {
+    pub(super) fn map_relief(
+        &mut self,
+        terrain: &crate::map::resolved_terrain::ResolvedTerrainGrid,
+    ) {
+        self.relief = Some(relief::Relief::new(terrain));
+    }
+    pub(super) fn reached(&self, at: [i32; 2], x: u16, y: u16) -> bool {
+        self.relief.as_ref().is_none_or(|grid| {
+            grid.reaches(at.map(|n| n.div_euclid(256)), [i32::from(x), i32::from(y)])
+        })
+    }
     pub(super) fn page_count(&self) -> usize {
         self.pages.len()
     }
@@ -105,23 +124,18 @@ impl History {
         if self.pages.len() >= self.limit && !self.pages.contains_key(&key) {
             return;
         }
-        let page = self.pages.entry(key).or_insert_with(|| Page {
-            data: Box::new([0; BYTES]),
-            changed: false,
-        });
+        let page = self.pages.entry(key).or_insert_with(Page::blank);
         // Model the same natural-ink schedule as real tracks.
         let clock = self.clocks.entry(key).or_default();
         clock.natural = true;
         clock.schedule(self.frame, key, &mut self.due);
         let offset = (((y % PAGE) * PAGE + x % PAGE) * 4) as usize;
-        for (p, v) in page.data[offset..offset + 4].iter_mut().zip(ink) {
-            if *p < v {
-                *p = v;
-                if !page.changed {
-                    page.changed = true;
-                    self.dirty.push(key);
-                }
-            }
+        let mut color = page.rgba(offset);
+        for (p, v) in color.iter_mut().zip(ink) {
+            *p = (*p).max(v);
+        }
+        if color != page.rgba(offset) {
+            page.write(offset, color, key, &mut self.dirty);
         }
     }
 

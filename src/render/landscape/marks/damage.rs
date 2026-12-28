@@ -351,8 +351,33 @@ impl History {
         let squeeze = 0.88 + (mix >> 20) as f32 * (0.19 / 4095.);
         let nuclear = style.kind == ImpactKind::Nuclear;
 
+        // Classify each physical cell only once, then reuse that row for
+        // all eight sub-samples. Even the largest nuke spans < 36 cells.
+        let start = (x as i32 - span).max(0);
+        let end = (x as i32 + span).min(self.size[0] as i32 - 1);
+        let first = start / RES as i32;
+        let last = end / RES as i32;
+        debug_assert!(last - first < 64);
+        let mut row = -1;
+        let mut mask = u64::MAX;
         for j in (y as i32 - span).max(0)..=(y as i32 + span).min(self.size[1] as i32 - 1) {
-            for i in (x as i32 - span).max(0)..=(x as i32 + span).min(self.size[0] as i32 - 1) {
+            let ry = j / RES as i32;
+            if self.relief.is_some() && ry != row {
+                row = ry;
+                mask = 0;
+                for rx in first..=last {
+                    if self.reached(b.xy, rx as u16, ry as u16) {
+                        mask |= 1u64 << (rx - first);
+                    }
+                }
+            }
+            if mask == 0 {
+                continue;
+            }
+            for i in start..=end {
+                if (mask >> (i / RES as i32 - first)) & 1 == 0 {
+                    continue;
+                }
                 let (a, c) = ((i as f32 + 0.5 - x) / r, (j as f32 + 0.5 - y) / r);
                 let (u, v) = (cs * a + sn * c, (cs * c - sn * a) * squeeze);
                 let d2 = u * u + v * v;

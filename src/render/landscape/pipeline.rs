@@ -8,6 +8,7 @@ pub(super) struct Pipelines {
     pub(super) ground: wgpu::RenderPipeline,
     pub(super) receivers: [wgpu::RenderPipeline; 3],
     pub(super) water: wgpu::RenderPipeline,
+    pub(super) basins: wgpu::RenderPipeline,
     spray: wgpu::RenderPipeline,
     pub(super) shade: wgpu::RenderPipeline,
     pub(super) crown: wgpu::RenderPipeline,
@@ -58,6 +59,8 @@ fn shader_source() -> String {
             "\n",
             include_str!("river.wgsl"),
             "\n",
+            include_str!("basins.wgsl"),
+            "\n",
             include_str!("splash.wgsl"),
             "\n",
             include_str!("atmosphere.wgsl"),
@@ -87,6 +90,8 @@ fn terrain_and_water_validate_as_one_shader_module() {
     for name in [
         "vs_tide",
         "fs_tide",
+        "vs_basin",
+        "fs_basin",
         "fs_tide_mask",
         "vs_spray",
         "fs_spray",
@@ -402,6 +407,15 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
             None,
         )
     });
+    let basins = make(
+        "Landscape crater water",
+        &pipeline_layout,
+        "vs_basin",
+        "fs_basin",
+        batch.target_format(),
+        true,
+        blend,
+    );
     let water = make(
         "Landscape water",
         &pipeline_layout,
@@ -437,6 +451,7 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
         ground,
         receivers,
         water,
+        basins,
         spray,
         shade,
         crown,

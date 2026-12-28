@@ -319,6 +319,9 @@ impl Landscape {
                 log::info!("Restored {} terrain mark pages", marks.page_count());
             }
         }
+        if style.scars {
+            marks.map_relief(terrain);
+        }
         let revisions = marks::Revisions::new(&marks);
         let mut wakes = marks::Wakes::new(size);
         let wake_atlas = wakes.atlas(device);
@@ -524,25 +527,36 @@ impl Landscape {
         Some((self.pipeline.mask.as_ref()?, &self.bindings))
     }
 
-    /// Low cover, shadows and subpixel edges precede the solid crown pass.
-    /// None of the moving vegetation is retained in TerrainPicture.
-    pub(crate) fn draw_vegetation<'a>(
+    /// Keep animated reflections and low vegetation out of TerrainPicture.
+    /// Both are depth tested before solid canopies and live units.
+    pub(crate) fn draw_ground_motion<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
         batch: &'a BatchRenderer,
         atlas: &'a wgpu::BindGroup,
         tiles: (&'a wgpu::Buffer, u32),
     ) {
-        if (self.style.forest == 0 && self.style.understory == 0)
-            || batch.camera_uniform()._pad > 0.5
-        {
+        let plants = self.style.forest != 0 || self.style.understory != 0;
+        let pools = self.style.scars
+            && self.style.craters > 0
+            && self.style.weathering > 0
+            && self.weather.wet > 43
+            && self.weather.snow < 89
+            && self.atlas.has_basins();
+        if !(plants || pools) || batch.camera_uniform()._pad > 0.5 {
             return;
         }
         pass.set_bind_group(0, batch.camera_bind_group(), &[]);
         pass.set_bind_group(1, atlas, &[]);
         pass.set_bind_group(2, &self.bindings, &[]);
         pass.set_vertex_buffer(0, tiles.0.slice(..));
-        self.pipeline.vegetation(pass, tiles.1);
+        if pools {
+            pass.set_pipeline(&self.pipeline.basins);
+            pass.draw(0..6, 0..tiles.1);
+        }
+        if plants {
+            self.pipeline.vegetation(pass, tiles.1);
+        }
     }
 
     pub(crate) fn draw_water<'a>(

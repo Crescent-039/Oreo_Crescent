@@ -1,0 +1,58 @@
+// Water held in a crater is local to the ground, not a new river cell.
+// Only the glint and rain rings move. The wet soil stays in TerrainPicture.
+fn basin_cell(p:vec2i)->bool {
+    let last=vec2i(textureDimensions(geo_pages))-vec2i(1);
+    // Include the neighbouring page on either side of a bilinear seam,
+    // as well as the extra reach of a raised TMP footprint.
+    let lo=clamp((p*8-vec2i(5))/32,vec2i(0),last);
+    let hi=clamp((p*8+vec2i(20))/32,vec2i(0),last);
+    if textureLoad(geo_pages,lo,0).a>0. {return true;}
+    if all(lo==hi) {return false;}
+    if textureLoad(geo_pages,hi,0).a>0. {return true;}
+    return all(lo!=hi) && (textureLoad(geo_pages,vec2i(hi.x,lo.y),0).a>0.
+        || textureLoad(geo_pages,vec2i(lo.x,hi.y),0).a>0.);
+}
+
+@vertex
+fn vs_basin(@builtin(vertex_index) idx:u32, instance:Instance)->VertexOutput {
+    var v=tile_vertex(idx,instance);
+    let cell=vec2i(v.map_cell);
+    let k=u32(round(textureLoad(geo_field,cell,0,0).a*255.));
+    if k==0u || k==2u || k==5u || !basin_cell(cell) {
+        v.position=vec4f(2.,2.,0.,1.);
+    }
+    return v;
+}
+
+@fragment
+fn fs_basin(input:VertexOutput)->FragOutput {
+    let ramp=(input.fx_flags>>24u)&31u;
+    let cell=input.map_cell+geo_footprint(input.diamond,ramp);
+    let p=cell*geo.climate.w;
+    let depth=geo_ink(p).a;
+    if depth<=0.06 {discard;}
+    let wet=pit_fill(depth,geo_sparse(p,geo_debris,geo_debris_pages).a);
+    if wet<0.02 || tactical_a_raw_at(input.position.xy)<127u {discard;}
+    if connected_water(input) || covered_color(input).a<0.999 {discard;}
+    // The swash is already animated by the main water pass.
+    if shore_at(ocean_position(input)).x<0.28 {discard;}
+    let axis=vec2f(cell.x-cell.y,cell.x+cell.y);
+    let t=geo.drift.z;
+    let wind_speed=0.035+0.10*geo.plants.z+0.056*geo.air.x;
+    let line=vec2f(axis.x*0.047,axis.y*0.215)+geo.drift.xy;
+    let swell=sea_tex(line-vec2f(0.018,t*wind_speed),0.64);
+    let ripple=sea_tex(line*1.67+vec2f(-0.031,0.46)*t*wind_speed,0.92);
+    let grad=(swell.rg-0.5)+0.53*(ripple.rg-0.5);
+    let streak=dot(grad,vec2f(-0.66,1.12));
+    let glint=smoothstep(0.10,0.34,streak);
+    let sky=smoothstep(0.20,0.88,0.74*swell.b+0.26*ripple.b);
+    let drops=rain_rings(cell,t)*(1.-geo.air.z);
+    let light=mix(vec3f(0.175,0.22,0.235),vec3f(0.49,0.595,0.625),sky);
+    let spec=saturate(glint*0.61+drops*0.76);
+    let surface=mix(light,vec3f(0.91,0.935,0.91),spec);
+    let weight=wet*(0.22+0.094*sky+0.43*spec)*geo.detail.x;
+    var out:FragOutput;
+    out.depth=tile_depth(input);
+    out.color=vec4f(lit_terrain(input,vec4f(surface,1.)),weight);
+    return out;
+}

@@ -28,7 +28,9 @@ impl Landscape {
         if b.style.force > 0.
             && let Some(cover) = &mut self.cover
         {
-            cover.blast(b.xy, b.style.radius, b.style.force, dry);
+            cover.blast(b.xy, b.style.radius, b.style.force, |x, y| {
+                dry(x, y) && self.marks.reached(b.xy, x, y)
+            });
         }
     }
 
