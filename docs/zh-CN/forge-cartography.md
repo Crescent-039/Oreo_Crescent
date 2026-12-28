@@ -175,6 +175,31 @@ with connect(studio, data, project) as call:
 
 **断桥再寻路**。`at` 选择一段完好低桥的中间车道，`gun` 与可选 `gunAt` 指向己方另一台能破坏桥梁的武器单位。先让测试单位从起点穿过指定桥段并返回，再按玩家强制攻击命令轰桥。确认三个车道覆盖物全部成为破坏状态后停火，给同一单位重新下达相同目的地的移动命令。新路线必须绕开整段断桥并成功抵达，抵达时桥仍处于断裂状态。查看 `bridge.changes`、`collapsedAt`、`bypass` 和 `detour`。这项验证断桥后重新下达命令的寻路，未覆盖车辆在桥上时坍塌或行军途中自动改线。
 
+### 从基地车开始测试六个起点
+
+[《翡翠河谷》自动实测](../../tools/forge_examples/emerald.py) 针对六名玩家分别开局。下面的 `checks` 节选用了两个可选生产步骤，完整调用与输出说明见[全流程](forge-landscape.md#翡翠河谷全流程)。
+
+```json
+[
+  {
+    "kind":"shipyard","country":"Russia","start":1,"frames":8000,
+    "scout":{"unit":"SMCV","to":[431,215]},
+    "survey":{"facility":"NAHAND","unit":"DOG","to":[433,222]},
+    "near":[436,214],"to":[447,237]
+  },
+  {
+    "kind":"bridge","country":"Russia","start":0,"frames":15000,
+    "mobilize":["NAHAND","NAWEAP"],
+    "unit":"HTNK","from":[290,247],"to":[326,247],
+    "gun":"HTNK","gunAt":[299,246],"at":[304,247]
+  }
+]
+```
+
+- `shipyard.survey` 让测试在展开基地、建好电厂和矿场后，再建造指定兵营，训练一名步兵并移动到 `to`。等待视野刷新后再选船厂位置。`scout` 仍可先移动已有单位，包括尚未展开的基地车。
+- `bridge.mobilize` 填写 1 至 6 个前置建筑 ID。测试按顺序生产建筑，再分别生产射击车和试走车。此时必须给出 `unit`、`from`、`gun` 和 `gunAt`。两辆车从工厂开到各自集结点，之后执行过桥、折返、拆桥和绕行。省略该列表可选用地图中原有的载具。
+- 对手仍会行动。检查失败时先看发令回执、单位 ID 和 `stage`，可在调试运行打开 `includeReplay` 记录实际命令和帧号。若只想看某一时刻，按记录中的 `setup` 开局，在 `inputs` 标注的帧提交同样的 `orders`，再用 `sim.query` 检查单位血量、位置与在途弹头。
+
 ### 读取失败信息
 
 先判断整批 `ok` 和 `passed/total`。逐项查看 `cases[i].stage`、`error`、`commands`、`evidence` 和 `frames`。请求字段、地图版本或起点错误会拒绝整次 RPC。合法请求中的游戏失败按项保留诊断，其余项继续执行。下列故障都包含在示例程序内。
