@@ -345,6 +345,14 @@ impl<'a> Source<'a> {
                         | "retention"
                         | "weathering"
                         | "shoredetail"
+                        | "slopecontrast"
+                        | "sunshadows"
+                        | "airdepth"
+                        | "watermotion"
+                        | "contactfx"
+                        | "detailbudget"
+                        | "croprows"
+                        | "dayoffset"
                 ),
                 "cannot safely replace unknown [{SECTION}] key {key}"
             );

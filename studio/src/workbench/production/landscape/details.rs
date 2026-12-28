@@ -1,4 +1,4 @@
-//! Detail presets only change the seven visual controls. Keep the full
+//! Detail presets only change the thirteen shared values. Keep the full
 //! surface object so that layer names, climate and visibility switches survive.
 use super::*;
 use std::sync::LazyLock;
@@ -14,7 +14,7 @@ const STYLES: [(&str, &str, &str); 4] = [
     (
         "balanced",
         "自然均衡",
-        "恢复七项默认值。每种痕迹按自身时长消退。",
+        "恢复地表和光照默认值。每种痕迹按自身时长消退。",
     ),
     (
         "wetlands",
@@ -33,7 +33,7 @@ const STYLES: [(&str, &str, &str); 4] = [
     ),
 ];
 
-const FIELDS: [(&str, &str, &str); 7] = [
+const FIELDS: [(&str, &str, &str); 13] = [
     (
         "/surface/relief",
         "地表凹凸",
@@ -65,6 +65,36 @@ const FIELDS: [(&str, &str, &str); 7] = [
         "调整弹坑的视觉深度。请同时开启「弹坑与焦痕」。",
     ),
     (
+        "/surface/slopeContrast",
+        "坡面层次",
+        "连贯呈现坡脚、坡顶和顺坡土石。调到 0 可关闭坡面增强。",
+    ),
+    (
+        "/surface/sunShadows",
+        "日照投影",
+        "同一太阳方向照亮建筑与车辆。渐变式阴影随昼夜周期移动。外置太阳滤镜开启时优先使用滤镜。",
+    ),
+    (
+        "/surface/airDepth",
+        "空气透视",
+        "晨雾聚集在低洼河岸和林地。增强会加深远处的朦胧感。",
+    ),
+    (
+        "/surface/waterMotion",
+        "水流细节",
+        "调节绕流、水底亮纹、雨天泥沙与近岸浮冰。流速仍由水流设置决定。",
+    ),
+    (
+        "/surface/contactFx",
+        "接触扬尘",
+        "调整履带和飞行器带起的尘土、泥点与雪沫。对碾树、寻路和战痕时长没有影响。",
+    ),
+    (
+        "/surface/detailBudget",
+        "细节预算",
+        "控制远景和繁忙画面里细节的取舍。高值保留更多水面、空气和地表细节。",
+    ),
+    (
         "/surface/retention",
         "痕迹保留帧数",
         "-1 整局保留，0 按各类痕迹的默认时长，1 至 216000 指定逻辑帧数。",
@@ -73,8 +103,10 @@ const FIELDS: [(&str, &str, &str); 7] = [
 
 impl OptionRow {
     pub(super) fn is_detail(&self) -> bool {
-        matches!(self.key, "/surface/tracks" | "/surface/scars")
-            || FIELDS.iter().any(|(k, _, _)| self.key == *k)
+        matches!(
+            self.key,
+            "/surface/tracks" | "/surface/scars" | "/surface/dayOffset" | "/surface/cropRows"
+        ) || FIELDS.iter().any(|(k, _, _)| self.key == *k)
     }
 }
 
@@ -137,7 +169,7 @@ impl Composer {
                 desc,
                 if title == label { "已选" } else { "套用" },
                 "layers",
-                "只更新下方七项数值，保留天气、DDS 和车辆轨迹、弹坑与焦痕开关。",
+                "保留天气、田垄覆盖、起始时间、DDS 贴图与轨迹和弹坑开关。",
             );
         }
     }

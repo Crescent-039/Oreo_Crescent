@@ -259,6 +259,13 @@ impl Desk {
             true,
         );
         p.button(
+            "land/frontier",
+            "暮色边境",
+            "map",
+            "预览四人地图。沿河分布着村庄、田野和山口，可调日照、四季和水流。",
+            false,
+        );
+        p.button(
             "prod/map-help",
             "操作说明",
             "help",

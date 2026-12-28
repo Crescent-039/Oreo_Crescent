@@ -29,7 +29,19 @@ pub(super) fn antialias(surface: &mut [u8], shape: &mut [u8], width: usize) {
                 };
                 surface[i + 1] = filter(0);
                 shape[i] = filter(1);
-                shape[i + 3] = filter(2);
+                // The second derivative amplifies alternating triangle
+                // pairs. A wider binomial here suppresses diagonal ribs
+                // while leaving the first derivatives of a short rise sharp.
+                // Mirror the two border taps so a tilted plane does not
+                // pick up a bright outline one cell inside the map.
+                let bend = |n: usize| {
+                    let k = n.abs_diff(2);
+                    let hi = len - 1;
+                    u16::from(line[hi.saturating_sub(hi.abs_diff(k))][2])
+                };
+                let sum =
+                    bend(j) + 4 * bend(j + 1) + 6 * bend(j + 2) + 4 * bend(j + 3) + bend(j + 4);
+                shape[i + 3] = ((sum + 8) >> 4) as u8;
             }
         }
     }
@@ -52,6 +64,33 @@ fn tilted_plane_does_not_repeat_a_crest_at_each_cell() {
             let i = 4 * (8 * y + x);
             assert_eq!(&surface[i..i + 4], &[31, 160, 31, 31]);
             assert_eq!(&shape[i..i + 4], &[128, 93, 93, 128]);
+        }
+    }
+}
+
+#[cfg(all(test, tests_render_a_r))]
+#[test]
+fn narrow_contours_keep_their_grade_without_a_double_edge() {
+    for height in [1, 2, 9] {
+        let mut surface = vec![128; 4 * height * 9];
+        let mut shape = surface.clone();
+        for y in 0..height {
+            let mid = (y * 9 + 4) * 4;
+            shape[mid + 3] = 224;
+            surface[mid + 1] = 224;
+        }
+        antialias(&mut surface, &mut shape, 9);
+        for y in 0..height {
+            let line =
+                |v: &[u8], k: usize| (0..9).map(|i| v[(9 * y + i) * 4 + k]).collect::<Vec<_>>();
+            assert_eq!(
+                line(&surface, 1),
+                [128, 128, 128, 152, 176, 152, 128, 128, 128]
+            );
+            assert_eq!(
+                line(&shape, 3),
+                [128, 128, 134, 152, 164, 152, 134, 128, 128]
+            );
         }
     }
 }

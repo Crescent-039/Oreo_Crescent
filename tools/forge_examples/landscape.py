@@ -64,7 +64,7 @@ def demonstrate(call, folder, project):
     schema = call("map.describe")
     presets = schema["surfacePresets"]
     spec = battle(schema["examples"]["watershed"])
-    spec["surface"].update(presets["wetlands"])
+    spec["surface"].update(presets["wetlands"], dayOffset=18, cropRows=62)
     params = dict(name=NAME, base=base, spec=spec, attempts=3)
     # An impossible path must produce diagnostics and no writable draft.
     bad = deepcopy(params)
@@ -125,6 +125,7 @@ def demonstrate(call, folder, project):
     altered = base64.b64decode(changed.pop("base64"), validate=True)
     assert_map(altered, changed["sha256"])
     save(folder, "style", changed)
+    require(changed["report"]["surface"] == style, "An independent surface control changed")
     require(changed["ok"] and changed["sha256"] != digest and target.read_bytes() == raw,
             "Invalid texture proposal or unrequested write")
     # The emitter places the optional section last in this generated fixture.

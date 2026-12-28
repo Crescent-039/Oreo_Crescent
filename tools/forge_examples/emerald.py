@@ -27,13 +27,13 @@ def save(folder, name, value):
         json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def new_project(folder, studio, data, game):
-    source = folder / "Source" / NAME
+def new_project(folder, studio, data, game, *, name=NAME, title="Emerald Valley", plugin_id="valley.map"):
+    source = folder / "Source" / name
     plugin = source / "Plugins/Land"
     plugin.mkdir(parents=True)
-    (source / "mod.ini").write_text("[Mod]\nName=Emerald Valley\nVersion=1.0.0\n", encoding="ascii")
+    (source / "mod.ini").write_text(f"[Mod]\nName={title}\nVersion=1.0.0\n", encoding="ascii")
     (plugin / "plugin.toml").write_text(
-        '[plugin]\nid="valley.map"\nversion="1.0.0"\napi="1.0"\n\n'
+        f'[plugin]\nid="{plugin_id}"\nversion="1.0.0"\napi="1.0"\n\n'
         '[runtime]\nsimulation="logic.lua"\n', encoding="ascii")
     (plugin / "logic.lua").write_text("-- Standard skirmish rules.\n", encoding="ascii")
     work = folder / "Play"
@@ -144,11 +144,14 @@ def playability(call, folder, tx, digest, starts):
     return verified
 
 
-def publish(call, folder, project, tx, digest, original, launch):
+def publish(call, folder, project, tx, digest, original, launch, *, name=NAME):
+    map_id = f"project/{name}.map"
+    file_id = f"Maps/{name}.map"
+
     def commit():
         applied = call("project.apply", tx)
         require(applied["saved"] and applied["transaction"]["revision"] == tx["candidate"] and
-                hashes(project)[FILE] == digest, "Applied map differs from the approved preview")
+                hashes(project)[file_id] == digest, "Applied map differs from the approved preview")
         return applied["transaction"]
 
     receipt = commit()
@@ -161,22 +164,22 @@ def publish(call, folder, project, tx, digest, original, launch):
     save(folder, "build", build)
     ref = dict(id=build["id"])
     package = call("pack.verify", ref)
-    require(build["verified"] and package["verified"] and package["files"][FILE]["sha256"] == digest,
+    require(build["verified"] and package["verified"] and package["files"][file_id]["sha256"] == digest,
             "Package validation did not match the staged map")
     extracted = call("pack.extract", ref)
-    require(extracted["ok"] and hashes(Path(extracted["path"]))[FILE] == digest,
+    require(extracted["ok"] and hashes(Path(extracted["path"]))[file_id] == digest,
             "Extracted map differs from the approved preview")
-    shutil.copyfile(build["path"], folder / (NAME + ".oreopak"))
+    shutil.copyfile(build["path"], folder / (name + ".oreopak"))
     if launch:
-        result = call("pack.play", dict(ref, map=MAP, frames=120))
+        result = call("pack.play", dict(ref, map=map_id, frames=120))
         save(folder, "play", result)
-        require(result["id"] == ref["id"] and result["map"] == MAP
+        require(result["id"] == ref["id"] and result["map"] == map_id
                 and all(result[k] for k in ("ok", "compiled", "healthy", "completed", "framesReached"))
                 and result["report"]["mode"] == "single" and result["report"]["frames"] >= 120
                 and not result["report"]["exit_code"] and not result["probe"]["faults"]
                 and not result["probe"]["disabled"] and not result["script_errors"],
                 "Muted client did not complete the packaged test")
-    require(hashes(project) == {**original, FILE: digest}, "Unexpected project files")
+    require(hashes(project) == {**original, file_id: digest}, "Unexpected project files")
     return ref["id"]
 
 

@@ -94,6 +94,10 @@ pub struct Surface {
     pub water_motion: u8,
     pub contact_fx: u8,
     pub detail_budget: u8,
+    /// Visual cover on flat, green LAT fields. Never adds resource tiles.
+    pub crop_rows: u8,
+    /// Percentage of the solar arc at frame zero. Zero and 100 are noon.
+    pub day_offset: u8,
 }
 
 impl Default for Surface {
@@ -137,6 +141,8 @@ impl Default for Surface {
             water_motion: 76,
             contact_fx: 78,
             detail_budget: 85,
+            crop_rows: 0,
+            day_offset: 0,
         }
     }
 }
@@ -172,6 +178,8 @@ impl Surface {
             self.water_motion,
             self.contact_fx,
             self.detail_budget,
+            self.crop_rows,
+            self.day_offset,
         ]
         .into_iter()
         .any(|v| v > 100)
@@ -298,6 +306,8 @@ impl Surface {
         number!("ContactFX", v.contact_fx);
         number!("ContactFx", v.contact_fx);
         number!("DetailBudget", v.detail_budget);
+        number!("CropRows", v.crop_rows);
+        number!("DayOffset", v.day_offset);
         if let Some(n) = string("Snow") {
             v.snow = Some(n.parse().map_err(|_| "invalid terrain Snow")?);
         }
@@ -365,6 +375,8 @@ impl Surface {
             ("WaterMotion", self.water_motion, defaults.water_motion),
             ("ContactFx", self.contact_fx, defaults.contact_fx),
             ("DetailBudget", self.detail_budget, defaults.detail_budget),
+            ("CropRows", self.crop_rows, defaults.crop_rows),
+            ("DayOffset", self.day_offset, defaults.day_offset),
         ] {
             if value != default {
                 let _ = writeln!(s, "{key}={value}");
@@ -418,6 +430,38 @@ mod tests {
         }
         assert_eq!(Surface::parse(&IniFile::from_str("[Basic]")).unwrap(), None);
     }
+    #[test]
+    fn visual_controls_round_trip_without_requiring_a_day_cycle() {
+        let mut s = Surface::default();
+        s.crop_rows = 79;
+        s.day_offset = 25;
+        s.day_cycle = 0;
+        s.weather = Weather::Sandstorm;
+        let text = s.section().unwrap();
+        assert!(text.contains("CropRows=79"));
+        assert!(text.contains("DayOffset=25"));
+        assert_eq!(
+            Surface::parse(&IniFile::from_str(&text)).unwrap(),
+            Some(s.clone())
+        );
+        let spec = serde_json::to_value(&s).unwrap();
+        assert_eq!(spec["dayOffset"], 25);
+        assert_eq!(spec["cropRows"], 79);
+        for key in [
+            "CropRows",
+            "DayOffset",
+            "ContactFX",
+            "SlopeContrast",
+            "DetailBudget",
+            "SunShadows",
+            "AirDepth",
+            "WaterMotion",
+        ] {
+            let ini = IniFile::from_str(&format!("[OreoTerrain]\nEnabled=yes\n{key}=101\n"));
+            assert!(Surface::parse(&ini).is_err(), "{key}");
+        }
+    }
+
     #[test]
     fn contact_fx_accepts_acronym_and_emits_one_canonical_key() {
         let ini = IniFile::from_str("[OreoTerrain]\nEnabled=yes\nContactFX=0\n");

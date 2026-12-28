@@ -225,6 +225,65 @@ fn desktop_emerald_valley() -> Result<()> {
     wait(|p| p.section == "production" && p.tabs.row_count() == 4);
     act("sub", "maps");
     wait(|p| p.buttons.iter().any(|b| b.key == "land/new"));
+    assert!(
+        w.get_work()
+            .buttons
+            .iter()
+            .any(|b| b.key == "land/frontier")
+    );
+    snapshot(window, "dusk-project")?;
+    act("do", "land/frontier");
+    wait(|p| {
+        p.heading == "暮色边境" && p.has_image && p.actions.iter().any(|b| b.key == "prod/apply")
+    });
+    let frontier = root.join("Maps/DuskFrontier.map");
+    assert!(!frontier.exists());
+    snapshot(window, "dusk-preview")?;
+    act("do", "land/details");
+    wait(|p| {
+        p.rows
+            .iter()
+            .any(|r| r.key == "land/edit//surface/slopeContrast" && r.tag == "100")
+    });
+    snapshot(window, "dusk-details")?;
+    act("select", "land/edit//surface/dayOffset");
+    assert_eq!(w.get_dialog_title(), "起始日照");
+    w.invoke_action("confirm".into(), "75".into());
+    wait(|p| {
+        p.rows
+            .iter()
+            .any(|r| r.key == "land/edit//surface/dayOffset" && r.tag == "75")
+    });
+    assert!(!w.get_work().actions.iter().any(|a| a.key == "prod/apply"));
+    window.dispatch_event(WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(440., 435.),
+        delta_x: 0.,
+        delta_y: -660.,
+    });
+    snapshot(window, "dusk-light")?;
+    act("select", "land/edit//surface/contactFx");
+    assert_eq!(w.get_dialog_title(), "接触扬尘");
+    w.invoke_action("confirm".into(), "61".into());
+    act("do", "land/preview");
+    wait(|p| {
+        p.heading == "暮色边境" && p.has_image && p.actions.iter().any(|b| b.key == "prod/apply")
+    });
+    assert!(!frontier.exists());
+    act("do", "land/options");
+    act("do", "land/layout");
+    wait(|p| p.heading == "生成地形" && p.has_image && p.rows.iter().any(|r| r.key == "land/dusk"));
+    act("select", "land/dusk");
+    wait(|p| p.heading == "暮色边境" && p.has_image);
+    act("do", "land/details");
+    assert!(
+        w.get_work()
+            .rows
+            .iter()
+            .any(|r| r.key == "land/edit//surface/contactFx" && r.tag == "61")
+    );
+    assert!(!frontier.exists());
+    act("do", "land/back");
+    wait(|p| p.buttons.iter().any(|b| b.key == "land/new"));
     act("do", "land/new");
     wait(|p| p.buttons.iter().any(|b| b.key == "land/layout"));
     snapshot(window, "emerald-new")?;

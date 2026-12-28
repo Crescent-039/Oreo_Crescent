@@ -6,7 +6,13 @@
     "craters": 85,
     "retention": 0,
     "weathering": 80,
-    "shoreDetail": 75
+    "shoreDetail": 75,
+    "slopeContrast": 85,
+    "sunShadows": 75,
+    "airDepth": 40,
+    "waterMotion": 76,
+    "contactFx": 78,
+    "detailBudget": 85
   },
   "wetlands": {
     "relief": 62,
@@ -15,7 +21,13 @@
     "craters": 60,
     "retention": 900,
     "weathering": 100,
-    "shoreDetail": 100
+    "shoreDetail": 100,
+    "slopeContrast": 90,
+    "sunShadows": 79,
+    "airDepth": 63,
+    "waterMotion": 100,
+    "contactFx": 72,
+    "detailBudget": 91
   },
   "battlefield": {
     "relief": 92,
@@ -24,7 +36,13 @@
     "craters": 100,
     "retention": -1,
     "weathering": 88,
-    "shoreDetail": 52
+    "shoreDetail": 52,
+    "slopeContrast": 100,
+    "sunShadows": 87,
+    "airDepth": 57,
+    "waterMotion": 62,
+    "contactFx": 100,
+    "detailBudget": 82
   },
   "subtle": {
     "relief": 28,
@@ -33,6 +51,12 @@
     "craters": 35,
     "retention": 300,
     "weathering": 32,
-    "shoreDetail": 30
+    "shoreDetail": 30,
+    "slopeContrast": 55,
+    "sunShadows": 54,
+    "airDepth": 24,
+    "waterMotion": 40,
+    "contactFx": 45,
+    "detailBudget": 53
   }
 }

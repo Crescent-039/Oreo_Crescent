@@ -177,6 +177,8 @@ with connect(studio, data, project) as call:
 
 ### 从基地车开始测试六个起点
 
+[《暮色边境》自动实测](../../tools/forge_examples/dusk.py) 包含四个起点的矿车回款、跨河移动、三阵营船厂出港、三座桥被毁后的绕路与两处坡口的逐格检查。命令与输出见[暮色边境全流程](forge-landscape.md#暮色边境全流程)。
+
 [《翡翠河谷》自动实测](../../tools/forge_examples/emerald.py) 针对六名玩家分别开局。下面的 `checks` 节选用了两个可选生产步骤，完整调用与输出说明见[全流程](forge-landscape.md#翡翠河谷全流程)。
 
 ```json

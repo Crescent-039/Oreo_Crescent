@@ -10,7 +10,7 @@ struct SurfaceParams {
     options:vec4f, // ground autumn, ground spring, splash count, seasonal palette
     homes:array<vec4f,8>,
     splashes:array<vec4f,24>,
-    cover_clock:vec4f, // active ms, fade ms, period ms, reserved
+    cover_clock:vec4f, // active ms, fade ms, period ms, crop rows
     finish:vec4f, // relief, ecology, exposed rock, shallow water
     scars:vec4f, // crater relief, weather interaction, cached solar cast xy
     sun:vec4f, // ground cast xy per height, daylight, grade contrast
@@ -218,6 +218,15 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
         albedo=mix(art,albedo,edge);
     }
 
+    if kind==1u {
+        if geo.cover_clock.w>0. && edges.b>0.61 {
+            albedo=farmland(albedo,absolute,edges.b,grass,soil,snow_albedo,
+                            vec4f(rain,snow,paths,beach),vec3f(cloud,speck,warp.x));
+        }
+        if geo.sun.w>0. && shape.b>0.01 && signed.y>0.75 {
+            albedo=passage(albedo,absolute,shape.b,soil,stone,snow,rain,warp,rise,signed.y);
+        }
+    }
     albedo=hillside(albedo,rise,bend,absolute,kind,snow,soil,stone,warp,lod);
 
     let survey=deposit(p,kind,(input.fx_flags>>24u)&31u,absolute,d);

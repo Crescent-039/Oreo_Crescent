@@ -178,6 +178,7 @@ fn uniforms(
         u[atmosphere::COVER_CLOCK..atmosphere::DETAILS].copy_from_slice(&cover.clock_uniform());
     }
     let pct = |v: u8| f32::from(v) * 0.01;
+    u[atmosphere::COVER_CLOCK + 3] = pct(s.crop_rows);
     u[atmosphere::DETAILS..atmosphere::SUN - 2].copy_from_slice(&[
         pct(s.relief),
         pct(s.ecology),

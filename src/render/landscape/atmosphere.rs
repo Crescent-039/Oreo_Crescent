@@ -16,10 +16,8 @@ pub(super) const FLOATS: usize = TRANSIT + super::transit::FLOATS;
 // Cached ground colour depends only on this bin and the other weather
 // keys. Moving crowns and cast silhouettes follow the continuous arc.
 pub(super) fn sun_step(s: &Surface, frame: u32) -> u32 {
-    if s.day_cycle == 0 {
-        return 0;
-    }
-    ((u64::from(frame % s.day_cycle) * 256) / u64::from(s.day_cycle)) as u32
+    let (step, period) = solar_phase(s, frame);
+    (step * 256 / period) as u32
 }
 
 fn cast(arc: f32) -> [f32; 2] {
@@ -31,12 +29,18 @@ fn cast(arc: f32) -> [f32; 2] {
     ]
 }
 
+// Keep the sub-frame part of authored offsets even for short day cycles.
+// A fixed sun needs no separate renderer or additional simulation clock.
+fn solar_phase(s: &Surface, frame: u32) -> (u64, u64) {
+    let length = u64::from(s.day_cycle.max(1));
+    let period = 100 * length;
+    let time = 100 * (u64::from(frame) % length) + u64::from(s.day_offset) * length;
+    (time % period, period)
+}
+
 fn solar_arc(s: &Surface, frame: u32) -> f32 {
-    if s.day_cycle > 0 {
-        (frame % s.day_cycle) as f32 * std::f32::consts::TAU / s.day_cycle as f32
-    } else {
-        0.
-    }
+    let (step, period) = solar_phase(s, frame);
+    (step as f64 * std::f64::consts::TAU / period as f64) as f32
 }
 
 // Shared cast vector for the renderer, independent of the draw order.
@@ -284,6 +288,28 @@ impl WeatherFrame {
 #[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::*;
+    #[test]
+    fn authored_solar_phase_pins_daylight_and_never_drifts_at_wrap() {
+        let mut s = Surface {
+            day_cycle: 0,
+            day_offset: 75,
+            ..Default::default()
+        };
+        assert_eq!(sun_step(&s, 0), 192);
+        assert_eq!(sun_step(&s, u32::MAX), 192);
+        assert_eq!(sunlight(&s, 0), sunlight(&s, u32::MAX));
+        s.day_cycle = 8192;
+        assert_eq!(sun_step(&s, 2048), 0);
+        assert_eq!(sun_step(&s, 2047), 255);
+        assert_eq!(sun_step(&s, 8192), 192);
+        s.day_offset = 100;
+        assert_eq!(sun_step(&s, 0), 0);
+        s.day_cycle = 241;
+        for t in [0, 34, 91, 162, 240, u32::MAX - 241] {
+            assert_eq!(sun_step(&s, t), sun_step(&s, t + 241));
+            assert_eq!(solar_arc(&s, t), solar_arc(&s, t + 241));
+        }
+    }
     #[test]
     fn day_shadow_reverses_and_cached_grade_has_identical_solar_bins() {
         let s = Surface {

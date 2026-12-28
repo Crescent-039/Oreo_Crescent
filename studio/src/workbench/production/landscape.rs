@@ -2,6 +2,8 @@
 //! and project transaction. Never send a hand-edited INI to the backend.
 use super::*;
 mod details;
+mod layouts;
+use layouts::Layout;
 
 const BIOMES: [(&str, &str, &str); 5] = [
     ("meadow", "草甸河谷", "黄绿草层、林地和裸露泥土"),
@@ -10,13 +12,14 @@ const BIOMES: [(&str, &str, &str); 5] = [
     ("badlands", "风蚀荒原", "干燥黄土与红褐色碎石"),
     ("volcanic", "熔岩山地", "冷却玄武岩和不规则的熔岩裂隙"),
 ];
-const WEATHER: [(&str, &str); 6] = [
+const WEATHER: [(&str, &str); 7] = [
     ("clear", "晴朗"),
     ("rain", "渐雨"),
     ("snow", "积雪"),
     ("seasons", "四季循环"),
     ("storm", "暴风雨"),
     ("blizzard", "暴风雪"),
+    ("sandstorm", "沙尘暴"),
 ];
 
 #[derive(Default)]
@@ -34,7 +37,8 @@ pub(in super::super) struct Composer {
     custom_rocks: Option<u64>,
     paused_surface: Option<Value>,
     paused_river: Option<Value>,
-    other_layout: Option<Box<Composer>>,
+    layout: Layout,
+    shelved: std::collections::BTreeMap<Layout, Composer>,
 }
 
 struct OptionRow {
@@ -54,45 +58,6 @@ impl OptionRow {
 impl Composer {
     fn authored(&self) -> bool {
         !self.existing() && self.draft["starts"].is_array()
-    }
-
-    /// Keep both drafts while switching. An authored layout has absolute
-    /// shores, start markers and route predicates that should move together.
-    fn switch_layout(d: &mut Desk) -> Result<()> {
-        ensure!(!d.composer.existing(), "已有地图仅支持更换地表。");
-        let mut next = if let Some(previous) = d.composer.other_layout.take() {
-            *previous
-        } else {
-            let draft: Value =
-                serde_json::from_str(include_str!("../../../../examples/forge/maps/emerald.json"))?;
-            let maps = arr(&d.index()["maps"]);
-            let name = (0..=maps.len())
-                .map(|n| {
-                    if n == 0 {
-                        "EmeraldValley".to_owned()
-                    } else {
-                        format!("EmeraldValley{n:02}")
-                    }
-                })
-                .find(|name| {
-                    !maps
-                        .iter()
-                        .any(|m| s(m).eq_ignore_ascii_case(&format!("{name}.map")))
-                })
-                .context("请指定新文件名。")?;
-            Self {
-                custom_trees: draft["landform"]["trees"].as_u64(),
-                custom_rocks: draft["landform"]["rocks"].as_u64(),
-                attempts: 1,
-                draft,
-                name,
-                base: d.base().into(),
-                ..Self::default()
-            }
-        };
-        next.other_layout = Some(Box::new(std::mem::take(&mut d.composer)));
-        d.composer = next;
-        Ok(())
     }
 
     fn create(d: &Desk, existing: bool) -> Result<Self> {
@@ -388,7 +353,7 @@ impl Composer {
                 "weather",
                 "天气",
                 w.into(),
-                "依次切换晴朗、降雨、积雪、四季、暴风雨与暴风雪。极端天气会增强树木摆动。",
+                "依次切换晴朗、降雨、积雪、四季、暴风雨、暴风雪与沙尘暴。极端天气会增强树木摆动。",
                 None,
             );
             for (k, label, min, max, default, tip) in [
@@ -510,7 +475,23 @@ impl Composer {
                     0,
                     216000,
                     0,
-                    "一昼夜的模拟帧数，240 至 216000。0 关闭。与已有滤镜可叠加。",
+                    "一昼夜需要 240 至 216000 帧。设为 0 时，光照停在起始时刻。",
+                ),
+                (
+                    "/surface/dayOffset",
+                    "起始日照",
+                    0,
+                    100,
+                    0,
+                    "0 为正午，25 为日落，50 为午夜，75 为日出。昼夜周期设为 0 时锁定在选定时刻。",
+                ),
+                (
+                    "/surface/cropRows",
+                    "田垄覆盖",
+                    0,
+                    100,
+                    0,
+                    "在长宽各至少 5 格、平坦方整的绿色 LAT 地块描画田垄。春季返青，夏季成穗，秋季留茬，冬季覆雪。0 保留草地，不影响寻路或资源。",
                 ),
                 (
                     "/surface/wear",
@@ -682,11 +663,11 @@ impl Desk {
             if existing {
                 "地表换肤"
             } else if c.authored() {
-                "翡翠河谷"
+                s(&c.draft["name"])
             } else {
                 "生成地形"
             },
-            "LANDSCAPE   /   08",
+            "LANDSCAPE   /   16",
             &format!("Maps/{}.map", c.name),
         );
         if !c.details && c.draft["surface"].is_object() {
@@ -694,7 +675,7 @@ impl Desk {
                 "land/details",
                 "地表细节",
                 "layers",
-                "套用细节预设，单独调整坡面、浅滩、积水和战斗痕迹。",
+                "调整坡面、日照、空气、水流、接触效果和细节预算。",
                 false,
             );
         }
@@ -727,7 +708,7 @@ impl Desk {
                     "翡翠河谷"
                 },
                 "map",
-                "切换 300 × 300 的六人地图。两条支流、三座可破坏桥梁与四季林地。两个草稿分别保留。",
+                "切换后可以继续调整之前的草稿。每套布局独立保留。",
                 c.authored(),
             );
         }
@@ -754,7 +735,18 @@ impl Desk {
                 );
             }
         } else {
-            p.list("选择地表风格", "选择风格", "选定一种地表后生成预览。");
+            p.list(
+                if existing {
+                    "选择地表风格"
+                } else {
+                    "布局与地表风格"
+                },
+                "选择风格",
+                "选定一种地表后生成预览。",
+            );
+            if !existing {
+                c.other_example(self, p);
+            }
             for (id, title, desc) in BIOMES {
                 p.row(
                     self,
@@ -870,8 +862,13 @@ impl Desk {
             );
             if c.authored() {
                 p.fact(
-                    "翡翠河谷",
-                    "6 人 · 300 × 300",
+                    s(&c.draft["name"]),
+                    &format!(
+                        "{} 人 · {} × {}",
+                        int(&c.draft["players"]),
+                        int(&c.draft["size"][0]),
+                        int(&c.draft["size"][1])
+                    ),
                     "起点、三座桥和港口位置与路线检查绑定。自由布局可自定义尺寸。",
                 );
             } else {
@@ -992,10 +989,17 @@ impl Studio {
             "preset" => {
                 d.composer.apply_detail_preset(arg)?;
                 d.mark_dirty(w);
-                w.set_feedback("已更新七项细节。请重新预览，确认后再写入。".into());
+                w.set_feedback("已更新地表细节。请重新预览，确认后再写入。".into());
             }
-            "layout" => {
-                Composer::switch_layout(d)?;
+            "layout" | "dusk" | "valley" | "frontier" => {
+                if k == "frontier" {
+                    d.composer = Composer::create(d, false)?;
+                }
+                match k {
+                    "layout" => Composer::switch_layout(d)?,
+                    "valley" => Composer::switch_to(d, Layout::Valley)?,
+                    _ => Composer::switch_to(d, Layout::Frontier)?,
+                }
                 d.mark_dirty(w);
                 w.invoke_desk_first();
                 d.preview_terrain(w)?;
@@ -1115,6 +1119,39 @@ mod tests {
     }
 
     #[test]
+    fn dusk_keeps_three_separate_drafts_and_authored_fields() {
+        let mut d = maps();
+        d.composer = Composer::create(&d, false).unwrap();
+        d.composer.update("/players", "5").unwrap();
+        Composer::switch_to(&mut d, Layout::Frontier).unwrap();
+        let req = d.composer.request("rev1").unwrap();
+        assert_eq!(req["name"], "DuskFrontier");
+        let authored: Value =
+            serde_json::from_str(include_str!("../../../../examples/forge/maps/dusk.json"))
+                .unwrap();
+        assert_eq!(req["spec"], authored);
+        assert_eq!(req["attempts"], 1);
+        assert!(d.composer.update("/size/1", "160").is_err());
+        d.composer.update("/surface/cropRows", "69").unwrap();
+        d.composer.update("/surface/dayOffset", "73").unwrap();
+        d.composer.apply_detail_preset("wetlands").unwrap();
+        assert_eq!(d.composer.draft["surface"]["cropRows"], 69);
+        assert_eq!(d.composer.draft["surface"]["dayOffset"], 73);
+        d.composer.update("/surface/slopeContrast", "13").unwrap();
+        Composer::switch_to(&mut d, Layout::Valley).unwrap();
+        d.composer.update("/surface/sunShadows", "44").unwrap();
+        for _ in 0..3 {
+            Composer::switch_to(&mut d, Layout::Frontier).unwrap();
+            assert_eq!(d.composer.draft["surface"]["slopeContrast"], 13);
+            assert_eq!(d.composer.shelved.len(), 2);
+            Composer::switch_layout(&mut d).unwrap();
+            assert_eq!(d.composer.draft["players"], 5);
+            Composer::switch_layout(&mut d).unwrap();
+            assert_eq!(d.composer.draft["surface"]["sunShadows"], 44);
+        }
+    }
+
+    #[test]
     fn preview_and_preset_changes_keep_explicit_choices() {
         let d = maps();
         let mut c = Composer::create(&d, false).unwrap();
@@ -1163,20 +1200,42 @@ mod tests {
                 "land/preset/subtle"
             ]
         );
-        assert_eq!(keys.len(), 4 + 7 + 2);
-        assert!(keys.contains(&"land/edit//surface/retention"));
-        assert!(keys.contains(&"land/edit//surface/shoreDetail"));
-        assert!(keys.contains(&"land/edit//surface/tracks"));
+        let preset: Value = serde_json::from_str(include_str!(
+            "../../../../examples/forge/surface-details.json"
+        ))
+        .unwrap();
+        let fields = preset["balanced"].as_object().unwrap();
+        assert_eq!(fields.len(), 13);
+        let independent = ["tracks", "scars", "dayOffset", "cropRows"];
+        assert_eq!(keys.len(), 4 + fields.len() + independent.len());
+        for k in fields.keys().map(String::as_str).chain(independent) {
+            let path = format!("land/edit//surface/{k}");
+            assert_eq!(
+                keys.iter().filter(|p| **p == path.as_str()).count(),
+                1,
+                "{k}"
+            );
+        }
         let c = &mut d.composer;
         let initial = c.draft["landform"].clone();
         c.update("/surface/tracks", "").unwrap();
         c.update("/surface/scars", "").unwrap();
+        c.update("/surface/dayOffset", "59").unwrap();
+        c.update("/surface/cropRows", "73").unwrap();
         c.apply_detail_preset(keys[2].strip_prefix("land/preset/").unwrap())
             .unwrap();
         let request = c.request("rev1").unwrap();
         assert_eq!(request["spec"]["surface"]["retention"], -1);
         assert_eq!(request["spec"]["surface"]["tracks"], false);
         assert_eq!(request["spec"]["surface"]["scars"], false);
+        assert_eq!(request["spec"]["surface"]["dayOffset"], 59);
+        assert_eq!(request["spec"]["surface"]["cropRows"], 73);
+        for k in fields.keys() {
+            assert_eq!(
+                request["spec"]["surface"][k], preset["battlefield"][k],
+                "{k}"
+            );
+        }
         assert_eq!(request["spec"]["landform"], initial);
         for key in [
             "relief",
@@ -1185,6 +1244,14 @@ mod tests {
             "craters",
             "weathering",
             "shoreDetail",
+            "slopeContrast",
+            "sunShadows",
+            "airDepth",
+            "waterMotion",
+            "contactFx",
+            "detailBudget",
+            "cropRows",
+            "dayOffset",
         ] {
             let path = format!("/surface/{key}");
             c.update(&path, "100").unwrap();

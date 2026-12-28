@@ -396,6 +396,67 @@ fn surfaces_are_optional_bounded_and_round_trip() -> Result<()> {
 }
 
 #[test]
+#[ignore = "needs stock digital game data via OREO_FORGE_TEST_DATA"]
+fn dusk_layout_checks_routes_in_the_real_theater() -> Result<()> {
+    let path =
+        PathBuf::from(std::env::var_os("OREO_FORGE_TEST_DATA").context("missing stock data")?);
+    let spec = describe()["examples"]["dusk"].clone();
+    let (raw, report) = generate_with_data(&spec, Some(&path))?;
+    assert!(report["ok"] == true, "{}", report["issues"]);
+    assert_eq!(report["players"], 4);
+    assert_eq!(report["routes"].as_array().unwrap().len(), 6);
+    assert_eq!(report["economy"]["oreSpread"], 0);
+    assert_eq!(
+        report["economy"]["buildableMax"],
+        report["economy"]["buildableMin"]
+    );
+    let paths = report["paths"].as_array().unwrap();
+    assert_eq!(
+        paths
+            .iter()
+            .filter(|p| p["bridgeCells"].as_u64().unwrap_or(0) > 0)
+            .count(),
+        3
+    );
+    assert_eq!(paths.iter().filter(|p| p["sea"] == true).count(), 2);
+    assert_eq!(
+        paths
+            .iter()
+            .filter(|p| p["slopeCells"].as_u64().unwrap_or(0) >= 4 && p["steps"] == 8)
+            .count(),
+        4
+    );
+    assert_eq!(report["surface"]["dayOffset"], spec["surface"]["dayOffset"]);
+    assert_eq!(report["surface"]["cropRows"], spec["surface"]["cropRows"]);
+    assert_eq!(generate_with_data(&spec, Some(&path))?.0, raw);
+
+    // Altering the farm treatment, sun and slope contrast must not
+    // redistribute the mines, change the starting cells or close a pass.
+    let mut plain = spec;
+    plain["surface"]["cropRows"] = json!(0);
+    plain["surface"]["slopeContrast"] = json!(0);
+    plain["surface"]["dayOffset"] = json!(50);
+    let (night, other) = generate_with_data(&plain, Some(&path))?;
+    assert_ne!(raw, night);
+    for key in ["routes", "paths", "economy", "starts", "items"] {
+        assert_eq!(report[key], other[key], "{key}");
+    }
+    let before = std::str::from_utf8(&raw)?
+        .split_once("[OreoTerrain]")
+        .context("terrain")?
+        .0;
+    let after = std::str::from_utf8(&night)?
+        .split_once("[OreoTerrain]")
+        .context("terrain")?
+        .0;
+    assert!(
+        before == after,
+        "Visual controls affected physical map data"
+    );
+    Ok(())
+}
+
+#[test]
 fn surface_presets_are_complete_visual_only_and_bounded() -> Result<()> {
     let schema = describe();
     let presets = schema["surfacePresets"]
@@ -410,6 +471,12 @@ fn surface_presets_are_complete_visual_only_and_bounded() -> Result<()> {
         "retention",
         "weathering",
         "shoreDetail",
+        "slopeContrast",
+        "sunShadows",
+        "airDepth",
+        "waterMotion",
+        "contactFx",
+        "detailBudget",
     ];
     let mut spec = flat();
     let (_, original) = generate(&spec)?;
@@ -447,6 +514,9 @@ fn surface_presets_are_complete_visual_only_and_bounded() -> Result<()> {
         json!({"retention": 0.5}),
         json!({"weathering": "low"}),
         json!({"craters": null}),
+        json!({"dayOffset": 101}),
+        json!({"cropRows": -1}),
+        json!({"airDepth": "67"}),
     ] {
         spec["surface"] = invalid;
         assert!(recipe(&spec).is_err());

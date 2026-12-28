@@ -9,6 +9,8 @@ use crate::rules::terrain_rules::LandType;
 // Values are shared with landscape.wgsl. No "special" terrain is repainted
 // simply because its gameplay land type happens to be Clear.
 mod habitat;
+mod parcels;
+mod passes;
 mod slopes;
 mod trails;
 const PRESERVE: u8 = 0;
@@ -27,6 +29,9 @@ struct GroundSample {
     slope: u8,
     rough: u8,
     vegetation: u8,
+    pass: u8,
+    parcel: u8,
+    cap: bool,
     mapped: bool,
     blocked: bool,
     bridge: bool,
@@ -120,6 +125,11 @@ fn classify(c: &ResolvedTerrainCell, ids: &TileIds, water: WaterTiles, name: &st
         slope: c.slope_type,
         rough,
         vegetation,
+        pass: 0,
+        parcel: 0,
+        cap: ids.slope_set_pieces >= 0
+            && tile >= ids.slope_set_pieces
+            && tile - ids.slope_set_pieces < 10,
         mapped: true,
         // A low deck keeps the original water or sand tile underneath.
         // Save a separate exclusion, without cutting the flow field in half.
@@ -401,12 +411,29 @@ pub(super) fn build(
             .tileset_index
             .and_then(|i| names.get(usize::from(i)))
             .map_or("", String::as_str);
-        let cell = classify(c, &ids, water, name);
+        let mut cell = classify(c, &ids, water, name);
+        if style.crop_rows > 0
+            && cell.kind == GROUND
+            && cell.slope == 0
+            && ids.is_green_lat(c.final_tile_index)
+            && !cell.bridge
+            && !cell.cap
+        {
+            cell.parcel = parcels::CANDIDATE;
+        }
         let i = usize::from(c.ry) * w + usize::from(c.rx);
         if let Some(dest) = cells.get_mut(i) {
             *dest = cell;
             counts[cell.kind as usize] += 1;
         }
+    }
+    let fields = if style.crop_rows > 0 {
+        parcels::prepare(&mut cells, w)
+    } else {
+        0
+    };
+    if style.slope_contrast > 0 {
+        passes::mark(&mut cells, w);
     }
     let coast = coastline(&cells, w);
     let roads = distance(&cells, w, |k| k == ROAD || k == DIRT || k == PAVEMENT);
@@ -417,9 +444,21 @@ pub(super) fn build(
     for (i, c) in cells.iter().enumerate() {
         let [dy, shore, terminal, bend, dx] = shape_at(&cells, &coast, w, i);
         let level = (128 + c.height).clamp(0, 255) as u8;
-        shape[i * 4..i * 4 + 4].copy_from_slice(&[dy, shore, terminal, bend]);
+        // Road ends and off-road passes are disjoint. Reserve a two-cell
+        // apron around road strips to avoid tinting through their curbs.
+        let cut = if roads[i] > 200 { c.pass } else { 0 };
+        shape[i * 4..i * 4 + 4].copy_from_slice(&[dy, shore, terminal.max(cut), bend]);
         surface[i * 4..i * 4 + 4].copy_from_slice(&[level, dx, c.rough, c.kind]);
-        margins[i * 4..i * 4 + 4].copy_from_slice(&[coast[i], roads[i], c.vegetation, natural[i]]);
+        // Only the material blend uses this compressed range. Natural
+        // woodland density still sees its original vegetation value.
+        let cover = if style.crop_rows == 0 {
+            c.vegetation
+        } else if c.parcel != 0 {
+            c.parcel
+        } else {
+            c.vegetation.min(149)
+        };
+        margins[i * 4..i * 4 + 4].copy_from_slice(&[coast[i], roads[i], cover, natural[i]]);
     }
     if style.wear > 0 {
         trails::join_trails(&cells, w, shape, margins);
@@ -428,6 +467,13 @@ pub(super) fn build(
     project(&mut data, &cells, w);
     if planes(style) == 4 {
         habitat::extend(&mut data, &cells, &coast, &roads, w, style);
+        if style.forest > 0 && style.slope_contrast > 0 {
+            passes::clear_sight(&cells, w, &mut data[w * h * 12..]);
+        }
+    }
+    if log::log_enabled!(log::Level::Debug) {
+        let throats = cells.iter().filter(|c| c.pass == 255).count();
+        log::debug!("Landscape accents: {fields} field cells, {throats} ramp lanes");
     }
     log::info!(
         "Landscape map {w}x{h} [protected,ground,rock,road,shore,water,paved,dirt] {counts:?}"

@@ -269,6 +269,50 @@ fn paused_layers_are_retained_and_can_be_applied_again() -> Result<()> {
 }
 
 #[test]
+fn every_emitted_setting_is_safe_to_resurface_pause_and_restore() -> Result<()> {
+    // Exercise keys that section() would omit at their default values.
+    // A newly added numeric control must survive both sides of Studio's
+    // byte-preserving editor, even if none of the presets uses it yet.
+    let mut style = serde_json::to_value(Surface::default())?;
+    for (name, value) in style.as_object_mut().unwrap() {
+        if !value.is_number() {
+            continue;
+        }
+        *value = match name.as_str() {
+            "dayCycle" | "period" => json!(1836),
+            "scale" => json!(105),
+            "seed" => json!(792),
+            _ if *value == 1 => json!(2),
+            _ => json!(1),
+        };
+    }
+    style["weather"] = json!("sandstorm");
+    style["snow"] = json!(6);
+    style["layers"] = json!({"base":"Base.dds", "rock":"Rock.dds",
+                             "soil":"Soil.dds", "snow":"Snow.dds"});
+    let mut raw = generate(&example())?.0;
+    let prefix = raw.len();
+    let surface: Surface = serde_json::from_value(style.clone())?;
+    raw.extend_from_slice(surface.section().map_err(|e| anyhow!(e))?.as_bytes());
+    let source = image_with(raw.clone())?;
+    let off = existing(&source, json!({"surface":null}), "surface")?;
+    assert_eq!(off.report["pausedSurface"], style);
+    let restored = existing(&image_with(off.bytes)?, json!({"surface":style}), "surface")?;
+    assert_eq!(restored.report["surface"], style);
+    assert!(restored.bytes[..prefix] == raw[..prefix]);
+    style["slopeContrast"] = json!(0);
+    style["cropRows"] = json!(85);
+    style["dayOffset"] = json!(75);
+    let edited = existing(&source, json!({"surface":style}), "surface")?;
+    assert_eq!(edited.report["surface"], style);
+    assert!(edited.bytes[..prefix] == raw[..prefix]);
+    let mut unknown = edited.bytes;
+    unknown.extend_from_slice(b"SunShadowsExtra=39\n");
+    assert!(existing(&image_with(unknown)?, json!({"surface":null}), "surface").is_err());
+    Ok(())
+}
+
+#[test]
 fn surface_grid_limit_uses_resolved_coordinates() -> Result<()> {
     let (bytes, _) = generate(&example())?;
     let mut map = MapFile::from_bytes(&bytes)?;
