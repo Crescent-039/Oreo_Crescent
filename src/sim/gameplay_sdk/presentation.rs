@@ -69,6 +69,7 @@ pub struct Intent {
 struct Output {
     nodes: Vec<Widget>,
     intent: Option<Intent>,
+    scene: Option<super::scene::Scene>,
     voice: Option<String>,
     #[serde(default)]
     watch: Vec<String>,
@@ -88,6 +89,9 @@ fn binding_name(b: &str) -> bool {
 
 fn parsed(text: &str) -> Result<Output, String> {
     let result: Output = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if let Some(scene) = &result.scene {
+        scene.validate()?;
+    }
     if result.nodes.len() > 128 {
         return Err("more than 128 widgets".into());
     }
@@ -204,6 +208,7 @@ pub struct Hud {
     pub id: String,
     vm: Option<PresentationLua>,
     signals: Signals,
+    scene: Option<super::scene::Scene>,
     voice: Option<String>,
 }
 
@@ -269,6 +274,7 @@ impl Hud {
             id: id.to_owned(),
             vm: active.then_some(vm),
             voice: None,
+            scene: None,
             signals: Signals {
                 fields: output.watch.into_iter().map(|name| (name, None)).collect(),
                 interval: output.interval,
@@ -282,6 +288,9 @@ impl Hud {
     /// None means no change. An empty string stops this HUD's previous line.
     pub fn take_voice(&mut self) -> Option<String> {
         self.voice.take()
+    }
+    pub fn take_scene(&mut self) -> Option<super::scene::Scene> {
+        self.scene.take()
     }
     /// Presentation-only updates have no path to the command outbox. Errors
     /// quarantine the subscription and keep the last valid layout clickable.
@@ -339,6 +348,9 @@ impl Hud {
                             .position(|w| w.id == edit.id)
                             .expect("checked above");
                         self.widgets[index] = edit;
+                    }
+                    if let Some(shot) = output.scene {
+                        self.scene = Some(shot);
                     }
                     if let Some(line) = output.voice {
                         self.voice = Some(line)

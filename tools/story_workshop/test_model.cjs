@@ -109,10 +109,43 @@ test('similarly named objectives in another project have no station dependencies
 });
 test('a tracked objective supports waypoint zero and missing map points are diagnosed',()=>{
   const p=fresh(),g=p.goals.hud.goals[0];
-  const metadata={points:Object.fromEntries(Array.from({length:10},(_,i)=>[i,[7,3]]))};
+  const metadata={points:Object.fromEntries(Array.from({length:14},(_,i)=>[i,[7,3]]))};
   g.waypoint=0;assert.deepEqual(s.lint(p,null,metadata),[]);
   g.waypoint=34;
   assert(s.lint(p,null,metadata).some(e=>e.id===g.id&&e.tab==='goals'&&!e.warn));
   delete g.waypoint;
   assert.deepEqual(s.lint(p,null,metadata),[]);
+});
+test('director tracks accept the shipped cuts, live fallback and presets',()=>{
+  const p=fresh(), shots=p.radio.hud.nodes.filter(n=>n.shot);
+  assert.equal(shots.length,7);
+  assert.equal(shots.filter(n=>n.shot.mode==='movie').length,4);
+  assert.equal(shots[1].shot.camera[0].subject,1);
+  const end=shots[3].shot.camera.at(-1);
+  assert.equal(end.waypoint,4);
+  assert.equal(end.playerZoom,true);
+  assert.deepEqual(s.shotIssues(shots[4],p.radio.hud.skies),[]);
+  assert.equal(shots.at(-1).shot.mode,'radio');
+});
+test('bad track data cannot silently reach an export',()=>{
+  const n=fresh().radio.hud.nodes[0];
+  for (const shot of [
+    {camera:[{at:7,waypoint:0}]},{camera:[{at:0,waypoint:4,subject:5}]},
+    {camera:[{at:0,waypoint:2},{at:0,waypoint:2}]},
+    {weather:[{at:0},{at:127}]},{weather:[{at:0,ambient:-1}]},
+    {weather:[{at:0,args:{pulse:155}}]}, {weather:[{at:0,sky:'off'}]},
+    {mode:'radio'}, {mode:'guide'}, {filter:'../scene.wgsl'},
+    {frames:0}, {frames:5401}, {mode:'weird'}, {weather:new Array(65).fill({at:0})},
+  ])assert.ok(s.shotIssues({...n,shot:{...n.shot,...shot}}).length,JSON.stringify(shot));
+  assert.ok(s.shotIssues(n,{}, {0:[1,1]}).some(x=>x.includes('路径点')));
+});
+test('retiming dense bursts never collapses consecutive keys',()=>{
+  const shot=fresh().radio.hud.nodes[0].shot;
+  const copy=s.clone(shot);
+  assert.equal(s.retimeShot(shot,3),false);assert.deepEqual(shot,copy);
+  assert.equal(s.retimeShot(shot,24),true);
+  for(const track of [shot.camera,shot.weather]){
+    assert.equal(track[0].at,0);assert.equal(track.at(-1).at,24);
+    for(let i=1;i<track.length;i++)assert.ok(track[i].at>track[i-1].at);
+  }
 });

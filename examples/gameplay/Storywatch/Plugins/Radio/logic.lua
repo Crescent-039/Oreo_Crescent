@@ -52,6 +52,29 @@ local function validate()
             assert(int(shot.waypoint,0,2147483647) and (not shot.speed or int(shot.speed,0,4)),
                 "invalid camera at "..n.id)
         end
+        if n.shot then
+            local s=n.shot
+            assert(not n.camera and (op=="line" or op=="card" or op=="choice"),"duplicate or invisible shot at "..n.id)
+            assert(s.mode=="radio" or s.mode=="guide" or (s.mode=="movie" and op~="choice"),"bad shot mode at "..n.id)
+            local length=s.frames or n.frames or 90
+            assert(int(length,1,5400) and not (s.mode=="radio" and s.camera),"bad shot at "..n.id)
+            for _,track in ipairs({"camera","weather"}) do
+                local keys=s[track]
+                if keys then
+                    assert(int(#keys,1,64) and keys[1].at==0,"expected 1..64 keys from frame zero at "..n.id)
+                    local last=-1
+                    for _,k in ipairs(keys) do
+                        assert(int(k.at,last+1,length),"invalid key time at "..n.id)
+                        last=k.at
+                        if track=="camera" then
+                            assert(int(k.waypoint,0,2147483647) and (not k.subject or int(k.subject,1,4)),"invalid subject or waypoint at "..n.id)
+                        elseif k.sky then
+                            assert(key(k.sky) and book.skies and book.skies[k.sky],"unknown sky at "..n.id)
+                        end
+                    end
+                end
+            end
+        end
         if op~="choice" and op~="end" then index(n.next) end
         if op=="line" or op=="choice" then
             assert(cast[n.who] and label(n.text,60),"invalid speaker or dialogue at "..n.id)
@@ -101,13 +124,14 @@ local function show(i)
     if n and n.op~="card" then record(i) end
     for j,v in ipairs(history) do View.set("log"..j,v) end
     ticket=ticket%268435454+1
+    View.set("started",vera.frame())
     View.set("serial",ticket)
     View.set("page",i)
     View.set("endTick",n and (n.op=="choice" or n.op=="card") and due or 0)
     View.set("timed",n and n.op=="choice" and n.frames and 1 or 0)
     View.set("active",i>0 and 1 or 0)
     if n then
-        if n.camera then
+        if n.camera and not (n.shot and n.shot.camera) then
             local path=n.camera
             local point=vera.waypoint(path.waypoint)
             local _,rc=vera.action(path.speed and "CenterCamera" or "JumpCamera",point,{value=path.speed or 0})
@@ -210,8 +234,8 @@ Commands.register("read",{min=8,max=2147483647},function(e)
     if n.op=="choice" then
         if not n.options[action] then return false end
         choose(n,action)
-    elseif n.op=="card" and not n.required and action==0 then
-        advance(n.next,false)
+    elseif n.op=="card" and not n.required and (action==0 or action==4) then
+        advance(n.next,action==4)
     elseif n.op=="line" and (action==0 or (action==4 and not n.required)) then
         advance(n.next,action==4)
     else
@@ -241,6 +265,11 @@ Plugin.provide("interrupt",function(id)
     running=false
     if id then table.insert(queue,1,id) end
     advance()
+    return true
+end)
+Plugin.provide("subject",function(binding)
+    assert(int(binding.slot,1,4) and int(binding.unit,0,0x7fffffffffffffff),"invalid shot subject")
+    View.set("subject"..binding.slot,binding.unit)
     return true
 end)
 Plugin.provide("signal",function(name)

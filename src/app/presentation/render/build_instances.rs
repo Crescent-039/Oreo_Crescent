@@ -644,7 +644,8 @@ pub(super) fn build_world_instances(
     // Selection is read by its existing presentation producer; only parents
     // admitted by the Display/body plan receive commands. Native6D913C and
     //6D9153 run in that parent's slot, before its body at6D916C.
-    if let Some(palette) = bracket_palette {
+    let movie = match_state.match_presentation.story.movie();
+    if let Some(palette) = bracket_palette.filter(|_| !movie) {
         let camera = super::tactical_surface_line_viewport(
             platform,
             renderer,
@@ -688,7 +689,7 @@ pub(super) fn build_world_instances(
         sw,
         sh,
     );
-    if let (Some(sim), Some(frame), Some(overlay)) = (
+    if !movie && let (Some(sim), Some(frame), Some(overlay)) = (
         match_state
             .sim_runtime
             .presentation()
@@ -1218,7 +1219,7 @@ pub(super) fn build_world_instances(
         match_state.sim_runtime.presentation(),
         match_state.sim_runtime.frame(),
     ) {
-        (Some(ui), Some(runtime), Some(frame)) => {
+        (Some(ui), Some(runtime), Some(frame)) if !movie => {
             let sim = &runtime.simulation;
             let local_owner = crate::app::input::commands::preferred_local_owner_name(match_state);
             let view = crate::app::ui_modules::field::FieldView {

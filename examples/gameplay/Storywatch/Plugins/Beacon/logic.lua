@@ -113,8 +113,15 @@ local function escort()
         move(unit,92,80+i)
     end
 end
+local staged=false
 Events.listen("story.radio","page",function(e)
-    if e.id=="contact" then goal("reply","start") end
+    if not staged and (e.id=="contact" or e.id=="route") then
+        staged=true
+        goal("reply","start")
+        -- Roll to the rendezvous only. The player's choice at the gate is
+        -- still the sole authority for dispatch, the countdown and pursuit.
+        for i,truck in ipairs(trucks) do move(truck.id,92+(i-1)*2,80) end
+    end
 end)
 Events.listen("story.radio","cue",function(e)
     local k=e.name
@@ -212,6 +219,7 @@ function on_start()
         trucks[i]={id=unit,x=72+i,y=78+i}
     end
     assert(#trucks==3,"expected three convoy trucks")
+    radio.subject{slot=1,unit=trucks[2].id}
     View.set("limit",vera.get(hq,"Strength"))
     stage(1)
     publish()

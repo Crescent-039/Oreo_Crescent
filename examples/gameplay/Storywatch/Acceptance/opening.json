@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "plugin": "ice.beacon",
+  "map": "project/polar.map",
+  "actors": {
+    "pilot": {
+      "owner": "human",
+      "type": "YTNK"
+    }
+  },
+  "goal": "看完四段开场，确认两名说话人、北门选择和静默接应指令。",
+  "targets": [
+    "story.radio/@layout/slateTitle",
+    "story.radio/@layout/speaker",
+    "story.radio/@layout/answer2",
+    "story.radio/commands/read"
+  ],
+  "frames": 896,
+  "resolutions": [
+    [
+      1280,
+      720
+    ]
+  ],
+  "captures": [
+    10,
+    48,
+    76,
+    96,
+    113,
+    141,
+    207,
+    326,
+    447,
+    624,
+    775,
+    843
+  ],
+  "inputs": [
+    {
+      "frame": 36,
+      "plugin": "story.radio",
+      "op": "check",
+      "widget": "slateTitle",
+      "text": "零  号  回  声"
+    },
+    {
+      "frame": 174,
+      "plugin": "story.radio",
+      "op": "check",
+      "widget": "speaker",
+      "text": "祁远"
+    },
+    {
+      "frame": 434,
+      "plugin": "story.radio",
+      "op": "check",
+      "widget": "speaker",
+      "text": "陆霁"
+    },
+    {
+      "frame": 652,
+      "plugin": "story.radio",
+      "op": "check",
+      "widget": "speaker",
+      "text": "祁远"
+    },
+    {
+      "frame": 839,
+      "plugin": "story.radio",
+      "op": "check",
+      "widget": "answer2",
+      "text": "静默接应"
+    },
+    {
+      "frame": 854,
+      "plugin": "story.radio",
+      "op": "click",
+      "widget": "answer2",
+      "command": "read",
+      "arg": 42
+    }
+  ],
+  "assertions": [
+    {
+      "frame": 890,
+      "metric": "attribute",
+      "actor": "pilot",
+      "name": "route",
+      "value": 2
+    }
+  ]
+}

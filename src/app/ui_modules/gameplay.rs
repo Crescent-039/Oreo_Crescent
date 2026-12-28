@@ -562,6 +562,9 @@ impl Gameplay {
         viewport: (u32, u32, u32, u32),
         at: [i32; 2],
         ms: u64,
+        screen: (u32, u32),
+        allow_scene: bool,
+        story: &mut crate::app::presentation::story::Director,
     ) {
         let sim = &view.runtime.simulation;
         self.viewer = view.viewer.house;
@@ -569,15 +572,21 @@ impl Gameplay {
         self.tick = sim.session().binary_frame();
         self.cursor = at;
         self.ms = ms;
-        let canvas = [
+        let mut canvas = [
             viewport.0 as i32,
             viewport.1 as i32,
             viewport.2 as i32,
             viewport.3 as i32,
         ];
-        self.canvas = canvas;
         let stamp = (self.tick, ms / 100, canvas, self.selected, self.viewer, at);
-        if self.stamp == Some(stamp) && !self.dirty && !self.huds.iter().any(|h| h.due(ms)) {
+        if !allow_scene {
+            story.stop()
+        }
+        if self.stamp == Some(stamp)
+            && !self.dirty
+            && story.progress().is_none()
+            && !self.huds.iter().any(|h| h.due(ms))
+        {
             return;
         }
         self.stamp = Some(stamp);
@@ -587,6 +596,7 @@ impl Gameplay {
             paint.clear();
         }
         let Some(values) = sim.ext_modules().gameplay_view() else {
+            story.stop();
             self.shapes.clear();
             self.hits.clear();
             self.routes.clear();
@@ -621,7 +631,51 @@ impl Gameplay {
             strength: prop("Strength"),
             values,
         };
+        // Refresh every subscription before laying anything out. A movie can
+        // start or end on this frame, including from the very last plugin.
+        for (i, hud) in self.huds.iter_mut().enumerate() {
+            if values.get(-1, &format!("{}:disabled", hud.id)).is_some() {
+                if story.owns(i) {
+                    story.stop()
+                }
+                continue;
+            }
+            if let Err(err) = hud.refresh(ms, self.tick, self.viewer, self.selected, |id, b| {
+                read.read(id, b, 0)
+            }) {
+                log::error!(target:"gameplay","{} UI subscription: {err}",hud.id);
+                if story.owns(i) {
+                    story.stop()
+                }
+                self.feedback = Some((err, ms + 1800));
+            }
+            if let Some(scene) = hud.take_scene().filter(|_| allow_scene) {
+                story.accept(i, scene, self.tick, |wp| {
+                    let (x, y) = sim.session().waypoint_cell(wp)?;
+                    let (x, y) = (u16::try_from(x).ok()?, u16::try_from(y).ok()?);
+                    let z = sim.resolved_terrain()?.cell(x, y)?.level;
+                    Some(crate::app::input::camera::cell_centre_world_point(x, y, z))
+                });
+            }
+        }
+        story.step(self.tick);
         let mut shapes = Vec::with_capacity(self.shapes.len());
+        if story.movie() {
+            canvas = [0, 0, screen.0 as i32, screen.1 as i32];
+            let band = (canvas[3] as f32 * story.look.unwrap_or_default().bars).round() as i32;
+            for top in [0, canvas[3] - band] {
+                if band > 0 {
+                    shapes.push(Shape::Fill([0, top, canvas[2], band], [0, 0, 0, 255]));
+                }
+            }
+            if let Some(fraction) = story.progress() {
+                let left = (canvas[2] - 180) / 2;
+                shapes.push(Shape::Fill([left, 14, 180, 3], RIM));
+                shapes.push(Shape::Fill([left, 14, (180.0 * fraction) as i32, 3], MINT));
+            }
+            self.armed = None;
+        }
+        self.canvas = canvas;
         let mut world = Vec::new();
         let mut tooltip = None;
         self.hits.clear();
@@ -630,11 +684,8 @@ impl Gameplay {
             if values.get(-1, &format!("{}:disabled", hud.id)).is_some() {
                 continue;
             }
-            if let Err(err) = hud.refresh(ms, self.tick, self.viewer, self.selected, |id, b| {
-                read.read(id, b, 0)
-            }) {
-                log::error!(target:"gameplay","{} UI subscription: {err}",hud.id);
-                self.feedback = Some((err, ms + 1800));
+            if story.movie() && !story.owns(i) {
+                continue;
             }
             let id = &hud.id;
             for (name, route) in routes(id, values.fields(-1)) {
@@ -730,6 +781,21 @@ impl Gameplay {
                             ))
                         }
                         label(&mut shapes, rect, text, INK, true);
+                    }
+                    Kind::Button
+                        if story.movie()
+                            && !inside(rect, at)
+                            && !held(&hit)
+                            && w.image.is_empty() =>
+                    {
+                        label(
+                            &mut shapes,
+                            rect,
+                            text,
+                            if disabled { DIM } else { accent },
+                            true,
+                        );
+                        self.hits.push(hit);
                     }
                     Kind::Button => {
                         action_button(
@@ -862,6 +928,17 @@ impl Gameplay {
                 self.selected,
                 self.tick,
             );
+        }
+        if let Some((index, id)) = story.take_skip()
+            && let Some(hit) = self
+                .hits
+                .iter()
+                .find(|h| {
+                    h.hud == index && !h.disabled && self.huds[index].widgets[h.node].id == id
+                })
+                .cloned()
+        {
+            self.activate(hit, None);
         }
         if shapes != self.shapes || world != self.world {
             self.shapes = shapes;

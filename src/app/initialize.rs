@@ -1252,6 +1252,7 @@ impl App {
                                 render_tuner: Default::default(),
                                 shatters: Default::default(),
                                 unit_motion: Default::default(),
+                                story: Default::default(),
                                 airstrike_shades: Default::default(),
                                 placement_range_pulse: Default::default(),
                                 superweapon_range_pulse: Default::default(),

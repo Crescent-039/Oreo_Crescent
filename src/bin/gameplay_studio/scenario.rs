@@ -537,6 +537,20 @@ impl Workspace {
             capture["file"] = json!(pretty(&artifacts.path().join(file)));
             pictures.push(capture);
         }
+        // Developer opt-in, never a field in a map, scenario or plugin.
+        if std::env::var("OREO_STUDIO_REEL").as_deref() == Ok("1")
+            && plan.frames <= 900
+            && !plan.visual
+            && !plan.captures.is_empty()
+            && plan.player.as_ref().is_some_and(|p| p.size == [1280, 720])
+        {
+            let frames = artifacts.path().join("Frames");
+            for tick in 1..=plan.frames {
+                let file = format!("frame-{tick:04}.png");
+                let bytes = read_bounded(&tmp.path().join(&file), 4 << 20)?;
+                put_file(&frames, Path::new(&file), &bytes)?;
+            }
+        }
         if let Some(probe) = report["probe"].as_object_mut() {
             probe.remove("samples");
         }

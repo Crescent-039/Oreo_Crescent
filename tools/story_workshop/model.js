@@ -9,7 +9,7 @@ const Story = (() => {
     layout:'Plugins/Radio/ui.json',flow:'flow.json'};
   // External Lua uses these keys directly. Do not apply this contract to
   // other campaigns opened from the same instance of the editor.
-  const station={goals:['reply','hold','convoy','doctor','snow'],pages:['contact','lost']};
+  const station={goals:['reply','hold','convoy','doctor','snow'],pages:['contact','route','lost']};
   const clone = v => JSON.parse(JSON.stringify(v));
   const own = (o,k) => Object.prototype.hasOwnProperty.call(o,k);
   const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -73,6 +73,84 @@ const Story = (() => {
     h.nodes.splice(i,1);
     return to;
   }
+  const shotModes={movie:'电影演出',guide:'战场引导',radio:'无线电'};
+  const curves={smooth:'平滑',linear:'匀速',in:'加速',out:'减速',cut:'切换'};
+  const weatherFields={
+    ambient:['环境光 %',0,200,100],tint:['冷暖色调',-100,100,0],
+    fade:['黑场 / 闪白',-100,100,0],bars:['上下黑边 ‰',0,220,0],
+    snow:['降雪密度 %',0,200,0],speed:['雪速 %',0,300,100],
+    wind:['风向 °',-180,180,0],size:['雪花大小 %',25,200,100],
+    shake:['震动像素',0,32,0]
+  };
+  const shotLength=n=>n.shot?.frames??n.frames??90;
+  const shotTracks=['camera','weather'];
+  function shotIssues(n,skies={},points={}) {
+    const s=n.shot, problems=new Set(), parameters=new Set();
+    const check=v=>problems.add(v);
+    const end=shotLength(n);
+    if(!object(s))return ['分镜必须是对象'];
+    if(!own(shotModes,s.mode)||!['card','line','choice'].includes(n.op))check('分镜只能放在场景字幕、对白或选择节点');
+    if(n.op==='choice'&&s.mode==='movie')check('选择节点需要保留操作，请改用战场引导或无线电');
+    if(n.camera)check('同一节点只使用一种镜头调度方式');
+    if(Object.keys(s).some(k=>!['mode','keep','frames','filter',...shotTracks].includes(k)))check('存在未知分镜属性');
+    if(!int(end,1,5400))check('分镜时长应在 1 到 5400 帧之间');
+    if(s.keep!==undefined&&typeof s.keep!=='boolean')check('请明确是否保留镜头落点');
+    if(s.filter!==undefined&&(!file(s.filter)||s.filter.length>96||!s.filter.endsWith('.wgsl')))
+      check('滤镜请填写 RenderFilters 下的 .wgsl 文件名');
+    if(s.mode==='radio'&&s.camera?.length)check('无线电模式不移动镜头');
+    for(const kind of shotTracks){
+      if(s[kind]===undefined)continue;
+      const track=s[kind], label=kind==='camera'?'镜头':'环境';
+      if(!Array.isArray(track)||!int(track.length,1,64)){check(label+'轨需要 1 到 64 个关键帧');continue}
+      let last=-1;
+      for(const [i,k] of track.entries()){
+        if(!object(k)){check('关键帧格式错误');continue}
+        if(!int(k.at,0,end)||(i===0&&k.at!==0)||k.at<=last)check(label+'轨应从第 0 帧递增，不能超过分镜时长');
+        last=k.at;
+        if(k.curve!==undefined&&!own(curves,k.curve))check(label+'轨过渡类型无效');
+        if(kind==='camera'){
+          if(!int(k.waypoint,0,2147483647)||(Object.keys(points).length&&!own(points,k.waypoint)))
+            check('请检查分镜路径点 '+(k.waypoint??''));
+          if(!int(k.zoom??100,50,400)||!int(k.x??0,-4096,4096)||!int(k.y??0,-4096,4096))
+            check('镜头缩放应为 50–400%，偏移不超过 4096 像素');
+          if(k.subject!==undefined&&!int(k.subject,1,4))check('跟随对象槽位必须为 1 到 4');
+          if(k.playerZoom!==undefined&&typeof k.playerZoom!=='boolean')check('玩家缩放开关无效');
+          if(Object.keys(k).some(v=>!['at','curve','waypoint','subject','x','y','zoom','playerZoom'].includes(v)))check('存在未知的镜头属性');
+          continue;
+        }
+        if(k.sky!==undefined&&(!key(k.sky)||!own(skies,k.sky)))check('环境预设不存在');
+        const weather={...(own(skies,k.sky)?skies[k.sky]:{}),...k};
+        for(const [id,value] of Object.entries(weather)){
+          if(['at','curve','sky','args'].includes(id))continue;
+          if(!own(weatherFields,id)){check('存在未知环境参数 '+id);continue}
+          const [name,min,max]=weatherFields[id];
+          if(!int(value,min,max))check(name+' 应为 '+min+' 到 '+max+' 的整数');
+        }
+        if(s.mode!=='movie'&&weather.bars)check('只有电影演出能加黑边');
+        if(weather.args!==undefined){
+          if(!object(weather.args)){check('滤镜参数需要 JSON 对象');continue}
+          for(const [name,v] of Object.entries(weather.args)){
+            parameters.add(name);
+            if(!s.filter||!key(name)||!int(v,0,100)||parameters.size>7)check('先选择滤镜，最多填写 7 个取值为 0 到 100 的具名参数');
+          }
+        }
+      }
+    }
+    return [...problems];
+  }
+  // Preserve the relative timing when fitting a shot to a changed voice length.
+  function retimeShot(s,frames) {
+    if(!int(frames,1,5400)||shotTracks.some(k=>(s[k]?.length||0)>frames+1))return false;
+    const last=Math.max(1,...shotTracks.map(k=>s[k]?.at(-1)?.at||0));
+    for(const kind of shotTracks){
+      const keys=s[kind]||[];
+      let prev=-1;
+      for(const [i,k] of keys.entries()){
+        prev=k.at=i===0?0:Math.min(frames-keys.length+i+1,Math.max(prev+1,Math.round(k.at*frames/last)));
+      }
+    }
+    return true;
+  }
   function structure(m) {
     const b=m?.radio?.hud, g=m?.goals?.hud;
     const array=a=>Array.isArray(a)&&a.every(object);
@@ -80,6 +158,8 @@ const Story = (() => {
        !array(b.nodes)||!b.nodes.length||b.nodes.length>512||!array(g?.goals)||!g.goals.length||
        !array(m.layout)||!array(m.flow?.stages)||!m.flow.stages.length||!Array.isArray(m.radio.files||[])||
        b.nodes.some(n=>!key(n.id)||!own(kinds,n.op)||(n.op==='choice'&&!array(n.options)))||
+       (b.skies!==undefined&&(!object(b.skies)||!Object.values(b.skies).every(object)))||
+       b.nodes.some(n=>n.shot!==undefined&&(!object(n.shot)||shotTracks.some(k=>n.shot[k]!==undefined&&!array(n.shot[k]))))||
        (b.flags&&!object(b.flags)))throw Error('文件结构不符合剧情工坊格式，请选择含有 Plugins 和 flow.json 的工程。');
     if(new Set(b.nodes.map(n=>n.id)).size!==b.nodes.length)throw Error('工程里有重复节点编号，请先修正。');
     return m;
@@ -139,6 +219,7 @@ const Story = (() => {
       const check=(msg,warn)=>err(n.id,msg,warn);
       const {op}=n;
       for(const id of targets(n))if(!ids.has(id))check('找不到后续节点 '+(id||'〈空〉'));
+      if(n.shot)for(const msg of shotIssues(n,book.skies,metadata.points))check(msg);
       if(n.camera&&(!['choice','card','line'].includes(op)||!int(n.camera.waypoint,0,2147483647)||
         !int(n.camera.speed??0,0,4)))check('镜头需要有效路径点和速度');
       if(n.camera&&metadata.points&&Object.keys(metadata.points).length&&!own(metadata.points,n.camera.waypoint))
@@ -205,6 +286,6 @@ const Story = (() => {
   const short=n=>n.op==='card'?n.title:n.text||(n.op==='cue'?cueNames[n.name]||n.name:
     n.op==='await'?n.signal:n.op==='pause'?n.frames+' 帧':n.op==='end'?'场景结束':
     n.var+(n.op==='set'?' ← ':' = ')+n.value);
-  return {clone,kinds,cueNames,paths,station,key,len,int,text,file,voice,targets,rename,insert,remove,structure,lint,unique,short,own};
+  return {shotModes,curves,weatherFields,shotLength,shotIssues,retimeShot,clone,kinds,cueNames,paths,station,key,len,int,text,file,voice,targets,rename,insert,remove,structure,lint,unique,short,own};
 })();
 if(typeof module!=='undefined' && module.exports) module.exports=Story;

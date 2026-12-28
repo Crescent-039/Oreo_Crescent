@@ -362,6 +362,7 @@ fn gameplay_sdk_storywatch_voice_changes_only_with_a_page_or_explicit_replay() {
     let refresh = |h: &mut Hud, ts, page| {
         h.refresh(ts, 2, 1, 0, |_, key| match key {
             "global.page" | "global.serial" => page,
+            "global.subject1" => 207,
             "global.log1" => page * 4,
             "global.log2" if page > 2 => (page - 1) * 4,
             _ => 0,
@@ -370,7 +371,13 @@ fn gameplay_sdk_storywatch_voice_changes_only_with_a_page_or_explicit_replay() {
     };
     refresh(&mut hud, 0, 2);
     assert_eq!(hud.take_voice().as_deref(), Some("radio-contact.wav"));
+    let shot = hud.take_scene().unwrap();
+    assert_eq!(shot.mode, super::scene::Mode::Movie);
+    assert_eq!((shot.frames, shot.skip.as_str()), (222, "skip"));
+    assert_eq!(shot.filter, "polar-signal.wgsl");
+    assert_eq!((shot.camera[0].waypoint, shot.camera[0].follow), (2, 207));
     refresh(&mut hud, 850, 2);
+    assert!(hud.take_scene().is_none());
     assert!(hud.take_voice().is_none());
     refresh(&mut hud, 900, 3);
     assert_eq!(hud.take_voice().as_deref(), Some("radio-silence.wav"));
@@ -381,6 +388,7 @@ fn gameplay_sdk_storywatch_voice_changes_only_with_a_page_or_explicit_replay() {
     assert!(hud.interact("replay", [0; 5]).unwrap().is_none());
     assert_eq!(hud.take_voice().as_deref(), Some("radio-contact.wav"));
     refresh(&mut hud, 1200, 0);
+    assert_eq!(hud.take_scene().unwrap().mode, super::scene::Mode::Stop);
     assert_eq!(hud.take_voice().as_deref(), Some(""));
 }
 

@@ -347,6 +347,12 @@ fn handle_mouse_input_inner(state: &mut AppState, button: MouseButton, btn_state
     if crate::app::ui_modules::pointer_button(state, button, pressed) {
         return;
     }
+    if state.match_state.match_presentation.story.movie() {
+        return;
+    }
+    if pressed {
+        state.match_state.match_presentation.story.release_guide();
+    }
     // The stock tactical handler has no middle-button case. VERA's optional
     // wheel zoom takes a press over the battlefield as its reset.
     if button == MouseButton::Middle {

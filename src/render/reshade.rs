@@ -1,6 +1,7 @@
 //! Native battlefield effects inspired by ReShade for Yuri's Revenge.
 //! wgpu validates the WGSL and creates the battlefield pipelines at startup.
 
+mod story;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -362,6 +363,7 @@ fn pipeline_parts(device: &wgpu::Device) -> (
 }
 
 pub(crate) struct Effects {
+    story: story::StoryFx,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     scratch: RefCell<Option<wgpu::Texture>>,
@@ -387,6 +389,7 @@ pub(crate) struct Effects {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Stage {
+    Grade,
     Laser,
     Custom,
     Cloud,
@@ -486,8 +489,15 @@ impl Effects {
                 Some(filter)
             });
         match Self::new(
-            gpu, batch, preset, custom, preview,
-            water_assets, cloud_asset.as_deref(), directory,
+            gpu,
+            batch,
+            preset,
+            custom,
+            preview,
+            water_assets,
+            cloud_asset.as_deref(),
+            directory,
+            false,
         ) {
             Ok(mut effects) => {
                 if let Some(saved) = saved {
@@ -508,6 +518,17 @@ impl Effects {
         }
     }
 
+    /// The director also works on clean installs with no graphics preset.
+    pub(crate) fn for_story(
+        gpu: &GpuContext,
+        batch: &BatchRenderer,
+        directory: Option<&Path>,
+    ) -> Option<Self> {
+        Self::new(gpu, batch, false, None, false, None, None, directory, true)
+            .inspect_err(|e| log::warn!("Story effects disabled: {e:#}"))
+            .ok()
+    }
+
     fn new(
         gpu: &GpuContext,
         batch: &BatchRenderer,
@@ -517,6 +538,7 @@ impl Effects {
         water_assets: Option<&Path>,
         cloud_asset: Option<&Path>,
         directory: Option<&Path>,
+        story_only: bool,
     ) -> Result<Self> {
         let device = gpu.device();
         let (layout, pipeline_layout, vertex) = pipeline_parts(device);
@@ -576,7 +598,7 @@ impl Effects {
             })
             .flatten();
         ensure!(
-            water.is_some() || laser.is_some() || qgr.is_some()
+            story_only || water.is_some() || laser.is_some() || qgr.is_some()
                 || custom.as_ref().is_some_and(|filter| filter.pipeline.is_some())
                 || cloud.is_some() || snow.is_some(),
             "no shader loaded"
@@ -612,6 +634,7 @@ impl Effects {
             layout,
             sampler,
             scratch: RefCell::new(None),
+            story: Default::default(),
             water,
             water_mask,
             laser,
@@ -647,19 +670,22 @@ impl Effects {
     }
 
     pub(crate) fn snow_visible(&self) -> bool {
-        self.snow.is_some() && self.tuning.snow_visible()
+        self.snow.is_some() && self.effective_snow().snow_visible()
     }
 
     pub(crate) fn custom_uses_water(&self) -> bool {
-        self.custom.as_ref().is_some_and(|filter| filter.pipeline.is_some() && filter.options.water)
+        self.selected()
+            .is_some_and(|filter| filter.pipeline.is_some() && filter.options.water)
     }
 
     pub(crate) fn live_lighting(&self) -> bool {
-        self.custom.as_ref().is_some_and(|filter| filter.pipeline.is_some() && filter.options.live_lighting)
+        self.selected()
+            .is_some_and(|filter| filter.pipeline.is_some() && filter.options.live_lighting)
     }
 
     pub(crate) fn custom_uses_elevation(&self) -> bool {
-        self.custom.as_ref().is_some_and(|filter| filter.pipeline.is_some() && filter.options.elevation)
+        self.selected()
+            .is_some_and(|filter| filter.pipeline.is_some() && filter.options.elevation)
     }
 
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -701,7 +727,7 @@ impl Effects {
     }
 
     pub(crate) fn snow_animating(&self) -> bool {
-        self.snow_visible() && self.tuning.snow_speed > 0.0
+        self.snow_visible() && self.effective_snow().snow_speed > 0.0
     }
 
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -787,8 +813,12 @@ impl Effects {
         snapshot: Option<&wgpu::Texture>,
         clock: Option<([f32; 2], f32)>,
     ) {
-        let Some(filter) = &self.custom else { return };
-        if filter.pipeline.is_none() { return; }
+        let Some(filter) = self.selected() else {
+            return;
+        };
+        if filter.pipeline.is_none() {
+            return;
+        }
         let Some((times, speed)) = clock else { return };
         let mut quad = custom_quad(viewport);
         let parameters = filter.options.effect_parameters();
@@ -830,8 +860,7 @@ impl Effects {
         }
         // Advance once per submitted frame, before the glow pass borrows its inputs.
         let clock = self
-            .custom
-            .as_mut()
+            .selected_mut()
             .filter(|filter| filter.pipeline.is_some())
             .map(|filter| filter.clock.advance(seconds, filter.options.speed()));
         if self.needs_model_surfaces(!emitters.is_empty()) {
@@ -876,7 +905,8 @@ impl Effects {
     fn pipeline(&self, stage: Stage) -> Option<&wgpu::RenderPipeline> {
         match stage {
             Stage::Laser => self.laser.as_ref().filter(|_| self.tuning.laser > 0.0),
-            Stage::Custom => self.custom.as_ref()?.pipeline.as_ref(),
+            Stage::Grade => self.story.grade.as_ref(),
+            Stage::Custom => self.selected()?.pipeline.as_ref(),
             Stage::Cloud => self.cloud.as_ref(),
         }
     }
@@ -891,12 +921,20 @@ impl Effects {
         mask: Option<&wgpu::BindGroup>,
         seconds: f32,
     ) {
+        let tuning = self.effective_snow();
         if let Some(snow) = &mut self.snow {
             snow.encode(
-                gpu, encoder, target, viewport, batch,
-                mask.unwrap_or_else(|| self.water_mask.dry()), seconds, self.tuning,
+                gpu,
+                encoder,
+                target,
+                viewport,
+                batch,
+                mask.unwrap_or_else(|| self.water_mask.dry()),
+                seconds,
+                tuning,
             );
         }
+        self.encode_grade(gpu, encoder, target.texture(), viewport, batch, seconds);
     }
 
     pub(crate) fn enabled(&self, stage: Stage) -> bool {

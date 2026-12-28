@@ -2,7 +2,7 @@
 -- requested at load time. Changed values are delivered together, not as input.
 local watched,listeners,previous,pending={},{},{},{}
 local interval,pulse,sealed=0,nil,false
-local voice,allowed=nil,{}
+local voice,allowed,scene,dirty=nil,{},nil,nil
 for _,file in ipairs(voice_files) do allowed[file]=true end
 function UI.onChange(binding,fn)
     assert(not sealed and type(binding)=="string" and type(fn)=="function","bad UI subscription")
@@ -19,14 +19,19 @@ function UI.voice(file)
     assert(sealed and type(file)=="string" and (file=="" or allowed[file]),"expected a WAV in game.json files or the empty string")
     voice=file
 end
+function UI.scene(shot)
+    assert(sealed and dirty and type(shot)=="table","UI.scene requires a presentation observer")
+    scene=json(shot)
+end
 local function withVoice(s)
+    if scene then s=s:sub(1,-2)..',"scene":'..scene..'}' end
     if voice==nil then return s end
     return s:sub(1,-2)..',"voice":'..quote(voice)..'}'
 end
 
 -- While reacting, remember only edited controls. A typewriter tick with one
 -- new glyph should not re-encode all the portraits, buttons and lists.
-local setField,dirty,undo=UI.set,nil,nil
+local setField,undo=UI.set,nil
 local createWidget,clickHandler=UI.create,UI.on
 function UI.create(def)
     assert(not dirty,"cannot create widgets while observing")
@@ -57,7 +62,7 @@ function _ui_event(id,a,b,c,d,e)
         pending[a]=b
         return ""
     end
-    voice=nil
+    voice,scene=nil,nil
     if id=="@rollback" then
         for i=#(undo or {}),1,-1 do
             local item=undo[i]
@@ -85,6 +90,6 @@ function _ui_event(id,a,b,c,d,e)
         if dirty[n.id] then delta[#delta+1]=n end
     end
     dirty=nil
-    if #delta==0 and voice==nil then return "" end
+    if #delta==0 and voice==nil and scene==nil then return "" end
     return withVoice('{"nodes":'..(#delta==0 and "[]" or json(delta))..'}')
 end

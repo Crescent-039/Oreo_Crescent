@@ -159,3 +159,15 @@ dialog::backdrop{background:#0a1d2fb0;backdrop-filter:blur(3px)}
 .mapWay strong{font-size:12px;color:var(--teal)}.mapWay span{font-size:13px;max-width:100%;font-weight:500}
 .mapProblem{color:#99492c;font-size:13px}
 @media(max-width:800px){.mapRoom{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) 32%}.mapBar{padding:7px;gap:4px}.mapBar button{font-size:12px;padding:5px}.mapBar label{margin:0 3px}.mapBar h2{font-size:14px}.mapPick,.mapWay{padding:6px}#mapDetail{padding:10px 15px;border-top:1px solid var(--line)}}
+.shotTrack{margin:16px 0;padding:8px;border-radius:10px;background:#f2f6f5}
+.lane{display:grid;align-items:start;grid-template-columns:60px 1fr;padding:5px 4px;gap:4px;border-radius:7px}
+.lane.active{background:#dfefec}
+.laneName{padding:6px 5px;color:#405e63;font-size:13px;background:none;border:0}
+.lane.active .laneName{color:#0a7165;font-weight:600}
+.stamps{display:flex;flex-wrap:wrap;align-items:center;gap:5px}
+.stamp{font:13px var(--mono);color:#49636b;background:white;box-shadow:none;border:1px solid #c7dbd8;padding:5px 7px;min-width:32px}
+.stamp.current,.stamp.current:hover{color:white;background:#11685f;border-color:#11685f}
+.stamp:hover{background:#f4fffc;border-color:#51a696}
+.shotTrack+.spread{flex-wrap:wrap;gap:8px;font-size:14px}
+.shotTrack+.spread .actions{flex-wrap:wrap}
+.field input:read-only[type=number]{color:#68808a;background:#f2f6f5}

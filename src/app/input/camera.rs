@@ -1485,6 +1485,9 @@ fn keyboard_scroll_distance(match_state: &MatchState) -> f32 {
 
 /// The simulation has locked tactical input; a replay's camera stays free.
 fn scroll_input_locked(match_state: &MatchState) -> bool {
+    if match_state.match_presentation.story.movie() {
+        return true;
+    }
     !match_state.match_diagnostics.is_replay_playback()
         && match_state
             .sim_runtime
@@ -1524,6 +1527,7 @@ pub(crate) fn queue_keyboard_scroll(match_state: &mut MatchState, steps: ScrollS
     }
     let input = &mut match_state.input;
     if movement != (0.0, 0.0) {
+        match_state.match_presentation.story.release_guide();
         input.edge_scroll.note_scrolled();
     }
     if steps != ScrollSteps::Whole {
@@ -1614,6 +1618,7 @@ pub(crate) fn sample_mouse_scroll(
     };
     let input = &mut match_state.input;
     if movement != (0.0, 0.0) {
+        match_state.match_presentation.story.release_guide();
         input.edge_scroll.note_scrolled();
     }
     if steps == ScrollSteps::Whole {
@@ -2241,6 +2246,14 @@ pub(crate) fn tactical_viewport_px(
     presentation: &MatchPresentationState,
     settings: &RetailOptionsProfile,
 ) -> (u32, u32, u32, u32) {
+    if presentation.story.movie() {
+        return (
+            0,
+            0,
+            renderer.render_width(screen),
+            renderer.render_height(screen),
+        );
+    }
     crate::app::state::sidebar_frame(
         platform,
         settings,

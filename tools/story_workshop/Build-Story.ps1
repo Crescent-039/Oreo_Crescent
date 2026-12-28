@@ -2,12 +2,16 @@
 # The editable folder stays separate from the published example.
 [CmdletBinding()]
 param(
-    [string]$Kit = (Split-Path -Parent $PSScriptRoot),
+    [string]$Kit,
     [switch]$Play,
     [switch]$Export
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 may expand default parameters before PSScriptRoot is set.
+if ([string]::IsNullOrWhiteSpace($Kit)) {
+    $Kit = Split-Path -Parent $PSScriptRoot
+}
 $Kit = (Resolve-Path -LiteralPath $Kit).Path
 $studio = Join-Path $Kit 'OreoStudio.exe'
 $game = Join-Path $Kit 'Oreo.exe'

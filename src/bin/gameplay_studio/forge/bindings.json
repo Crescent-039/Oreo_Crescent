@@ -1093,6 +1093,9 @@
       "period",
       "fn"
     ],
+    "UI.scene": [
+      "shot"
+    ],
     "UI.send": [
       "command",
       "arg"

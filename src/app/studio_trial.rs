@@ -85,6 +85,20 @@ impl Recorder {
             "expected 1..4 visual frames"
         );
         let mut player = controls::Driver::parse(&data, end as u32)?;
+        // Only an explicit local operator can expand a short, scripted
+        // 720p preview. The public probe and its 12-shot limit stay intact.
+        if std::env::var("OREO_STUDIO_REEL").as_deref() == Ok("1")
+            && end <= 900
+            && prefix.is_some()
+            && player.is_some()
+            && data["player"]["size"] == serde_json::json!([1280, 720])
+            && !visual
+            && !package
+            && !captures.is_empty()
+            && data["blind"] != true
+        {
+            captures.extend(1..=end as u32);
+        }
         if data["blind"] == true {
             ensure!(
                 prefix.is_none() && !visual && !package && captures.is_empty(),

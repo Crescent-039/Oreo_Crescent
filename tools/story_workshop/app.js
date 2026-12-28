@@ -3,7 +3,7 @@
 const $=id=>document.getElementById(id), S=Story, boot=JSON.parse($('seed').textContent);
 let project=S.structure(boot.project), avail=new Set(boot.files), src=boot.base, root=null;
 let durations=boot.durations||{},points=boot.waypoints||{};
-const shotNames={0:'基地原点',1:'敌方前哨',2:'冰隙车队',3:'十七站指挥部',4:'北门防区',5:'冰隙哨所',6:'进站公路',7:'心灵中继',8:'北门外侧',9:'东坡'};
+const shotNames={0:'基地原点',1:'敌方前哨',2:'冰隙车队',3:'十七站指挥部',4:'北门防区',5:'冰隙哨所',6:'进站公路',7:'心灵中继',8:'北门外侧',9:'东坡',12:'雪原上空'};
 const shotTitle=k=>{
   const name=map().map==='project/polar.map'?shotNames[k]:'';
   return k+(name?'  '+name:'')+(points[k]?'  ('+points[k].join(', ')+')':'');
@@ -127,12 +127,139 @@ function voice(n){
     pick('n.voice',{'':'仅字幕',...Object.fromEntries(names.map(f=>[f,f]))},n.voice||'')+(n.voice?nav('play','试听','small',n.voice):'')+
     (duration&&n.op==='line'?nav('sync','匹配时长','small','','设为配音时长加 0.4 秒余量'):'')+'</div></div>';
 }
+// The projection is edited locally. Neither the scrubber nor the selected
+// key is part of the campaign graph or the simulation.
+let focusKey={id:null,kind:'camera',index:0};
+const weatherPreset={returning:'北门 · 余雪',clear:'放晴'};
+const frostParams={veil:'风雪雾幕',power:'中继熄灯',pulse:'信号干扰',vignette:'镜头暗角'};
+const defaultPoint=()=>Number(Object.keys(points)[0]||0);
+const wpSelect=(path,v)=>Object.keys(points).length?
+  pick(path,Object.fromEntries(Array.from(new Set([...Object.keys(points),String(v)]),i=>[i,shotTitle(i)])),v):
+  input(path,v,'number','min="0"');
+function shotMode(n){
+  const list={legacy:'单次定位',...S.shotModes};
+  if(n.op==='choice')delete list.movie;
+  return label('播放模式',pick('shotMode',list,n.shot?.mode||'legacy'));
+}
+function keyEditor(n){
+  const s=n.shot,end=S.shotLength(n);
+  if(focusKey.id!==id||s.mode==='radio')focusKey={id,kind:s.camera?.length&&s.mode!=='radio'?'camera':'weather',index:focusKey.id===id&&focusKey.kind==='weather'?focusKey.index:0};
+  const kind=focusKey.kind,cam=kind==='camera';
+  const selected=s[kind]||[];
+  const i=focusKey.index=Math.max(0,Math.min(focusKey.index,selected.length-1));
+  const k=selected[i],path='n.shot.'+kind+'.'+i+'.';
+  const value=(name,v,min,max,hint='',extra='')=>input(path+name,v??'','number','min="'+min+'" max="'+max+'" placeholder="'+esc(hint)+'" '+extra);
+  const add=selected.length<64?nav('keyAdd','＋ 添加','small',kind):'';
+  const lanes=['camera','weather'].filter(key=>s.mode!=='radio'||key!=='camera').map(key=>{
+    const active=key===kind, rows=s[key]||[];
+    const markers=rows.map((f,j)=>'<button type="button" class="stamp'+(active&&j===i?' current':'')+
+      '" data-do="keyPick" data-v="'+key+':'+j+'" title="'+esc(seconds(f.at))+'">'+esc(f.at)+'</button>').join('');
+    return '<div class="lane'+(active?' active':'')+'">'+nav('keyPick',key==='camera'?'镜头':'环境','laneName',key+':0')+
+      '<div class="stamps">'+(markers||nav('keyAdd','＋ 添加第一帧','quiet',key))+'</div></div>';
+  }).join('');
+  let body=grid(shotMode(n),label('演出时长',input('n.shot.frames',s.frames??'','number','min="1" max="5400" placeholder="跟随节点 · '+esc(n.frames||90)+'"'),seconds(end)));
+  if(s.mode!=='radio')body+=gap(tick('n.shot.keep',!!s.keep,'交接时保留落点，恢复玩家缩放'));
+  body+=gap(label('本地滤镜',input('n.shot.filter',s.filter||'','text','placeholder="可选，例如 polar-signal.wgsl"'), 'RenderFilters 内的文件名'));
+  body+='<div class="shotTrack">'+lanes+'</div>';
+  const fitting=nav('fit','适配时长','quiet','','按比例调整两个轨道的关键帧');
+  body+='<div class="spread"><b>'+(cam?'镜头':'环境')+' · '+(k?'关键帧 '+num(i+1):'尚未添加')+'</b><div class="actions">'+
+    fitting+add+(k?nav('keyRemove','删除','quiet danger',kind):'')+'</div></div>';
+  if(!k)return block('分镜与环境',body);
+  body+=gap(grid(label('相对帧号',value('at',k.at,0,end,'',i?'':'readonly'),seconds(k.at)),
+             label('进入此帧',pick(path+'curve',S.curves,k.curve||'smooth'))));
+  if(cam){
+    body+=gap(grid(label('定位路径点',wpSelect(path+'waypoint',k.waypoint)),label('跟随单位',pick(path+'subject',
+      {0:'固定位置',1:project.flow.plugin==='ice.beacon'?'1 · 第二辆运输车':'槽位 1',2:'槽位 2',3:'槽位 3',4:'槽位 4'},k.subject||0))));
+    body+=gap(grid(label('横向偏移',value('x',k.x,-4096,4096,0)),label('纵向偏移',value('y',k.y,-4096,4096,0))));
+    body+=gap(grid(label('缩放 %',value('zoom',k.zoom,50,400,100,k.playerZoom?'disabled':'')),tick(path+'playerZoom',!!k.playerZoom,'使用玩家缩放')));
+    body+=gap(empty('偏移以世界像素计，向右、向下为正。单位离场或尚未绑定时切回定位路径点。'));
+  }else{
+    const skies=h().skies||{};
+    body+=gap(label('环境预设',pick(path+'sky',{'':'沿用上一帧',...Object.fromEntries(Object.keys(skies).map(key=>[key,weatherPreset[key]||key]))},k.sky||'')));
+    const base={},args={};
+    for(let j=0;j<=i;j++){
+      const current=selected[j],preset=skies[current.sky]||{};
+      Object.assign(base,preset,j<i?current:{});
+      Object.assign(args,preset.args,j<i?current.args:{});
+    }
+    const sliders=Object.entries(S.weatherFields).filter(([name])=>name!=='bars'||s.mode==='movie')
+      .map(([name,[title,min,max,init]])=>label(title,value(name,k[name],min,max,base[name]??init),min+'…'+max));
+    body+='<div class="fields space">'+sliders.join('')+'</div>';
+    if(s.filter==='polar-signal.wgsl'){
+      body+=gap('<b>极夜失联</b><div class="fields space">'+Object.entries(frostParams).map(([name,title])=>
+        label(title+' %',value('args.'+name,k.args?.[name],0,100,args[name]??0))).join('')+'</div>');
+    }else if(s.filter||k.args){
+      body+=gap(label('滤镜参数',input('shotArgs',JSON.stringify(k.args||{})),'JSON 对象，数值 0–100'));
+    }
+    body+=gap(empty('留空会沿用预设或上一个关键帧的值。黑场为 −100，闪白为 100。'));
+  }
+  return block('分镜与环境',body);
+}
+function editKey(cmd,v,n){
+  if(cmd==='keyPick'){
+    const [kind,i]=v.split(':');focusKey={id,kind,index:Number(i)};draw();return;
+  }
+  const s=n.shot, end=S.shotLength(n);
+  if(cmd==='fit'){
+    const next=S.clone(s);
+    if(!S.retimeShot(next,end)){flash('请给每个关键帧至少留一帧时间。');return}
+    checkpoint();n.shot=next;draw();return;
+  }
+  const keys=s[v]||[], index=focusKey.index;
+  if(cmd==='keyRemove'){
+    checkpoint();keys.splice(index,1);
+    if(keys.length)keys[0].at=0;else delete s[v];
+    focusKey.index=Math.max(0,index-1);
+  }else{
+    let after=focusKey.kind===v?index:keys.length-1;
+    const gap=i=>(keys[i+1]?.at??end)-keys[i].at;
+    if(keys.length){
+      if(keys.length>=64)return;
+      if(gap(after)<2)after=keys.findIndex((k,i)=>gap(i)>=2);
+      if(after<0&&keys.at(-1).at<end)after=keys.length-1;
+      if(after<0){flash('当前时长已无空帧。');return}
+    }else after=-1;
+    const key=after<0?{at:0}:{at:keys[after+1]?keys[after].at+Math.floor(gap(after)/2):end};
+    if(v==='camera')Object.assign(key,after<0?{waypoint:defaultPoint()}:{...keys[after],at:key.at});
+    checkpoint();keys.splice(after+1,0,key);s[v]=keys;
+    focusKey={id,kind:v,index:after+1};
+  }
+  draw();
+}
+function bindShot(n,key,v,raw,parsed){
+  const s=n.shot;
+  if(key==='shotMode'){
+    if(v==='legacy'){
+      const p=s.camera?.[0]?.waypoint;
+      if(p!==undefined)n.camera={waypoint:p};
+      delete n.shot;
+    }else{
+      const first=n.camera?.waypoint??defaultPoint();
+      delete n.camera;
+      const next=n.shot||{};next.mode=v;
+      if(v==='radio'){delete next.camera;delete next.keep}
+      else if(!next.camera?.length)next.camera=[{at:0,waypoint:first}];
+      if(v!=='movie')for(const k of next.weather||[])delete k.bars;
+      n.shot=next;
+    }
+    focusKey.id=null;
+  }else if(key==='shotArgs'){
+    const k=s.weather[focusKey.index];
+    if(Object.keys(parsed).length)k.args=parsed;else delete k.args;
+  }else{
+    const parts=key.split('.').slice(2), field=parts.pop();
+    let dest=s;
+    for(const p of parts)dest=(dest[p]??={});
+    if((raw===''&&field!=='at')||(field==='subject'&&v==='0'))delete dest[field];
+    else dest[field]=['waypoint','subject'].includes(field)?Number(v):v;
+    if(parts.at(-1)==='args'&&!Object.keys(dest).length)delete s.weather[focusKey.index].args;
+  }
+}
 function camera(n){
-  let c=n.camera;
-  return block('镜头调度',tick('camera',!!c,'进入此节点时移动镜头')+(c?gap(grid(
-    label('地图路径点',Object.keys(points).length?
-      pick('n.camera.waypoint',Object.fromEntries(Array.from(new Set([...Object.keys(points),String(c.waypoint)]),i=>[i,shotTitle(i)])),c.waypoint):
-      input('n.camera.waypoint',c.waypoint,'number','min="0"')),
+  if(n.shot)return keyEditor(n);
+  const c=n.camera;
+  return block('镜头调度',shotMode(n)+gap(tick('camera',!!c,'进入此节点时移动镜头'))+(c?gap(grid(
+    label('地图路径点',wpSelect('n.camera.waypoint',c.waypoint)),
     label('移动方式',pick('cameraMode',{'jump':'直接切换',0:'平移 0',1:'平移 1',2:'平移 2',3:'平移 3',4:'平移 4'},c.speed??'jump')))):''));
 }
 function options(n){
@@ -315,22 +442,37 @@ function bind(e) {
   const el=e.target, k=el.dataset.bind;
   if(!k||locked)return;
   const instant=el.type==='checkbox'||el.tagName==='SELECT';
-  if((e.type==='input'&&instant)||(e.type==='change'&&!instant&&k!=='cueData')){
+  const jsonField=k==='cueData'||k==='shotArgs';
+  if(e.type==='change'&&k==='n.shot.filter'){
+    typingGroup=null;
+    // Change the filter controls without discarding the current key.
+    draw();
+    return;
+  }
+  if((e.type==='input'&&instant)||(e.type==='change'&&!instant&&!jsonField)){
     if(e.type==='change')typingGroup=null;
     return;
   }
-  if(k==='cueData'&&e.type==='input')return;
+  if(jsonField&&e.type==='input')return;
   const v=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value;
   if(k==='n.frames')el.closest('.field').querySelector('small').textContent='约 '+seconds(v);
   let data;
-  if(k==='cueData'){
+  if(jsonField){
     try{data=JSON.parse(v);if(!data||Array.isArray(data)||typeof data!=='object')throw Error()}
     catch{flash('请输入有效的 JSON 对象');el.setCustomValidity('请输入 JSON 对象');el.reportValidity();return}
     el.setCustomValidity('');
   }
   checkpoint(instant?null:k);
   const n=node(id), d=g().goals.find(x=>x.id===id);
-  if(k==='camera'){
+  if(k==='shotMode'||k==='shotArgs'||k.startsWith('n.shot.')){
+    bindShot(n,k,v,el.value,data);
+    if(k.endsWith('.at')){
+      const marker=document.querySelector('.stamp.current');
+      if(marker){marker.textContent=v;marker.title=seconds(v)}
+    }
+    const hint=el.closest('.field')?.querySelector('small');
+    if(hint&&(k.endsWith('.at')||k==='n.shot.frames'))hint.textContent=seconds(k.endsWith('.at')?v:S.shotLength(n));
+  }else if(k==='camera'){
     if(v)n.camera={waypoint:Number(Object.keys(points)[0]||0)};else delete n.camera;
   }else if(k==='cameraMode'){if(v==='jump')delete n.camera.speed;else n.camera.speed=Number(v)}
   else if(k==='timed'){
@@ -612,6 +754,7 @@ function remove(){
 function action(cmd,v,e){
   const n=node(id);
   switch(cmd){
+    case 'keyPick':case 'keyAdd':case 'keyRemove':case 'fit':editKey(cmd,v,n);break;
     case 'tab':goTab(v);break;
     case 'select':goTab(tab,v);break;
     case 'goto':if(node(v)){close();goTab('nodes',v)}break;
