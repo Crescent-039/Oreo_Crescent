@@ -198,7 +198,8 @@ with connect(studio, data, project) as call:
 
 - `shipyard.survey` 让测试在展开基地、建好电厂和矿场后，再建造指定兵营，训练一名步兵并移动到 `to`。等待视野刷新后再选船厂位置。`scout` 仍可先移动已有单位，包括尚未展开的基地车。
 - `bridge.mobilize` 填写 1 至 6 个前置建筑 ID。测试按顺序生产建筑，再分别生产射击车和试走车。此时必须给出 `unit`、`from`、`gun` 和 `gunAt`。两辆车从工厂开到各自集结点，之后执行过桥、折返、拆桥和绕行。省略该列表可选用地图中原有的载具。
-- 对手仍会行动。检查失败时先看发令回执、单位 ID 和 `stage`，可在调试运行打开 `includeReplay` 记录实际命令和帧号。若只想看某一时刻，按记录中的 `setup` 开局，在 `inputs` 标注的帧提交同样的 `orders`，再用 `sim.query` 检查单位血量、位置与在途弹头。
+- 对手仍会行动。检查失败时先看发令回执、单位 ID 和 `stage`。从试走车开始过桥到桥面塌陷，`evidence.bridge.shooterHistory` 只记录射击车位置、血量发生变化的帧。超过 32 条时保留最初 31 条和最近一条，并标记 `shooterHistoryTruncated`。射击车提前不可用时，`unavailableAt` 给出首次观察到此状态的帧。此字段本身无法判定伤害来源。
+- 可在调试时打开 `includeReplay`。将包含 `battle` 的 `record.setup` 传给 `player.open`，用 `sim.step` 推进，在 `inputs` 标注的帧提交同样的 `orders`，再用 `sim.query` 检查单位血量、位置与在途弹头。最后将 `sim.status.hash` 与 `record.expected.stateHash` 比对。
 
 ### 读取失败信息
 

@@ -263,6 +263,7 @@ pub(in super::super) fn playability(
                 side: c.side,
                 limit: c.frames,
                 stage: "initialize",
+                shooter: None,
                 log: vec![],
                 evidence: json!({}),
             };
@@ -316,6 +317,7 @@ struct Lab {
     side: Side,
     limit: u32,
     stage: &'static str,
+    shooter: Option<movement::Shooter>,
     log: Vec<Value>,
     evidence: Value,
 }
@@ -469,9 +471,14 @@ impl Lab {
             self.room.frame < self.limit,
             "trial reached the frame limit"
         );
-        let count = n.min(self.limit - self.room.frame);
-        self.room.run(count, &[])?;
-        ensure!(!self.room.ended, "match ended before the check completed");
+        let mut remaining = n.min(self.limit - self.room.frame);
+        while remaining > 0 {
+            let batch = if self.shooter.is_some() { 1 } else { remaining };
+            self.room.run(batch, &[])?;
+            self.observe_shooter()?;
+            ensure!(!self.room.ended, "match ended before the check completed");
+            remaining -= batch;
+        }
         Ok(())
     }
 
@@ -487,6 +494,7 @@ impl Lab {
             .push(json!({"frame":frame,"order":command,"receipt":receipt}));
         let rows = result?;
         ensure!(accepted_order(&rows), "receiver refused order: {rows:?}");
+        self.observe_shooter()?;
         ensure!(!self.room.ended, "match ended during order");
         Ok(())
     }
