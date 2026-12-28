@@ -15,6 +15,7 @@ mod mirror;
 mod occlusion;
 pub(crate) use occlusion::Foliage;
 mod pipeline;
+mod transit;
 mod underfoot;
 
 #[cfg(all(test, tests_render_a_r))]
@@ -488,13 +489,17 @@ impl Landscape {
             atmosphere::sun_step(&self.style, last) != atmosphere::sun_step(&self.style, frame)
         });
         self.sky.begin(frame, self.last);
+        self.sky.transit.begin(&self.style, frame, self.last);
         self.last = Some(frame);
         let w = climate(&self.style, frame);
         self.wakes.begin(frame);
-        let contacts = contacts.inspect(|contact| match *contact {
-            Contact::Wake(id, pos, _) => self.wakes.add(id, pos, frame),
-            Contact::Splash(id, pos) => self.sky.impact(id, pos, frame),
-            _ => {}
+        let contacts = contacts.inspect(|contact| {
+            self.sky.transit.observe(*contact, frame);
+            match *contact {
+                Contact::Wake(id, pos, _) => self.wakes.add(id, pos, frame),
+                Contact::Splash(id, pos) => self.sky.impact(id, pos, frame),
+                _ => {}
+            }
         });
         if self.style.tracks || self.style.scars {
             let wash = weathering_step(&self.style, w);
@@ -536,7 +541,7 @@ impl Landscape {
         queue.write_buffer(&self.constants, 0, bytemuck::cast_slice(&u));
         if frame % 30 == 0 && log::log_enabled!(log::Level::Debug) {
             log::debug!(
-                "Landscape frame {frame}: marks {:?}, pages {}, snow {}, wet {}, mark bytes {}, wake bytes {}, uploads {}, splashes {}",
+                "Landscape frame {frame}: marks {:?}, pages {}, snow {}, wet {}, mark bytes {}, wake bytes {}, uploads {}, splashes {}, plumes {}, gusts {}",
                 self.marks.counts,
                 self.marks.page_count(),
                 w.snow,
@@ -545,6 +550,8 @@ impl Landscape {
                 self.wake_atlas.bytes(),
                 self.uploads,
                 self.sky.splash_count(),
+                self.sky.transit.count(),
+                self.sky.transit.impulses(),
             );
         }
     }
@@ -570,7 +577,8 @@ impl Landscape {
             && self.weather.wet > 43
             && self.weather.snow < 89
             && self.atlas.has_basins();
-        if !(plants || pools) || batch.camera_uniform()._pad > 0.5 {
+        let plumes = self.sky.transit.count();
+        if !(plants || pools || plumes != 0) || batch.camera_uniform()._pad > 0.5 {
             return;
         }
         pass.set_bind_group(0, batch.camera_bind_group(), &[]);
@@ -580,6 +588,10 @@ impl Landscape {
         if pools {
             pass.set_pipeline(&self.pipeline.basins);
             pass.draw(0..6, 0..tiles.1);
+        }
+        if plumes > 0 {
+            pass.set_pipeline(&self.pipeline.airborne);
+            pass.draw(0..6 * 14, 0..plumes);
         }
         if plants {
             self.pipeline.vegetation(pass, tiles.1);

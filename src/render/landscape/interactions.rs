@@ -48,8 +48,8 @@ impl Landscape {
         true
     }
 
-    pub(crate) fn tracks(&mut self, id: u64, xy: [i32; 2], weight: f32) {
-        self.marks.axle(id, xy, weight);
+    pub(crate) fn tracks(&mut self, id: u64, xy: [i32; 2], weight: f32, tyre: bool) {
+        self.marks.axle_profile(id, xy, weight, tyre);
     }
 }
 

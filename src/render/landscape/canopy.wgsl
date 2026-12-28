@@ -85,7 +85,10 @@ fn planted(idx:u32,instance:Instance,shadow:bool,raised:bool)->VertexOutput{
     // leaves. Each screen draw is still just the visible tile stream.
     if !shadow && raised!=(!weed && age<0.67) {return v;}
     let shade=select(0.,1.,shadow);
-    let motion=gale(p)*(0.71+0.45*k.z)*select(1.,0.83,stamp>=16. && stamp<32.)*(1.-smoothstep(0.,0.42,age));
+    let breeze=gale(p)*(0.71+0.45*k.z)*select(1.,0.83,stamp>=16. && stamp<32.);
+    var gust=0.;
+    if !down && geo.motion.x>0. {gust=pressure_at(p);}
+    let motion=clamp(breeze+gust,-0.298,0.298)*(1.-smoothstep(0.,0.42,age));
     let at=instance.position-instance.diamond_offset+vec2f(30.,15.);
     let jitter=vec2f(k.x-0.5,n.y-0.5);
     let foot=at+vec2f(29.*(jitter.x-jitter.y),14.*(jitter.x+jitter.y)-select(7.5,0.,slope==0u));
@@ -208,18 +211,22 @@ fn plant_pixel(input:VertexOutput,solid:bool)->PlantHit{
     let spring=geo.drift.w;
     let fall=saturate(autumn*0.28+winter+0.11*spring);
     let shed=smoothstep(fall-0.23,fall+0.05,needles.g)*(1.-smoothstep(0.81,0.98,winter));
-    let cover=select(shed,1.,evergreen||tuft);
+    // Occasional old snags and sparse leaders. The same partial crown
+    // and branch holes feed the shadow, colour and depth samplers.
+    let weathered=smoothstep(0.941,0.993,phase)*select(0.,1.,id<32.);
+    let sparse=smoothstep(weathered-0.19,weathered+0.04,needles.g);
+    let cover=select(shed,1.,evergreen||tuft)*mix(1.,sparse,weathered);
     let a=leaves.a*cover;
     var alpha=wood.a*(1.-a)+a;
     if shadow {
-        let root=vec2f((input.uv.x-0.5)*7.,(input.uv.y-119./128.)*4.2);
+        let root=vec2f((input.uv.x-0.5)*5.2,(input.uv.y-119./128.)*3.36);
         alpha=max(alpha,(1.-smoothstep(0.,1.,dot(root,root)))*0.91*(1.-split));
     }
     if alpha<0.038 {discard;}
     let faded=select(1.,1.-smoothstep(0.22,0.93,frost),tuft);
     let visibility=faded*input.shore_corners.z*geo.detail.x*(1.-pressed*select(0.08,0.46,tuft));
     if shadow {
-        return PlantHit(vec4f(0.009,0.012,0.013,alpha*visibility*(0.21+0.28*geo.sun.z)),input.position.z,vec3f(0.),0.);
+        return PlantHit(vec4f(0.009,0.012,0.013,alpha*visibility*(0.23+0.34*geo.sun.z)),input.position.z,vec3f(0.),0.);
     }
     let standing=!tuft && pressed<0.67;
     // A covered leaf is a surface, just like bark. Only the filtered
@@ -306,7 +313,20 @@ fn plant_pixel(input:VertexOutput,solid:bool)->PlantHit{
     let carbon=input.diamond.x*(1.-0.68*frost)*mix(0.91,0.49,leaf_ratio);
     col=mix(col,col*vec3f(0.27,0.16,0.094)+vec3f(0.031,0.019,0.014),carbon);
     let key=solar_normal();
-    col*=1.+geo.finish.x*(dot(normal,key)-0.47)*0.235;
+    col*=1.+geo.finish.x*(dot(normal,key)-0.47)*0.241;
+    if standing {
+        // Bark darkens into the soil. Sparse sunlit leaflets transmit a
+        // restrained warm backlight, without making the canopy translucent.
+        let bottom=1.-smoothstep(0.,0.15,h);
+        let rim=smoothstep(0.30,0.87,lum)*(1.-smoothstep(0.09,0.77,normal.z));
+        let sunset=geo.sky.y*(1.-0.83*geo.air.w);
+        let facing=smoothstep(-0.85,0.23,dot(normal,key));
+        let transmission=leaf_ratio*rim*(1.-frost)*(0.24+0.76*sunset)*facing;
+        col*=1.-0.29*bottom;
+        col+=vec3f(0.205,0.103,0.027)*transmission;
+        col=mix(col,vec3f(0.305,0.263,0.20)*(0.33+0.97*lum),
+            weathered*0.43*(1.-frost));
+    }
     let opacity=select(alpha*visibility,1.,solid);
     var lit=input;
     lit.diamond=vec2f(30.,15.);

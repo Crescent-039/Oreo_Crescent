@@ -165,11 +165,23 @@ fn water_contact(p:vec2f,noise:f32,flow:vec2f,grain:vec4f)->vec3f{
     return response;
 }
 
-fn rain_rings(p:vec2f,t:f32)->f32{
-    let site=p*1.31+geo.drift.xy;
+fn rain_patch(site:vec2f,t:f32)->f32 {
     let seed=geo_grain(floor(site));
-    let tick=fract(t*1.25+seed.x);
-    let r=length(fract(site)-vec2f(0.50)+0.24*(seed.yz-0.5));
-    return (1.-smoothstep(0.008,0.057,abs(r-0.31*tick)))*(1.-tick)
-        *smoothstep(0.,0.18,geo.air.y-seed.z*0.92);
+    let phase=t*(1.08+seed.y*0.47)+seed.x;
+    let q=geo_grain(floor(site)+floor(phase)*vec2f(5.,29.));
+    let u=fract(phase);
+    let r=length(fract(site)-vec2f(0.5)+0.37*(q.yz-0.5));
+    let crest=0.263*u;
+    let front=1.-smoothstep(0.003,0.039,abs(r-crest));
+    let trough=1.-smoothstep(0.,0.043,abs(r-crest+0.053));
+    let pulse=smoothstep(0.,0.09,u)*(1.-smoothstep(0.18,0.95,u));
+    return (front-0.22*trough)*pulse*(0.45+0.44*seed.z)*smoothstep(0.,0.26,geo.air.y-q.x*1.12);
+}
+fn rain_rings(p:vec2f,t:f32)->f32{
+    let q=mat2x2f(vec2f(0.94,0.57),vec2f(-0.57,0.94))*p;
+    var drop=rain_patch(q+geo.drift.xy,t);
+    if geo.look.w>0.53 && camera.zoom>0.76 {
+        drop+=0.51*rain_patch(1.49*p.yx-geo.drift.yx,t*1.21);
+    }
+    return drop*smoothstep(0.28,0.75,camera.zoom);
 }

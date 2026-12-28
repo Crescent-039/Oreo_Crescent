@@ -26,7 +26,8 @@ const MAX_STAMPS: usize = 8192;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Contact {
-    Wheels(u64, [i32; 2]),
+    Wheels(u64, [i32; 2], f32, bool),
+    Downwash(u64, [i32; 2], f32, f32),
     Wake(u64, [i32; 2], i32),
     Blast(u64, [i32; 2]),
     Splash(u64, [i32; 3]),
@@ -169,8 +170,8 @@ impl History {
         self.shells.trim(frame);
         for c in contacts.take(MAX_DRAWN) {
             match c {
-                Contact::Wheels(id, coord) if style.tracks => {
-                    self.axle(id, coord, 1.0);
+                Contact::Wheels(id, coord, _, tyre) if style.tracks => {
+                    self.axle_profile(id, coord, 1.0, tyre);
                 }
                 Contact::Blast(id, coord) | Contact::Fire(id, coord) if style.scars => {
                     let fire = matches!(c, Contact::Fire(..));
@@ -212,7 +213,7 @@ mod tests {
     fn page_budget_and_viewer_gaps() {
         let mut m = History::new([64, 64]);
         let s = Surface::default();
-        let car = |x| Contact::Wheels(1, [x, 240]);
+        let car = |x| Contact::Wheels(1, [x, 240], 0., false);
         m.capture(1, &s, 0, [car(640)].into_iter());
         m.capture(2, &s, 0, std::iter::empty());
         m.capture(3, &s, 0, [car(700)].into_iter());

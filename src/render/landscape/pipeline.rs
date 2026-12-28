@@ -10,6 +10,7 @@ pub(super) struct Pipelines {
     pub(super) water: wgpu::RenderPipeline,
     pub(super) basins: wgpu::RenderPipeline,
     spray: wgpu::RenderPipeline,
+    pub(super) airborne: wgpu::RenderPipeline,
     pub(super) shade: wgpu::RenderPipeline,
     pub(super) crown: wgpu::RenderPipeline,
     pub(super) fringe: wgpu::RenderPipeline,
@@ -71,6 +72,8 @@ fn shader_source() -> String {
             "\n",
             include_str!("splash.wgsl"),
             "\n",
+            include_str!("transit.wgsl"),
+            "\n",
             include_str!("haze.wgsl"),
             "\n",
             include_str!("atmosphere.wgsl"),
@@ -105,6 +108,8 @@ fn terrain_and_water_validate_as_one_shader_module() {
         "fs_tide_mask",
         "vs_spray",
         "fs_spray",
+        "vs_plume",
+        "fs_plume",
         "fs_landscape",
         "fs_earth_receiver",
         "fs_timber_receiver",
@@ -216,7 +221,7 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: Some(vertex),
-                    buffers: if vertex == "vs_spray" {
+                    buffers: if matches!(vertex, "vs_spray" | "vs_plume") {
                         &[]
                     } else {
                         &instances
@@ -240,7 +245,11 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
                     depth_compare: Some(
                         if matches!(
                             fragment,
-                            "fs_crown" | "fs_foliage" | "fs_spray" | "fs_timber_receiver"
+                            "fs_crown"
+                                | "fs_foliage"
+                                | "fs_spray"
+                                | "fs_plume"
+                                | "fs_timber_receiver"
                         ) {
                             wgpu::CompareFunction::LessEqual
                         } else if vertex == "vs_sky" {
@@ -283,6 +292,15 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
         None,
     );
     let shade = botanical("Tree shadows", "vs_branch_shadow");
+    let airborne = make(
+        "Wheel dust, tracks, snow and low flight",
+        &pipeline_layout,
+        "vs_plume",
+        "fs_plume",
+        batch.target_format(),
+        true,
+        blend,
+    );
     let spray = make(
         "Water impact columns and spray",
         &pipeline_layout,
@@ -463,6 +481,7 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
         water,
         basins,
         spray,
+        airborne,
         shade,
         crown,
         fringe,

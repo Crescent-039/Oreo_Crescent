@@ -25,7 +25,17 @@ impl History {
         self.frame = frame;
     }
 
+    #[cfg(test)]
     pub(in crate::render::landscape) fn axle(&mut self, id: u64, xy: [i32; 2], weight: f32) {
+        self.axle_profile(id, xy, weight, false);
+    }
+    pub(in crate::render::landscape) fn axle_profile(
+        &mut self,
+        id: u64,
+        xy: [i32; 2],
+        weight: f32,
+        tyre: bool,
+    ) {
         if self.current.contains_key(&id) {
             return;
         }
@@ -52,7 +62,11 @@ impl History {
             previous
         };
         let mass = weight.clamp(0.4, 2.0);
-        let width = 1.22 + 0.34 * mass;
+        let width = if tyre {
+            1.11 + 0.28 * mass
+        } else {
+            1.22 + 0.34 * mass
+        };
         let turn = (normal[0] - from[0]).hypot(normal[1] - from[1]) * width;
         let steps = ((d + turn) * 1.32).ceil().max(1.) as usize;
         if self.budget < steps {
@@ -77,7 +91,18 @@ impl History {
                 for i in u..=u + 1 {
                     for j in v..=v + 1 {
                         let q = (x - i as f32).hypot(y - j as f32);
-                        let alpha = byte((1.01 + 0.09 * mass - q).max(0.) * (0.35 + 0.23 * mass));
+                        // The tangent is shared by both tracks. Keep the
+                        // existing ink, expiry and sparse sample footprint.
+                        // A tyre draws a fine continuous line. A tracked
+                        // vehicle stamps transverse plates with narrow gaps.
+                        let alpha = if tyre {
+                            byte((0.84 + 0.045 * mass - q).max(0.) * (0.39 + 0.18 * mass))
+                        } else {
+                            let section =
+                                ((i as f32 * n[1] - j as f32 * n[0]) * 0.42).fract().abs();
+                            let plate = 1. - 0.34 * (1. - ((section - 0.5).abs() * 5.).min(1.));
+                            byte((1.01 + 0.09 * mass - q).max(0.) * (0.37 + 0.26 * mass) * plate)
+                        };
                         if alpha != 0 {
                             self.touch(i, j, [alpha, 0, 0, 0], [0; 4], expiry, true);
                         }

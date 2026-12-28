@@ -16,6 +16,9 @@ struct SurfaceParams {
     sun:vec4f, // ground cast xy per height, daylight, grade contrast
     look:vec4f, // aerial perspective, hydrodynamics, transit particles, detail budget
     haze:vec4f, // valley fog, sandstorm, local lightning, heat
+    motion:vec4f, // active impulse and particle counts
+    impulses:array<vec4f,12>,
+    puffs:array<vec4f,224>,
 };
 @group(2) @binding(1) var geo_field: texture_2d_array<f32>;
 @group(2) @binding(2) var geo_material: texture_2d_array<f32>;

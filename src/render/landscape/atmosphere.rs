@@ -10,7 +10,8 @@ pub(super) const DETAILS: usize = COVER_CLOCK + 4;
 pub(super) const SUN: usize = DETAILS + 8;
 pub(super) const LOOK: usize = SUN + 4;
 pub(super) const HAZE: usize = LOOK + 4;
-pub(super) const FLOATS: usize = HAZE + 4;
+pub(super) const TRANSIT: usize = HAZE + 4;
+pub(super) const FLOATS: usize = TRANSIT + super::transit::FLOATS;
 
 // Cached ground colour depends only on this bin and the other weather
 // keys. Moving crowns and cast silhouettes follow the continuous arc.
@@ -102,6 +103,7 @@ impl Passes {
 
 #[derive(Default)]
 pub(super) struct WeatherFrame {
+    pub(super) transit: super::transit::Transit,
     sources: HashSet<u64>,
     seen: HashSet<u64>,
     rings: VecDeque<(u64, [i32; 3], u32)>,
@@ -152,6 +154,7 @@ impl WeatherFrame {
         homes: &[[f32; 2]; 8],
         palette: [u8; 2],
     ) {
+        self.transit.write(&mut output[TRANSIT..], frame);
         let season = phase(s, frame);
         let [summer, autumn, winter, spring] = year(season);
         let time = frame as f32 / 30.;

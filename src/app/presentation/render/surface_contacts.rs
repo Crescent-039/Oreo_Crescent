@@ -178,14 +178,17 @@ pub(crate) fn observe_ground_cover(
                 cover.vehicle(e.stable_id(), [x, y], |x, y| known(x, y) && dry(x, y));
             }
             if tracks {
-                let mass = sim
+                let ty = sim
                     .interner()
-                    .object_type(e.type_ref(), &rt.resources.rules)
-                    .map_or(1., |t| {
-                        (0.46 + t.weight.to_num::<f32>() * 0.14 + (t.size as f32) * 0.07)
-                            .clamp(0.46, 1.86)
-                    });
-                surface.tracks(e.stable_id(), [x, y], mass);
+                    .object_type(e.type_ref(), &rt.resources.rules);
+                let mass = ty.map_or(1., |t| {
+                    (0.46 + t.weight.to_num::<f32>() * 0.14 + (t.size as f32) * 0.07)
+                        .clamp(0.46, 1.86)
+                });
+                let tyre = ty.is_some_and(|t| {
+                    t.speed_type == crate::rules::locomotor_type::SpeedType::Wheel
+                });
+                surface.tracks(e.stable_id(), [x, y], mass, tyre);
             }
         }
     }
@@ -225,8 +228,10 @@ pub(super) fn update(
             (x, y, z, effect)
         } else {
             let e = frame.object(id)?;
-            if e.category() != EntityCategory::Unit
-                || e.on_bridge()
+            if !matches!(
+                e.category(),
+                EntityCategory::Unit | EntityCategory::Aircraft
+            ) || e.on_bridge()
                 || e.on_carryall
                 || e.seen.translucent_fog_concealed
                 || e.seen.visual_character == 5
@@ -238,12 +243,25 @@ pub(super) fn update(
                 return None;
             }
             let kind = e.locomotor.as_ref()?.active_kind();
-            if !rolls(Some(kind)) && !matches!(kind, LocomotorKind::Ship | LocomotorKind::Hover) {
+            if !rolls(Some(kind))
+                && !matches!(
+                    kind,
+                    LocomotorKind::Ship
+                        | LocomotorKind::Hover
+                        | LocomotorKind::Jumpjet
+                        | LocomotorKind::Fly
+                )
+            {
                 return None;
             }
             mover = Some((e, kind));
             let [x, y] = position_world_xy(&e.position);
-            (x, y, e.place.world_z_leptons, Contact::Wheels(id, [x, y]))
+            (
+                x,
+                y,
+                e.place.world_z_leptons,
+                Contact::Wheels(id, [x, y], 0., false),
+            )
         };
         let (rx, ry) = (
             u16::try_from(x.div_euclid(256)).ok()?,
@@ -275,6 +293,33 @@ pub(super) fn update(
                 .then_some(Contact::Splash(id, [x, y, i32::from(cell.level as i8)]));
         }
         if let Some((entity, kind)) = mover {
+            let level = floor as f32 / crate::util::lepton::GROUND_LEVEL_HEIGHT_LEPTONS as f32;
+            if !water
+                && matches!(
+                    kind,
+                    LocomotorKind::Hover | LocomotorKind::Jumpjet | LocomotorKind::Fly
+                )
+            {
+                let dz = z.saturating_sub(floor);
+                let min = if kind == LocomotorKind::Hover { 0 } else { 35 };
+                if !(min..322).contains(&dz) {
+                    return None;
+                }
+                return Some(Contact::Downwash(
+                    id,
+                    [x, y],
+                    level,
+                    (1. - dz as f32 / 322.)
+                        * if kind == LocomotorKind::Hover {
+                            0.64
+                        } else {
+                            1.
+                        },
+                ));
+            }
+            if matches!(kind, LocomotorKind::Jumpjet | LocomotorKind::Fly) {
+                return None;
+            }
             if water {
                 let rules = &rt.resources.rules;
                 let object = sim.interner().object_type(entity.type_ref(), rules)?;
@@ -284,9 +329,14 @@ pub(super) fn update(
                 }
                 return Some(Contact::Wake(id, [x, y], floor));
             }
-            if !rolls(Some(kind)) {
+            if !rolls(Some(kind)) || !touches_ground(z, floor) {
                 return None;
             }
+            let tyre = sim
+                .interner()
+                .object_type(entity.type_ref(), &rt.resources.rules)
+                .is_some_and(|t| t.speed_type == crate::rules::locomotor_type::SpeedType::Wheel);
+            return Some(Contact::Wheels(id, [x, y], level, tyre));
         }
         touches_ground(z, floor).then_some(contact)
     });
