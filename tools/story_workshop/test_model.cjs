@@ -1,0 +1,118 @@
+// node --test tools/story_workshop/test_model.cjs
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const path=require('node:path');
+const fs=require('node:fs');
+const s=require('./model.js');
+const home=process.env.OREO_STORY_EXAMPLE || path.join(__dirname,'../../examples/gameplay/Storywatch');
+function fresh(){
+  return s.structure(Object.fromEntries(Object.entries(s.paths).map(([k,file])=>
+    [k,JSON.parse(fs.readFileSync(path.join(home,file),'utf8'))])));
+}
+test('the shipped episode resolves the complete story graph and all referenced media',()=>{
+  const p=fresh();
+  assert.deepEqual(s.lint(p,new Set(fs.readdirSync(home))),[]);
+  assert.equal(p.radio.hud.nodes.filter(n=>n.voice).length,16);
+  assert.equal(p.radio.hud.nodes.filter(n=>n.op==='choice').length,2);
+});
+test('rename retargets decisions, incoming edges, entry and timeout',()=>{
+  const p=fresh(),h=p.radio.hud;
+  const first=h.start;
+  s.rename(p,first,'begin');
+  assert.equal(h.start,'begin');
+  s.rename(p,'lost','notReceived');
+  s.rename(p,'rescue','recover');
+  assert(h.nodes.some(n=>n.timeout==='notReceived'));
+  assert(h.nodes.find(n=>n.id==='spare').options.some(o=>o.to==='recover'));
+  assert(s.lint(p).some(e=>e.warn&&e.message.includes('lost')));
+  p.flow.plugin='other.plugin';
+  assert.deepEqual(s.lint(p),[]);
+  assert.throws(()=>s.rename(p,'spare','recover'));
+});
+test('insert and delete retarget just the affected connections',()=>{
+  const p=fresh(), copy=s.clone(p);
+  const n=s.insert(p,0,'line');
+  assert.equal(p.radio.hud.nodes[0].next,n.id);
+  s.remove(p,n.id,n.next);
+  assert.deepEqual(p,copy);
+});
+test('zero duration loops, disconnected nodes and invalid choice defaults',()=>{
+  const p=fresh(),nodes=p.radio.hud.nodes;
+  nodes.find(n=>n.id==='light').next='light';
+  nodes.find(n=>n.id==='spare').default=5;
+  assert(s.lint(p).some(e=>e.id==='light'&&!e.warn));
+  assert(s.lint(p).some(e=>e.id==='spare'&&!e.warn));
+  assert(s.lint(p).some(e=>e.id==='lightLine'&&e.warn));
+});
+test('missing voices and bad references are diagnosed before IO',()=>{
+  const p=fresh(),n=p.radio.hud.nodes.find(n=>n.id==='contact');
+  n.voice='../fail.wav';
+  assert(s.lint(p).some(e=>e.id==='contact'&&!e.warn));
+  for(const name of ['','..','D:/secret.wav','night\\line.wav','..test.wav','/voice.wav','voice.mp3','foo:bar.wav'])
+    assert(!s.voice(name));
+  const p2=fresh();p2.radio.hud.nodes[1].id=p2.radio.hud.nodes[0].id;
+  assert.throws(()=>s.structure(p2));
+});
+test('the 512-node limit and timing are enforced separately',()=>{
+  const p=fresh(), h=p.radio.hud;
+  const current=h.nodes.find(n=>n.id==='contact');
+  const issues=s.lint(p,null,{points:{1:[1,2]},durations:{[current.voice]:30}});
+  assert(issues.some(x=>x.id==='contact'&&x.warn));
+  assert(issues.some(x=>x.id==='contact'&&!x.warn));
+  while(h.nodes.length<512)s.insert(p,0,'line');
+  assert.deepEqual(s.lint(p),[]);
+  assert.throws(()=>s.insert(p,0,'line'));
+});
+test('objective events require a declared target and bounded integer value',()=>{
+  const p=fresh();const q=s.insert(p,1,'cue');
+  q.name='objective';q.data={id:'bad',op:'set',value:0.3};
+  assert.equal(s.lint(p).filter(x=>x.id===q.id&&!x.warn).length,2);
+  q.data={id:'convoy',op:'set',value:2};
+  assert.deepEqual(s.lint(p),[]);
+});
+
+const graph=require('./graph.js');
+test('compact cards preserve all choices, joins, external timeouts and the default path',()=>{
+  const h=fresh().radio.hud;
+  const {groups,owner}=graph.layout(h);
+  assert(groups.length<h.nodes.length);
+  assert.equal(owner.size,h.nodes.length);
+  assert.equal(owner.get('polar'),owner.get('contact'));
+  assert.notEqual(owner.get('light'),owner.get('dark'));
+  assert.equal(owner.get('open').from.length,2);
+  assert.equal(owner.get('spare').links[1].text,'加固北门 · 默认');
+  assert.equal(owner.get('listen').links[1].to,owner.get('lost'));
+  assert.equal(owner.get('return').links[1].timeout,true);
+  for(const g of groups)for(const e of g.links)assert(g.rank<e.to.rank);
+  assert.equal(graph.layout(h,true).groups.length,h.nodes.length);
+});
+test('an unfinished graph stays navigable with joins, cycles and missing targets',()=>{
+  const nodes=[
+    {id:'go',op:'choice',options:[{to:'loop',text:'回头'},{to:'none',text:'缺失'}]},
+    {id:'loop',op:'line',next:'go'},
+    {id:'island',op:'pause',next:'island'},
+  ];
+  for(const full of [false,true]){
+    const {owner}=graph.layout({nodes,start:'go'},full);
+    assert.equal(owner.get('go').links[1].to,undefined);
+    assert(owner.get('loop').links[0].back);
+    assert(owner.get('island').disconnected);
+    assert(owner.get('island').links[0].back);
+  }
+});
+test('similarly named objectives in another project have no station dependencies',()=>{
+  const p=fresh();
+  p.goals.hud.goals.pop();
+  assert(s.lint(p).some(e=>e.warn&&e.message.includes('snow')));
+  p.flow.plugin='sample.base';
+  assert.deepEqual(s.lint(p),[]);
+});
+test('a tracked objective supports waypoint zero and missing map points are diagnosed',()=>{
+  const p=fresh(),g=p.goals.hud.goals[0];
+  const metadata={points:Object.fromEntries(Array.from({length:10},(_,i)=>[i,[7,3]]))};
+  g.waypoint=0;assert.deepEqual(s.lint(p,null,metadata),[]);
+  g.waypoint=34;
+  assert(s.lint(p,null,metadata).some(e=>e.id===g.id&&e.tab==='goals'&&!e.warn));
+  delete g.waypoint;
+  assert.deepEqual(s.lint(p,null,metadata),[]);
+});
