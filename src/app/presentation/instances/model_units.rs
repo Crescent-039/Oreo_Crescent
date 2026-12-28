@@ -208,8 +208,7 @@ pub(super) struct ModelUnitDraw<'a> {
 /// matrix, as the posed composite does (`unit_atlas` PoseTilt arms); other
 /// bodies take Unit `0x0073BA4C..0x0073BC11`'s per-part matrices, level when
 /// the locomotor gives no ground pose.
-fn pose_matrices(declared: &DeclaredModel, pose: &ModelUnitPose) -> [glam::Mat4; 3] {
-    let half_sizes = declared.half_sizes;
+pub(super) fn pose_matrices(half_sizes: [f32; 2], pose: &ModelUnitPose) -> [glam::Mat4; 3] {
     let ground = |ground: GroundPose| {
         crate::render::vxl_raster::ground_unit_pose_matrices(
             pose.slope_type,
@@ -277,7 +276,7 @@ pub(super) fn emit_model_unit(
         .and_then(|rules| super::model_art::model_ramp(rules, draw.house));
     let request = ModelPose {
         model: Arc::clone(declared),
-        matrices: pose_matrices(declared, &pose),
+        matrices: pose_matrices(declared.half_sizes, &pose),
         gun: pose.gun,
         ramp,
         frames: model_frames(draw.entity, &declared.model, pose.gun),
