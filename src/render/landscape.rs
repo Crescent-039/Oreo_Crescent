@@ -237,6 +237,7 @@ impl Landscape {
         }
     }
 
+    #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
     pub(crate) fn recovery_profile(&self) -> LandscapeProfile {
         LandscapeProfile {
             recipe: self.style.clone(),
