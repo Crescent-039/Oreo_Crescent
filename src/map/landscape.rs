@@ -295,6 +295,7 @@ impl Surface {
         number!("SunShadows", v.sun_shadows);
         number!("AirDepth", v.air_depth);
         number!("WaterMotion", v.water_motion);
+        number!("ContactFX", v.contact_fx);
         number!("ContactFx", v.contact_fx);
         number!("DetailBudget", v.detail_budget);
         if let Some(n) = string("Snow") {
@@ -417,6 +418,16 @@ mod tests {
         }
         assert_eq!(Surface::parse(&IniFile::from_str("[Basic]")).unwrap(), None);
     }
+    #[test]
+    fn contact_fx_accepts_acronym_and_emits_one_canonical_key() {
+        let ini = IniFile::from_str("[OreoTerrain]\nEnabled=yes\nContactFX=0\n");
+        let s = Surface::parse(&ini).unwrap().unwrap();
+        assert_eq!(s.contact_fx, 0);
+        let section = s.section().unwrap();
+        assert!(section.contains("ContactFx=0"));
+        assert!(!section.contains("ContactFX="));
+    }
+
     #[test]
     fn detail_defaults_leave_old_recipes_intact_and_zero_is_explicit() {
         let legacy = IniFile::from_str("[OreoTerrain]\nEnabled=yes\n");

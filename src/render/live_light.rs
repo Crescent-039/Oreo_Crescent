@@ -1,5 +1,6 @@
 //! Per-view bins of world-space receivers/casters and short-lived explosion lights.
 mod assets;
+mod daylight;
 mod roof;
 
 use std::{
@@ -141,10 +142,32 @@ pub(super) fn upload(gpu: &GpuContext, texture: &wgpu::Texture, bytes: &[u8], he
     );
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum SceneWrite {
+    Same,
+    Clock,
+    Full,
+}
+
+fn scene_write(previous: &[[f32; 4]], next: &[[f32; 4]]) -> SceneWrite {
+    if previous.len() != next.len()
+        || next.len() < 2
+        || previous[0] != next[0]
+        || previous[2..] != next[2..]
+    {
+        SceneWrite::Full
+    } else if previous[1] != next[1] {
+        SceneWrite::Clock
+    } else {
+        SceneWrite::Same
+    }
+}
+
 pub(super) struct LiveData {
     pub(super) group: wgpu::BindGroup,
     pub(super) normals: wgpu::TextureView,
     scene: wgpu::Texture,
+    prior: Vec<[f32; 4]>,
     atlas: wgpu::TextureView,
     loaded: Option<bool>,
 }
@@ -275,6 +298,7 @@ impl LivePlane {
             group,
             normals,
             scene,
+            prior: Vec::new(),
             atlas,
             loaded,
         }
@@ -349,19 +373,55 @@ impl LivePlane {
         if rows > data.scene.height() {
             *data = Self::allocate(gpu, &self.layout, data.atlas.clone(), rows, data.loaded, data.normals.clone());
         }
-        upload(
-            gpu,
-            &data.scene,
-            bytemuck::cast_slice(&records),
-            rows,
-            WIDTH as u32 * 16,
-        );
+        // The only dynamic word in a stationary view is normally the
+        // clock. Keep that texel live without re-uploading the whole grid.
+        match scene_write(&data.prior, &records) {
+            SceneWrite::Same => return,
+            SceneWrite::Clock => {
+                gpu.queue().write_texture(
+                    data.scene.as_image_copy(),
+                    bytemuck::cast_slice(&records[..2]),
+                    wgpu::TexelCopyBufferLayout::default(),
+                    wgpu::Extent3d {
+                        width: 2,
+                        height: 1,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                data.prior[1] = records[1];
+            }
+            SceneWrite::Full => {
+                upload(
+                    gpu,
+                    &data.scene,
+                    bytemuck::cast_slice(&records),
+                    rows,
+                    WIDTH as u32 * 16,
+                );
+                data.prior = records;
+            }
+        }
     }
 }
 
 #[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn static_lighting_only_updates_clock_until_masks_or_camera_change() {
+        let mut data = LightGrid::new([0., 0.], [1080., 720.]).pack(51);
+        assert_eq!(scene_write(&[], &data), SceneWrite::Full);
+        assert_eq!(scene_write(&data, &data), SceneWrite::Same);
+        let old = data.clone();
+        data[1][0] += 1.;
+        assert_eq!(scene_write(&old, &data), SceneWrite::Clock);
+        data[2][3] = 128.;
+        assert_eq!(scene_write(&old, &data), SceneWrite::Full);
+        data[2] = old[2];
+        data[0][0] += 0.5;
+        assert_eq!(scene_write(&old, &data), SceneWrite::Full);
+    }
 
     #[test]
     fn posed_shadow_subtiles_preserve_all_bits_and_leave_the_scene_records_alone() {

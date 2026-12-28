@@ -230,7 +230,7 @@ fn moving_water(p:vec2f, b:vec4f, line:f32, cell:vec2f, sight:bool, soft_bank:bo
         col=mix(col,floor_color*attenuation,clarity);
         col+=shelf*focus*(0.031+0.06*gust.b)*vec3f(0.76,1.0,0.85);
         let caustic=(1.-smoothstep(0.,0.085,abs(refracted-0.14-0.29*gust.a)))*focus;
-        let fine=motion_quality()*smoothstep(0.28,0.84,camera.zoom)*smoothstep(0.,0.47,geo.look.w);
+        let fine=motion_quality()*smoothstep(0.22,0.54,view_detail());
         var lattice=0.;
         if fine>0. && shelf>0.01 && geo.sun.z>0.26 {
             lattice=sun_pool(bed,vec2f(swell.b,ripples.b),grad,flow,t)*geo.sun.z*(1.-silt);

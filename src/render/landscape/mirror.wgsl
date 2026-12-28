@@ -24,33 +24,56 @@ fn fs_mirror_record(input:SkyVertex)->@location(0) vec4f{
     let y=pixel.y/camera.zoom+camera.camera_pos.y;
     var hit=0.;
     var gain=0.;
-    var water=0.;
-    var last=0.;
+    // Use the same filtered coast and mean level as the beach. Raw cells
+    // snap at diagonals, especially conspicuous against a bright snow bank.
+    let size=vec2f(textureDimensions(geo_field));
+    let level=(128.+0.42*32.)/255.;
+    var last=curve_sample(xy,size);
+    var previous=0.;
+    var stop=155.;
+    var shore_found=last>=level;
     // Cross the vertical mirror ray with the stored native Z of the
     // already-composed SHP/VXL meshes. Weight high-contrast hulls near
     // the water. Stop reading at the first opaque curtain of shroud.
-    for(var k=1;k<=18;k++){
-        let d=f32(k)*3.+f32(k*k)*0.28;
+    let count=i32(round(mix(11.,18.,smoothstep(0.1,0.71,geo.look.w))));
+    for(var k=1;k<=count;k++){
+        let step=f32(k)*18./f32(count);
+        let d=step*3.+step*step*0.28;
         let uv=pixel-vec2f(0.,d*camera.zoom);
         let texel=vec2i(floor(uv));
-        if texel.y<0 || tactical_a_raw_at(vec2f(texel)+0.5)<127u {break;}
+        if texel.y<0 || tactical_a_raw_at(vec2f(texel)+0.5)<127u {stop=d;break;}
         let z=textureLoad(mirror_depth,texel,0);
         let row=world_row_from_native_depth(z,base);
         let h=row-(y-d);
-        let shore=mirror_bank(xy-vec2f(d/30.));
-        if shore<0.45 {water=d;}
-        if shore>0.51 && last<0.51 && water>0. && hit==0. {
-            hit=water+d;
-            gain=0.84*(1.-smoothstep(18.,123.,hit));
+        if !shore_found && previous<62. {
+            let shore=curve_sample(xy-vec2f(d/30.),size);
+            if shore>=level {
+                let t=clamp((level-last)/max(0.00001,shore-last),0.,1.);
+                let crossing=mix(previous,d,t);
+                // A tangent to a spit can jump between two roots of the
+                // distance field. Fade the shallow one over its approach.
+                let rise=curve_sample(xy-vec2f((crossing+9.)/30.),size)-
+                         curve_sample(xy-vec2f((crossing-9.)/30.),size);
+                let reflected=2.*crossing;
+                let light=0.69*smoothstep(0.003,0.064,rise)*
+                          (1.-smoothstep(13.,119.,reflected));
+                if light>gain {hit=reflected;gain=light;}
+                shore_found=true;
+            }
+            previous=d;
+            last=shore;
         }
-        last=shore;
         if h>d*0.5+3. && h<220. {
             let delta=abs(h-d*0.5);
             let strength=(1.-smoothstep(0.,22.,delta))*(1.-smoothstep(37.,139.,d));
             if strength>gain {gain=strength;hit=d;}
         }
     }
-    if gain<0.025 {return vec4f(0.);}
+    // The reflected tap can be farther than the crossing. Do not
+    // jump over the map edge or a closed shroud curtain behind it.
+    if hit>=stop {return vec4f(0.);}
+    gain*=1.-smoothstep(pixel.y/camera.zoom-9.,pixel.y/camera.zoom,hit);
+    if gain<0.012 {return vec4f(0.);}
     let uv=pixel-vec2f(0.,hit*camera.zoom);
     let texel=vec2i(floor(uv));
     if texel.y<0 || tactical_a_raw_at(vec2f(texel)+0.5)<127u {return vec4f(0.);}
@@ -65,7 +88,7 @@ fn fs_mirror_record(input:SkyVertex)->@location(0) vec4f{
 
 fn hull_scene(p:vec2i)->vec3f{
     let dims=vec2f(textureDimensions(mirror_color));
-    let scale=select(4.,2.,geo.sea.y>=0.5);
+    let scale=select(4.,2.,geo.sea.y>=0.5 && geo.look.w>=0.425);
     let uv=(vec2f(p)+0.5)/ceil(dims/scale);
     if scale<3. {
         return textureSampleLevel(mirror_color,geo_sampler,uv,0.).rgb;
@@ -88,7 +111,7 @@ fn fs_hull_plate(input:SkyVertex)->@location(0) vec4f{
         // The lower resolution plate filters a 2x2 or 4x4 source
         // footprint. Stop before this footprint crosses fog or wraps
         // around the repeating landscape sampler at a screen edge.
-        let r=select(2.,1.,geo.sea.y>=0.5);
+        let r=select(2.,1.,geo.sea.y>=0.5 && geo.look.w>=0.425);
         let lo=input.uv*dims-r;
         let hi=input.uv*dims+r;
         if any(lo<vec2f(0.)) || any(hi>dims) {return vec4f(0.);}

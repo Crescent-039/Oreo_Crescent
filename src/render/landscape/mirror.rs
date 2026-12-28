@@ -30,7 +30,11 @@ fn readable(color: &TextureView, depth: &TextureView) -> bool {
 
 impl Landscape {
     fn scale(&self) -> u32 {
-        if self.style.reflections >= 50 { 2 } else { 4 }
+        if self.style.reflections >= 50 && self.style.detail_budget >= 43 {
+            2
+        } else {
+            4
+        }
     }
     fn target(&self, color: &Texture, scale: u32, label: &str) -> TextureView {
         let device = &self.device;

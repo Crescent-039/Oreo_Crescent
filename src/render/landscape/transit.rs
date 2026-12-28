@@ -9,6 +9,7 @@ pub(super) const BURSTS: usize = 12;
 pub(super) const FLOATS: usize = 4 + BURSTS * 4 + KICKS * 8;
 const LIFE: u32 = 21;
 const PULSE: u32 = 27;
+const SEEN_LIMIT: usize = 4096;
 
 #[derive(Clone, Copy)]
 struct Puff {
@@ -61,6 +62,11 @@ impl Transit {
         }
         let (id, xy, level, kind, down) = match contact {
             Contact::Blast(id, [x, y]) | Contact::Splash(id, [x, y, _]) => {
+                // Never let a long volley grow the duplicate filter
+                // without bound. Seen animations still refresh their TTL.
+                if self.seen.len() >= SEEN_LIMIT && !self.seen.contains_key(&id) {
+                    return;
+                }
                 if self.seen.insert(id, frame).is_none() {
                     let at = [x as f32 / 256., y as f32 / 256.];
                     if !self.blast.iter().any(|&([a, b], t)| {
@@ -208,6 +214,19 @@ mod tests {
         assert_eq!(p.impulses(), 1);
     }
 
+    #[test]
+    fn shock_front_budget_survives_an_extreme_volley() {
+        let mut t = Transit::default();
+        t.begin(&Surface::default(), 10, Some(9));
+        for n in 0..SEEN_LIMIT + 100 {
+            t.observe(Contact::Blast(n as u64, [256 * n as i32, 0]), 10);
+        }
+        assert_eq!(t.seen.len(), SEEN_LIMIT);
+        assert_eq!(t.impulses(), BURSTS);
+        t.begin(&Surface::default(), 128, Some(10));
+        assert!(t.seen.is_empty());
+        assert_eq!(t.impulses(), 0);
+    }
     #[test]
     fn crowd_limit_and_disabled_layer() {
         for budget in [0, 48, 100] {

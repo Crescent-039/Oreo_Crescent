@@ -24,12 +24,13 @@ fn valley_air(p:vec2f,cell:vec2f)->vec4f {
     let direction=normalize(vec2f(geo.sun.x,0.97));
     let shaft=vec2f(dot(p,direction),dot(p,vec2f(-direction.y,direction.x)));
     var scatter=0.;
-    if dusk>0.03 && geo.haze.x>0.01 && geo.look.w>0.23 {
+    let fine=smoothstep(0.16,0.46,view_detail());
+    if dusk>0.03 && geo.haze.x>0.01 && fine>0. {
         // Warm shafts are interrupted by open sky. Only a softly scattered
         // fraction of sunlight reaches the air between two wooded banks.
         let rays=sea_tex(shaft*vec2f(0.00077,0.0051)+geo.drift.xy+breeze*0.46,1.4);
         let sky_gap=smoothstep(0.32,0.79,rays.b+0.22*(detail.g-0.5));
-        scatter=sky_gap*dusk*(0.19+0.81*wooded)*(1.-0.83*geo.air.w)*geo.sun.z;
+        scatter=fine*sky_gap*dusk*(0.19+0.81*wooded)*(1.-0.83*geo.air.w)*geo.sun.z;
     }
     let cold=mix(vec3f(0.56,0.68,0.74),vec3f(0.83,0.86,0.91),geo.air.z);
     let light=mix(cold,vec3f(0.98,0.69,0.41),saturate(dusk*0.34+scatter*0.81))

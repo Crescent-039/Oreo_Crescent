@@ -180,8 +180,9 @@ fn rain_patch(site:vec2f,t:f32)->f32 {
 fn rain_rings(p:vec2f,t:f32)->f32{
     let q=mat2x2f(vec2f(0.94,0.57),vec2f(-0.57,0.94))*p;
     var drop=rain_patch(q+geo.drift.xy,t);
-    if geo.look.w>0.53 && camera.zoom>0.76 {
-        drop+=0.51*rain_patch(1.49*p.yx-geo.drift.yx,t*1.21);
+    let split=smoothstep(0.5,0.79,view_detail());
+    if split>0. {
+        drop+=0.51*split*rain_patch(1.49*p.yx-geo.drift.yx,t*1.21);
     }
     return drop*smoothstep(0.28,0.75,camera.zoom);
 }

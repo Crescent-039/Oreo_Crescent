@@ -24,6 +24,16 @@ struct SurfaceParams {
 @group(2) @binding(2) var geo_material: texture_2d_array<f32>;
 @group(2) @binding(5) var<uniform> geo: SurfaceParams;
 
+// Live secondary details only. Do not drive the cached ground, season,
+// depth, footprint or foliage visibility with a viewport-dependent value.
+// Wide views drop subpixel work first. Full budget always wins at 4K.
+fn view_detail()->f32 {
+    let pixels=camera.screen_size.x*camera.screen_size.y;
+    let load=smoothstep(2304000.,8294400.,pixels);
+    let reach=smoothstep(0.27,0.91,camera.zoom);
+    return saturate(geo.look.w-0.27*load*(1.-smoothstep(0.81,1.,geo.look.w)))*reach;
+}
+
 fn geo_grain(grid:vec2f) -> vec3f {
     var n=vec3u(vec2i(grid).xyx)*vec3u(202159u,369211u,788053u);
     n=(n ^ n.zxy ^ n.yzx ^ (n>>vec3u(13u)))*vec3u(2246822519u,3266489917u,747796405u);

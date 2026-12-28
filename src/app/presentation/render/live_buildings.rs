@@ -173,6 +173,11 @@ pub(super) fn update(
                 }
             }
         }
+        if (!have_sources || !effects.indexed_bloom_enabled())
+            && let Some([x, y, _, _]) = effects.map_sun()
+        {
+            grid.cull_sun(effects.live(), [x, y]);
+        }
         if sun {
             planned_objects.replace_embedded_shadows(&active);
         }
