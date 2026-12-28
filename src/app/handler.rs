@@ -199,7 +199,16 @@ impl App {
         settings: &RetailOptionsProfile,
         size: PhysicalSize<u32>,
     ) {
-        renderer.resize_surface(size.width, size.height);
+        // Windows reports the same extent again on fullscreen restore.
+        // Keep the existing targets in that case. Acquisition still recovers
+        // a stale swapchain, and the zoom and sidebar below still follow.
+        let config = renderer.gpu.config();
+        if !cfg!(windows)
+            || platform.window.fullscreen().is_none()
+            || (config.width, config.height) != (size.width, size.height)
+        {
+            renderer.resize_surface(size.width, size.height);
+        }
         // The frame-index wave is driven by wall-clock ticks and repaints every
         // frame, so a mid-flight resize simply lets it finish; no snap/cancel.
         Self::invalidate_main_menu_movie_if_base_changed(&renderer.gpu, frontend);
@@ -326,7 +335,11 @@ impl App {
         let window = platform.window.clone();
         let displays = crate::app::display_target::current_displays(&window);
         let target = profile.display().clone();
-        crate::app::display_target::center_windowed(&window, &displays, &target);
+        // A desktop restore is already full screen. Moving it to the
+        // windowed work area first would expose an intermediate frame.
+        if window.fullscreen().is_none() {
+            crate::app::display_target::center_windowed(&window, &displays, &target);
+        }
         window.set_fullscreen(Some(crate::app::display_target::fullscreen_for(
             &displays,
             &target,
@@ -355,7 +368,25 @@ impl App {
         if platform.capture.running() {
             return;
         }
+        #[cfg(windows)]
+        if platform.fullscreen.suspended() {
+            // The temporary desktop placement must never reach VERA.INI.
+            if !platform.window.has_focus() || platform.window.is_minimized() == Some(true) {
+                return;
+            }
+            // A taskbar restore can arrive via ShowWindow without SC_RESTORE.
+            // Synchronize winit's cached MINIMIZED bit with IsIconic first,
+            // otherwise it skips restoring the exclusive window styles.
+            if let Some(window) = platform.window.as_winit() {
+                window.set_minimized(false);
+            }
+            // Re-enumerate modes in case the display changed in the background.
+            Self::set_full_screen(platform, settings, true);
+            platform.fullscreen.resume(&platform.window);
+        }
         let full_screen = platform.window.fullscreen().is_some();
+        #[cfg(windows)]
+        platform.fullscreen.sync_capture(&platform.window, full_screen);
         #[cfg(target_os = "macos")]
         if !full_screen {
             show_menu_bar_and_dock_after_full_screen();
@@ -2610,6 +2641,11 @@ impl App {
     /// Close the game as a closed window does: finish what the shell has
     /// open, then exit, or first leave the network (`begin_network_goodbye`).
     pub(super) fn close_game(state: &mut AppState, event_loop: &ActiveEventLoop) {
+        #[cfg(windows)]
+        {
+            state.platform.release_cursor_confinement();
+            state.platform.window.hide_for_exit();
+        }
         Self::prepare_shell_terminal_exit(state);
         #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
         if Self::begin_network_goodbye(state) {
@@ -2802,6 +2838,8 @@ impl ApplicationHandler for App {
         if let Some(job) = &mut self.pending_initialization {
             if job.window_id() == _id {
                 if matches!(event, WindowEvent::CloseRequested) {
+                    #[cfg(windows)]
+                    job.hide_for_exit();
                     self.pending_initialization = None;
                     event_loop.exit();
                 } else if matches!(
@@ -3381,6 +3419,13 @@ impl ApplicationHandler for App {
             }
             return;
         }
+
+        #[cfg(windows)]
+        state.platform.fullscreen.window_event(
+            &state.platform.window,
+            &event,
+            state.platform.modifiers.live(),
+        );
 
         // Physical input survives consumed shell, movie and tactical messages.
         // Native54F5C0->53EC90 polls the current buttons after such gates lift.
@@ -4472,6 +4517,10 @@ impl ApplicationHandler for App {
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         if let Some(state) = self.state.as_mut() {
+            // Also cover exits that bypass close_game, such as a finished
+            // external match. The window may already have been hidden.
+            #[cfg(windows)]
+            state.platform.window.hide_for_exit();
             let _ = crate::app::match_runtime::sim_tick::flush_replay_log(state);
             state.maps.stop_pictures_for_exit();
             crate::app::mods::left(&mut state.frontend);
