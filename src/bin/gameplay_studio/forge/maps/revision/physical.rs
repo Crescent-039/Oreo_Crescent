@@ -338,6 +338,13 @@ impl<'a> Source<'a> {
                         | "current"
                         | "daycycle"
                         | "seasonoffset"
+                        | "relief"
+                        | "ecology"
+                        | "erosion"
+                        | "craters"
+                        | "retention"
+                        | "weathering"
+                        | "shoredetail"
                 ),
                 "cannot safely replace unknown [{SECTION}] key {key}"
             );

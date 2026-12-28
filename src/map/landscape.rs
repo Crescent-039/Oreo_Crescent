@@ -77,6 +77,16 @@ pub struct Surface {
     pub current: i8,
     pub day_cycle: u32,
     pub season_offset: u8,
+    /// Material and contact details. Surface erosion is visual only, separate
+    /// from the number of heightmap erosion passes in a Forge landform.
+    pub relief: u8,
+    pub ecology: u8,
+    pub erosion: u8,
+    pub craters: u8,
+    /// -1 keeps marks for this match, 0 uses their individual lifetimes.
+    pub retention: i32,
+    pub weathering: u8,
+    pub shore_detail: u8,
 }
 
 impl Default for Surface {
@@ -107,6 +117,13 @@ impl Default for Surface {
             current: 0,
             day_cycle: 0,
             season_offset: 0,
+            relief: 72,
+            ecology: 65,
+            erosion: 70,
+            craters: 85,
+            retention: 0,
+            weathering: 80,
+            shore_detail: 75,
         }
     }
 }
@@ -130,11 +147,22 @@ impl Surface {
             self.life,
             self.wear,
             self.precipitation,
+            self.relief,
+            self.ecology,
+            self.erosion,
+            self.craters,
+            self.weathering,
+            self.shore_detail,
         ]
         .into_iter()
         .any(|v| v > 100)
         {
             return Err("terrain percentages must be within 0..100");
+        }
+        if !(-1..=216000).contains(&self.retention) {
+            return Err(
+                "retention must be -1 (match), 0 (per mark) or 1..216000 simulation frames",
+            );
         }
         if !(-100..=100).contains(&self.current) || self.season_offset > 3 {
             return Err("current must be -100..100 and seasonOffset must be 0..3");
@@ -236,6 +264,13 @@ impl Surface {
         number!("Current", v.current);
         number!("DayCycle", v.day_cycle);
         number!("SeasonOffset", v.season_offset);
+        number!("Relief", v.relief);
+        number!("Ecology", v.ecology);
+        number!("Erosion", v.erosion);
+        number!("Craters", v.craters);
+        number!("Retention", v.retention);
+        number!("Weathering", v.weathering);
+        number!("ShoreDetail", v.shore_detail);
         if let Some(n) = string("Snow") {
             v.snow = Some(n.parse().map_err(|_| "invalid terrain Snow")?);
         }
@@ -277,8 +312,24 @@ impl Surface {
             ("Current", i64::from(self.current)),
             ("DayCycle", i64::from(self.day_cycle)),
             ("SeasonOffset", i64::from(self.season_offset)),
+            ("Retention", i64::from(self.retention)),
         ] {
             if value != 0 {
+                let _ = writeln!(s, "{key}={value}");
+            }
+        }
+        // Omit the defaults to keep existing recipes byte-stable. Zero
+        // explicitly disables each material detail and must round-trip.
+        let defaults = Self::default();
+        for (key, value, default) in [
+            ("Relief", self.relief, defaults.relief),
+            ("Ecology", self.ecology, defaults.ecology),
+            ("Erosion", self.erosion, defaults.erosion),
+            ("Craters", self.craters, defaults.craters),
+            ("Weathering", self.weathering, defaults.weathering),
+            ("ShoreDetail", self.shore_detail, defaults.shore_detail),
+        ] {
+            if value != default {
                 let _ = writeln!(s, "{key}={value}");
             }
         }
@@ -331,6 +382,59 @@ mod tests {
         assert_eq!(Surface::parse(&IniFile::from_str("[Basic]")).unwrap(), None);
     }
     #[test]
+    fn detail_defaults_leave_old_recipes_intact_and_zero_is_explicit() {
+        let legacy = IniFile::from_str("[OreoTerrain]\nEnabled=yes\n");
+        let base = Surface::parse(&legacy).unwrap().unwrap();
+        assert_eq!(base, serde_json::from_str::<Surface>("{}").unwrap());
+        assert_eq!(
+            (
+                base.relief,
+                base.ecology,
+                base.erosion,
+                base.craters,
+                base.retention,
+                base.weathering,
+                base.shore_detail
+            ),
+            (72, 65, 70, 85, 0, 80, 75)
+        );
+        let keys = [
+            "Relief",
+            "Ecology",
+            "Erosion",
+            "Craters",
+            "Weathering",
+            "ShoreDetail",
+        ];
+        let old = base.section().unwrap();
+        for key in keys.into_iter().chain(["Retention"]) {
+            assert!(!old.contains(&format!("{key}=")));
+        }
+        for retention in [-1, 0, 1, 216000] {
+            let style = Surface {
+                relief: 0,
+                ecology: 0,
+                erosion: 0,
+                craters: 0,
+                retention,
+                weathering: 0,
+                shore_detail: 0,
+                ..Surface::default()
+            };
+            let ini = style.section().unwrap();
+            for key in keys {
+                assert!(ini.contains(&format!("{key}=0\n")));
+            }
+            let read = Surface::parse(&IniFile::from_str(&ini)).unwrap().unwrap();
+            assert_eq!(read, style);
+            let json = serde_json::to_value(read).unwrap();
+            assert_eq!(json["shoreDetail"], 0);
+            assert_eq!(json["retention"], retention);
+            assert_eq!(serde_json::from_value::<Surface>(json).unwrap(), style);
+        }
+    }
+
+    #[test]
     fn no_paths_or_invalid_inputs_from_maps() {
         for bad in [
             "Scale=0",
@@ -345,6 +449,16 @@ mod tests {
             "Current=-101",
             "DayCycle=31",
             "SeasonOffset=4",
+            "Relief=101",
+            "Ecology=101",
+            "Erosion=101",
+            "Craters=101",
+            "Weathering=101",
+            "ShoreDetail=101",
+            "Retention=-2",
+            "Retention=216001",
+            "Retention=1.5",
+            "Retention=permanent",
             "Wind=-3",
             "BaseDDS=../bad.dds",
             "SoilDDS=D:/outside.dds",

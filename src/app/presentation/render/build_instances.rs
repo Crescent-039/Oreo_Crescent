@@ -1407,7 +1407,21 @@ fn build_smudge_instances(
     // Each visible smudge cell asks for its type's art: build and hash a
     // type's name key once a frame.
     let placements = std::cell::RefCell::new(vec![None; rules.smudge_types.len()]);
-    let lookup = |type_id: u16, _frame: u8| -> Option<TilePlacement> {
+    let preplaced = match_state
+        .match_presentation
+        .tile_atlas
+        .as_ref()
+        .and_then(|atlas| atlas.landscape.as_ref())
+        .and_then(|land| land.initial_decals(grid));
+    let lookup = |type_id: u16, _frame: u8, cell: [u16; 2]| -> Option<TilePlacement> {
+        // A type can occur both as authored art and as a generated decal.
+        // Decide by source cell before the shared per-type placement cache.
+        if let Some(original) = preplaced
+            && rules.smudge_types.get(type_id).is_some_and(|d| d.crater || d.burn)
+            && original.get(&cell) != Some(grid.cell(cell[0], cell[1]))
+        {
+            return None;
+        }
         *placements
             .borrow_mut()
             .get_mut(usize::from(type_id))?

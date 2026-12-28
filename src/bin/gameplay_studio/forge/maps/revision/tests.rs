@@ -231,6 +231,7 @@ fn paused_layers_are_retained_and_can_be_applied_again() -> Result<()> {
     let (mut raw, _) = generate(&example())?;
     let section = b"[OreoTerrain]\r\n Enabled = yes  ; manual\r\nBiome=Tundra\r\nSeed=792\r\nBaseDDS=MyGrass.dds\r\nWeather=Rain\r\n";
     raw.extend_from_slice(section);
+    raw.extend_from_slice(b"Relief=0\r\nEcology=91\r\nErosion=83\r\nCraters=52\r\nRetention=-1\r\nWeathering=60\r\nShoreDetail=33\r\nTracks=no\r\nScars=no\r\n");
     let old = image_with(raw.clone())?;
     let off = existing(&old, json!({"surface":null}), "surface")?;
     let expected = String::from_utf8(raw.clone())?.replace("= yes  ; manual", "= no  ; manual");
@@ -239,6 +240,15 @@ fn paused_layers_are_retained_and_can_be_applied_again() -> Result<()> {
     assert_eq!(style["seed"], 792);
     assert_eq!(style["layers"]["base"], "MyGrass.dds");
     assert_eq!(style["weather"], "rain");
+    assert_eq!(style["relief"], 0);
+    assert_eq!(style["ecology"], 91);
+    assert_eq!(style["erosion"], 83);
+    assert_eq!(style["craters"], 52);
+    assert_eq!(style["retention"], -1);
+    assert_eq!(style["weathering"], 60);
+    assert_eq!(style["shoreDetail"], 33);
+    assert_eq!(style["tracks"], false);
+    assert_eq!(style["scars"], false);
     let paused = image_with(off.bytes.clone())?;
     assert_eq!(
         existing(&paused, json!({"surface":null}), "surface")?.bytes,
@@ -250,6 +260,9 @@ fn paused_layers_are_retained_and_can_be_applied_again() -> Result<()> {
     );
     let resumed = existing(&paused, json!({"surface":style}), "surface")?;
     assert_eq!(resumed.report["surface"], *style);
+    for invalid in [json!({"retention":-5}), json!({"erosion":101})] {
+        assert!(existing(&paused, json!({"surface":invalid}), "surface").is_err());
+    }
     raw.extend_from_slice(b"enABLED=no\n");
     assert!(existing(&image_with(raw)?, json!({"surface":null}), "surface").is_err());
     Ok(())

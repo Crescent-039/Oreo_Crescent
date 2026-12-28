@@ -6,7 +6,8 @@ const RINGS: usize = 24;
 const LIFETIME: u32 = 76;
 
 pub(super) const COVER_CLOCK: usize = 64 + RINGS * 4;
-pub(super) const FLOATS: usize = COVER_CLOCK + 4;
+pub(super) const DETAILS: usize = COVER_CLOCK + 4;
+pub(super) const FLOATS: usize = DETAILS + 8;
 
 pub(super) fn phase(s: &Surface, frame: u32) -> f32 {
     let speed = if s.weather == Weather::Seasons {
@@ -50,7 +51,7 @@ impl Passes {
 pub(super) struct WeatherFrame {
     sources: HashSet<u64>,
     seen: HashSet<u64>,
-    rings: VecDeque<(u64, [i32; 2], u32)>,
+    rings: VecDeque<(u64, [i32; 3], u32)>,
 }
 impl WeatherFrame {
     pub(super) fn begin(&mut self, frame: u32, previous: Option<u32>) {
@@ -64,12 +65,23 @@ impl WeatherFrame {
             .retain(|&(_, _, t)| frame.saturating_sub(t) < LIFETIME);
     }
 
-    pub(super) fn impact(&mut self, id: u64, pos: [i32; 2], frame: u32) {
+    pub(super) fn splash_count(&self) -> u32 {
+        self.rings.len() as u32
+    }
+
+    pub(super) fn impact(&mut self, id: u64, pos: [i32; 3], frame: u32) {
         // A briefly culled explosion must not restart its wave. Age the
         // original in simulation time, including frames skipped by the GPU.
         if !self.seen.insert(id)
             || self.sources.contains(&id)
-            || self.rings.iter().any(|&(source, _, _)| source == id)
+            || self.rings.iter().any(|&(source, p, f)| {
+                source == id
+                    || ((source ^ id) >> 63 != 0
+                        && frame.saturating_sub(f) <= 12
+                        && p[0].abs_diff(pos[0]) <= 96
+                        && p[1].abs_diff(pos[1]) <= 96
+                        && p[2] == pos[2])
+            })
         {
             return;
         }
@@ -156,13 +168,13 @@ impl WeatherFrame {
             output[32 + i * 4] = x;
             output[33 + i * 4] = y;
         }
-        for (i, &(_, [x, y], born)) in self.rings.iter().enumerate() {
+        for (i, &(_, [x, y, level], born)) in self.rings.iter().enumerate() {
             let age = frame.saturating_sub(born) as f32 / LIFETIME as f32;
             output[64 + i * 4..68 + i * 4].copy_from_slice(&[
                 x as f32 / 256.,
                 y as f32 / 256.,
                 age,
-                1. - age,
+                level as f32,
             ]);
         }
     }
@@ -217,13 +229,13 @@ mod tests {
     #[test]
     fn a_splash_keeps_its_original_age_across_culling_and_skipped_frames() {
         let mut w = WeatherFrame::default();
-        w.impact(17, [5, 6], 20);
+        w.impact(17, [5, 6, 2], 20);
         w.begin(21, Some(20));
         w.begin(22, Some(21));
-        w.impact(17, [8, 9], 22);
+        w.impact(17, [8, 9, 2], 22);
         w.begin(28, Some(22));
         assert_eq!(w.rings.len(), 1);
-        assert_eq!(w.rings[0], (17, [5, 6], 20));
+        assert_eq!(w.rings[0], (17, [5, 6, 2], 20));
         w.begin(20 + LIFETIME, Some(28));
         assert!(w.rings.is_empty());
     }
@@ -231,12 +243,12 @@ mod tests {
     fn splash_is_bounded_and_never_teleports() {
         let mut w = WeatherFrame::default();
         for id in 0..80 {
-            w.impact(id, [0, 7], 20);
+            w.impact(id, [0, 7, 0], 20);
         }
         assert_eq!(w.rings.len(), RINGS);
         w.begin(21, Some(20));
-        w.impact(79, [4, 5], 21);
-        assert!(w.rings.iter().all(|(_, p, _)| *p == [0, 7]));
+        w.impact(79, [4, 5, -2], 21);
+        assert!(w.rings.iter().all(|(_, p, _)| *p == [0, 7, 0]));
         w.begin(0, Some(21));
         assert!(w.rings.is_empty());
     }

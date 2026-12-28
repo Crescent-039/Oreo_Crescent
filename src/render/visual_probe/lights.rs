@@ -139,6 +139,7 @@ pub(crate) fn project_normals(
     depth: &wgpu::TextureView,
     viewport: [u32; 4],
     draws: &[SurfaceDraw<'_>],
+    terrain: Option<crate::render::landscape::Receivers<'_>>,
 ) -> wgpu::Texture {
     let raw = target(
         device,
@@ -146,7 +147,9 @@ pub(crate) fn project_normals(
         wgpu::TextureFormat::Rgba8Uint,
     );
     let view = raw.create_view(&Default::default());
-    Surfaces::new(device, batch).encode(device, encoder, batch, &view, depth, viewport, draws);
+    Surfaces::new(device, batch).encode(
+        device, encoder, batch, &view, depth, viewport, draws, terrain,
+    );
     raw
 }
 
@@ -308,11 +311,13 @@ struct StudioFrame { camera: vec4f };
     let surface=textureLoad(surface_codes,vec2i(pixel.xy),0);
     var n=surface_normal(surface.r);
     var height=(f32(surface.g | (surface.b << 8u)) - 32768.) / .8660254;
-    if surface.r==0u {
+    if surface.r==0u || surface.a==1u {
         let offset=select(0.015625,0.,frame.camera.z==1.);
         let rec=receiver(frame.camera.xy + (pixel.xy-vec2f(offset))/frame.camera.z);
-        n=rec.xyz;
-        height=rec.w;
+        if dot(rec.xyz,rec.xyz)>0.5 {
+            n=rec.xyz;
+            height=rec.w;
+        }
     }
     if dot(n,n)<=0.5 { discard; }
     let power=beam_light(bin,pixel.xy,height,n);

@@ -9,13 +9,13 @@ use crate::sim::movement::ground_pose::position_world_xy;
 
 // Allow wheel/impact offsets on sloped ground. Compare to the actual
 // local floor, so a high plateau still receives ground impacts.
-fn touches_ground(z: i32, floor: i32) -> bool {
+pub(super) fn touches_ground(z: i32, floor: i32) -> bool {
     z.abs_diff(floor) <= 48
 }
 
 // Intact and damaged low spans and their ramps share ground height.
 // Use the live overlay identity, so fallen spans no longer mask the shore.
-fn deck(overlay: Option<u8>) -> bool {
+pub(super) fn deck(overlay: Option<u8>) -> bool {
     matches!(overlay, Some(74..=99 | 205..=230 | 122..=125 | 233..=236))
 }
 
@@ -24,7 +24,7 @@ fn rolls(kind: Option<LocomotorKind>) -> bool {
 }
 
 /// Visit the committed picture, including units outside the viewport and
-/// ticks between two draws. Only a map with procedural plants needs this.
+/// ticks between two draws. A terrain without plants can still accumulate ruts.
 pub(crate) fn observe_ground_cover(
     surface: &mut crate::render::landscape::Landscape,
     host: &SimHost,
@@ -32,21 +32,25 @@ pub(crate) fn observe_ground_cover(
     unrestricted: bool,
     updates: &[crate::map::overlay::OverlayEntry],
 ) {
-    let (Some(cover), Some(rt)) = (surface.cover.as_mut(), host.presentation()) else {
+    let Some(rt) = host.presentation() else {
         return;
     };
     let sim = &rt.simulation;
     let Some(terrain) = sim.resolved_terrain() else {
         return;
     };
-    let first = cover.fresh(sim.session().binary_frame());
-    if !cover.begin(sim.session().binary_frame()) {
+    let time = sim.session().binary_frame();
+    let tracks = surface.begin_tracks(time);
+    let first = surface.cover.as_ref().is_some_and(|c| c.fresh(time));
+    let roots = surface.cover.as_mut().is_some_and(|c| c.begin(time));
+    if !tracks && !roots {
         return;
     }
     let Some(frame) = host.frame() else {
         return;
     };
     let viewer = local.and_then(|v| sim.interner().get(v));
+    let current_sight = sim.effective_fog_of_war(viewer);
     let visible = |x, y| {
         unrestricted
             || (viewer.is_some()
@@ -55,13 +59,15 @@ pub(crate) fn observe_ground_cover(
                     Some(sim.fog()),
                     x,
                     y,
-                    true,
+                    current_sight,
                     Some(terrain),
                 ))
     };
     // A wall (including auto-filled segments) is a live overlay once
     // placed. Remember concealed candidates only until seen or removed.
-    if let Some(grid) = sim.overlay_grid() {
+    if let Some(cover) = surface.cover.as_mut()
+        && let Some(grid) = sim.overlay_grid()
+    {
         let registry = rt.resources.rules.overlay_registry();
         let wall = |id| registry.flags(id).is_some_and(|v| v.wall);
         if first && grid.has_any_wall(registry) {
@@ -110,6 +116,9 @@ pub(crate) fn observe_ground_cover(
         }
         let known = |x, y| e.seen.observer.owner_is_allied || visible(x, y);
         if e.category() == EntityCategory::Structure {
+            let Some(cover) = surface.cover.as_mut() else {
+                continue;
+            };
             let base = [e.position.rx(), e.position.ry()];
             let Some(object) = sim
                 .interner()
@@ -162,10 +171,22 @@ pub(crate) fn observe_ground_cover(
             continue;
         };
         if touches_ground(e.place.world_z_leptons, floor) {
-            if first {
-                cover.starting_vehicle(rx, ry);
+            if let Some(cover) = surface.cover.as_mut() {
+                if first {
+                    cover.starting_vehicle(rx, ry);
+                }
+                cover.vehicle(e.stable_id(), [x, y], |x, y| known(x, y) && dry(x, y));
             }
-            cover.vehicle(e.stable_id(), [x, y], |x, y| known(x, y) && dry(x, y));
+            if tracks {
+                let mass = sim
+                    .interner()
+                    .object_type(e.type_ref(), &rt.resources.rules)
+                    .map_or(1., |t| {
+                        (0.46 + t.weight.to_num::<f32>() * 0.14 + (t.size as f32) * 0.07)
+                            .clamp(0.46, 1.86)
+                    });
+                surface.tracks(e.stable_id(), [x, y], mass);
+            }
         }
     }
 }
@@ -189,6 +210,7 @@ pub(super) fn update(
         return;
     };
     let viewer = local.and_then(|v| sim.interner().get(v));
+    let current_sight = sim.effective_fog_of_war(viewer);
     let contacts = objects.iter().filter_map(|plan| {
         let id = plan.parent.id;
         let mut mover = None;
@@ -235,7 +257,7 @@ pub(super) fn update(
                     Some(sim.fog()),
                     rx,
                     ry,
-                    true,
+                    current_sight,
                     Some(terrain),
                 ))
         {
@@ -249,7 +271,8 @@ pub(super) fn update(
             crate::util::lepton::ground_height_leptons(cell.level, cell.slope_type, x, y).ok()?;
         let water = cell.land_type == crate::rules::terrain_rules::LandType::Water.as_index();
         if water && matches!(contact, Contact::Blast(..)) {
-            return touches_ground(z, floor).then_some(Contact::Splash(id, [x, y]));
+            return touches_ground(z, floor)
+                .then_some(Contact::Splash(id, [x, y, i32::from(cell.level as i8)]));
         }
         if let Some((entity, kind)) = mover {
             if water {

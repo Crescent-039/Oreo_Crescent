@@ -79,9 +79,22 @@ fn hull_scene(p:vec2i)->vec3f{
 
 @fragment
 fn fs_hull_plate(input:SkyVertex)->@location(0) vec4f{
-    let center=floor(input.uv*vec2f(textureDimensions(mirror_color)))+0.5;
+    let dims=vec2f(textureDimensions(mirror_color));
+    let center=floor(input.uv*dims)+0.5;
     if tactical_a_raw_at(center)<127u || mirror_bank(mirror_world(center))>0.64 {
         return vec4f(0.);
+    }
+    if geo.finish.w>0. {
+        // The lower resolution plate filters a 2x2 or 4x4 source
+        // footprint. Stop before this footprint crosses fog or wraps
+        // around the repeating landscape sampler at a screen edge.
+        let r=select(2.,1.,geo.sea.y>=0.5);
+        let lo=input.uv*dims-r;
+        let hi=input.uv*dims+r;
+        if any(lo<vec2f(0.)) || any(hi>dims) {return vec4f(0.);}
+        if tactical_a_raw_at(lo)<127u || tactical_a_raw_at(hi-0.01)<127u ||
+           tactical_a_raw_at(vec2f(lo.x,hi.y-0.01))<127u ||
+           tactical_a_raw_at(vec2f(hi.x-0.01,lo.y))<127u {return vec4f(0.);}
     }
     // The scene is linear in the GPU. Compand before quantizing the
     // background so dark hull paint remains separable from dark water.
@@ -134,22 +147,58 @@ fn fs_reflection(input:VertexOutput)->FragOutput{
     let pos=ocean_position(input);
     let hard=!tidal_kind(kind);
     if hard && !connected_water(input) {discard;}
-    let b=shore_at(pos);
-    if !hard && b.x>=-0.06 {discard;}
-    let t=geo.drift.z;
-    let g=sea_tex(pos*vec2f(0.26,0.47)+t*vec2f(0.044,-0.063),0.76);
-    let coord=input.position.xy+(g.rg-0.5)*vec2f(14.,5.)*(1.+geo.air.x)*camera.zoom;
-    let uv=coord/camera.screen_size;
-    if any(uv<=vec2f(0.001)) || any(uv>=vec2f(0.999)) {discard;}
-    // Keep warped reflections off the visible hull even when it shares Z.
-    let at=vec2i(input.position.xy/camera.screen_size*vec2f(textureDimensions(mirror_color)));
+    // Avoid evaluating coast curvature or currents when the recorded ray
+    // missed. Keep warped reflections off a hull sharing the water depth.
+    let dims=vec2f(textureDimensions(mirror_color));
+    let at=vec2i(input.position.xy/camera.screen_size*dims);
     let center=textureLoad(mirror_color,at,0);
     if center.a<0.005 {discard;}
-    let color=textureSampleLevel(mirror_color,geo_sampler,uv,0.);
+    let b=shore_at(pos);
+    let line=select(swash_line(b),b.x,hard);
+    if !hard && line>=-0.06 {discard;}
+    let t=geo.drift.z;
+    let g=sea_tex(pos*vec2f(0.26,0.47)+t*vec2f(0.044,-0.063),0.76);
+    let detail=geo.finish.w;
+    var displacement=(g.rg-0.5)*vec2f(14.,5.);
+    var facet=0.5;
+    var attenuation=1.;
+    if detail>0. {
+        let cell=input.map_cell+geo_footprint(input.diamond,(input.fx_flags>>24u)&31u);
+        let xy=vec2f(pos.x-pos.y,pos.x+pos.y);
+        let broad=sea_tex(xy*vec2f(0.043,0.109)+geo.drift.xy+vec2f(t*0.009,t*0.043),0.);
+        let flow=river_velocity(pos,cell);
+        let drift=vec2f(flow.x-flow.y,flow.x+flow.y);
+        let shear=(broad.g-0.5)*drift*vec2f(6.,3.);
+        let surface=(broad.rg-0.5)*vec2f(7.,9.)+shear;
+        displacement+=detail*(surface-0.29*displacement);
+        facet=saturate(0.5+dot(broad.rg-0.5,vec2f(-0.52,0.81))+0.48*(g.g-0.5));
+        if textureDimensions(geo_waves).x>1u {
+            let wake=geo_sparse(cell*geo.climate.w,geo_waves,geo_wave_pages);
+            attenuation-=detail*saturate(wake.r+wake.b+0.42*wake.g);
+        }
+    }
+    let coord=input.position.xy+displacement*(1.+geo.air.x)*camera.zoom;
+    let uv=coord/camera.screen_size;
+    if any(uv<=vec2f(0.001)) || any(uv>=vec2f(0.999)) {discard;}
+    let margin=0.5/dims;
+    if detail>0. && (tactical_a_raw_at(coord)<127u || any(uv<margin) ||
+        any(uv>vec2f(1.)-margin)) {discard;}
+    var color=textureSampleLevel(mirror_color,geo_sampler,uv,0.);
     if color.a<=0.008 {discard;}
-    let tint=vec3f(0.63,0.82,0.87)*color.rgb/color.a;
-    let fade=select(smoothstep(0.,0.63,-b.x),0.81,hard);
-    let weight=geo.sea.y*geo.detail.x*0.69*fade*(1.-0.32*geo.air.x);
+    if detail>0. {
+        // Stretch only the bright facets, keeping RGB premultiplied
+        // until the final mix. Empty samples must never halo a vessel.
+        let side=coord+vec2f((g.r-0.5)*8.,g.g-0.5)*camera.zoom;
+        let tap=side/camera.screen_size;
+        if all(tap>=margin) && all(tap<=vec2f(1.)-margin) && tactical_a_raw_at(side)>=127u {
+            color=mix(color,textureSampleLevel(mirror_color,geo_sampler,tap,0.),0.35*detail*facet);
+        }
+        attenuation*=1.+detail*((facet-0.5)*0.75-0.33*(1.-bank_depth(b)));
+    }
+    let filter_color=vec3f(0.63,0.82,0.87)+detail*facet*vec3f(0.14,0.08,0.077);
+    let tint=filter_color*color.rgb/color.a;
+    let fade=select(smoothstep(0.,0.63,-line),0.81,hard);
+    let weight=geo.sea.y*geo.detail.x*0.69*fade*(1.-0.32*geo.air.x)*attenuation;
     var result:FragOutput;
     result.color=vec4f(tint,weight*color.a);
     result.depth=tile_depth(input);

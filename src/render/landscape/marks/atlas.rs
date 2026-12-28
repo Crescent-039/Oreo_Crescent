@@ -143,6 +143,8 @@ pub(in crate::render::landscape) struct Atlas {
     device: wgpu::Device,
     table: wgpu::Texture,
     ink: wgpu::Texture,
+    detail: Option<wgpu::Texture>,
+    empty: wgpu::Texture,
     slots: Slots,
     budget: Budget,
     band: Vec<u8>,
@@ -158,7 +160,9 @@ impl Atlas {
         Self {
             device: device.clone(),
             table: dummy.clone(),
+            empty: dummy.clone(),
             ink: dummy,
+            detail: None,
             slots: Slots::new([0, 0], 0),
             budget: Budget::default(),
             band: Vec::new(),
@@ -169,11 +173,21 @@ impl Atlas {
         [&self.ink, &self.table].map(|t| t.create_view(&Default::default()))
     }
 
+    pub(in crate::render::landscape) fn detail(&self) -> wgpu::TextureView {
+        // The disabled view must be 1x1, including on tracks-only frames.
+        self.detail
+            .as_ref()
+            .unwrap_or(&self.empty)
+            .create_view(&Default::default())
+    }
+
     pub(in crate::render::landscape) fn bytes(&self) -> u64 {
         if self.budget.capacity == 0 {
             return 4;
         }
-        4 * (u64::from(self.ink.width()) * u64::from(self.ink.height())
+        4 * (u64::from(self.ink.width())
+            * u64::from(self.ink.height())
+            * (1 + u64::from(self.detail.is_some()))
             + self.slots.entries.len() as u64)
     }
 
@@ -187,16 +201,26 @@ impl Atlas {
         // Retire dead pages before matching free slots to new pages. A slot
         // is always rewritten in full, even when its previous owner was dark.
         history.dirty.retain(|&key| {
+            if let Some(detail) = history.finish.get(&key) {
+                if detail.iter().any(|&v| v != 0) {
+                    return true;
+                }
+                // A track can outlive the last temporary stain on its page.
+                // Free the secondary texture when only tread data remains.
+                history.finish.remove(&key);
+            }
             if history.pages[&key].data.iter().any(|v| *v != 0) {
                 return true;
             }
             history.pages.remove(&key);
+            history.clocks.remove(&key);
             if self.budget.capacity != 0 {
                 self.slots.assign(key, false);
             }
             false
         });
         let changed = self.budget.resize(history.pages.len() as u32, frame);
+        let detail_changed = self.detail.is_some() == history.finish.is_empty();
         if changed {
             let count = self.budget.capacity;
             let dims = if count == 0 {
@@ -223,6 +247,15 @@ impl Atlas {
                 history.pages.len(),
                 self.bytes()
             );
+        }
+        if changed || detail_changed {
+            self.detail = (!history.finish.is_empty()).then(|| {
+                texture(
+                    &self.device,
+                    "Surface debris, heat, glaze and disturbed snow",
+                    [self.ink.width(), self.ink.height()],
+                )
+            });
         }
         // Group adjacent *physical* pages, independent of world distance.
         // Long wakes typically refresh every tile in a slot row. One write
@@ -270,6 +303,28 @@ impl Atlas {
                 pixels,
             );
             writes += 1;
+            if let Some(plate) = &self.detail {
+                // Empty slots must overwrite stale ash even when reused for ordinary tracks.
+                let pitch = ROW * group.len();
+                self.band.resize(pitch * PAGE as usize, 0);
+                self.band.fill(0);
+                for (i, key) in group.iter().enumerate() {
+                    if let Some(p) = history.finish.get(key) {
+                        for (src, dst) in p.chunks_exact(ROW).zip(self.band.chunks_exact_mut(pitch))
+                        {
+                            dst[i * ROW..(i + 1) * ROW].copy_from_slice(src);
+                        }
+                    }
+                }
+                upload(
+                    queue,
+                    plate,
+                    origin,
+                    [PAGE * group.len() as u32, PAGE],
+                    &self.band,
+                );
+                writes += 1;
+            }
         }
         history.dirty.clear();
         let rows = &mut self.slots.rows;
@@ -286,7 +341,7 @@ impl Atlas {
             rows.start = rows.end;
             writes += 1;
         }
-        (writes, changed)
+        (writes, changed || detail_changed)
     }
 }
 

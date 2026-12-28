@@ -3315,6 +3315,7 @@ fn finish_simulation_frame(
     let mut drained_lifecycle_outputs: Vec<LifecycleOutput> = Vec::new();
     let mut drained_combat_lights = Vec::new();
     let mut frame_overlay_updates = Vec::new();
+    let mut surface_impacts = Vec::new();
     let mut frame_overlay_removals: Vec<(u16, u16)> = Vec::new();
     let mut trigger_effects: Vec<TriggerEffect> = Vec::new();
     let mut camera_logic_frame: Option<u32> = None;
@@ -3505,6 +3506,7 @@ fn finish_simulation_frame(
                 .note(sim.take_looks());
             trigger_effects = frame_trigger_effects;
             frame_overlay_updates = overlay_updates;
+            surface_impacts = output.surface_impacts;
             frame_overlay_removals = overlay_removals;
             frame_committed = tick_result.frame_committed;
             if tick_result.frame_committed {
@@ -4052,6 +4054,7 @@ fn finish_simulation_frame(
             local_owner_for_fog.as_deref(),
             &frame_overlay_removals,
             frame_overlay_updates,
+            &surface_impacts,
         );
     }
 

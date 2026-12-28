@@ -396,6 +396,65 @@ fn surfaces_are_optional_bounded_and_round_trip() -> Result<()> {
 }
 
 #[test]
+fn surface_presets_are_complete_visual_only_and_bounded() -> Result<()> {
+    let schema = describe();
+    let presets = schema["surfacePresets"]
+        .as_object()
+        .context("surface presets")?;
+    let defaults = json!(Surface::default());
+    let fields = [
+        "relief",
+        "ecology",
+        "erosion",
+        "craters",
+        "retention",
+        "weathering",
+        "shoreDetail",
+    ];
+    let mut spec = flat();
+    let (_, original) = generate(&spec)?;
+    assert_eq!(presets.len(), 4);
+    for id in ["balanced", "wetlands", "battlefield", "subtle"] {
+        let preset = &presets[id];
+        assert_eq!(preset.as_object().unwrap().len(), fields.len());
+        spec["surface"] = preset.clone();
+        let (bytes, report) = generate(&spec)?;
+        assert_eq!(analyze(&bytes)?["surface"], report["surface"]);
+        for key in fields {
+            assert!(preset[key].is_number(), "{id}.{key}");
+            assert_eq!(report["surface"][key], preset[key]);
+            if id == "balanced" {
+                assert_eq!(preset[key], defaults[key]);
+            }
+        }
+        for key in ["terrain", "routes", "economy", "starts", "items"] {
+            assert_eq!(report[key], original[key], "{id}.{key}");
+        }
+    }
+    for key in fields {
+        for n in if key == "retention" {
+            [-2, 216001]
+        } else {
+            [-1, 101]
+        } {
+            spec["surface"][key] = json!(n);
+            assert!(recipe(&spec).is_err(), "{key}={n}");
+            spec["surface"][key] = defaults[key].clone();
+        }
+    }
+    for invalid in [
+        json!({"shore_detail": 10}),
+        json!({"retention": 0.5}),
+        json!({"weathering": "low"}),
+        json!({"craters": null}),
+    ] {
+        spec["surface"] = invalid;
+        assert!(recipe(&spec).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "needs stock digital game data via OREO_FORGE_TEST_DATA"]
 fn physical_landscape_roundtrips_and_connects() -> Result<()> {
     let path = std::path::PathBuf::from(std::env::var("OREO_FORGE_TEST_DATA")?);

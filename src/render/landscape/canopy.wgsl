@@ -119,7 +119,14 @@ fn planted(idx:u32,instance:Instance,shadow:bool,raised:bool)->VertexOutput{
     v.position=vec4f(pixel/camera.screen_size*vec2f(2.,-2.)+vec2f(-1.,1.),
         stored_native_depth(32768+native_z_origin_row(camera.camera_pos.y+camera.native_z_origin_y,camera.native_z_pan)-i32(round(row))),1.);
     v.uv=rel;
-    v.diamond=vec2f(30.,15.);
+    // Two spare interpolants carry ash at the actual root and the floor
+    // elevation. Restore the centre of the lit diamond in the colour pass.
+    var charred=0.;
+    if textureDimensions(geo_marks).x>1u {
+        let soot=geo_texel(vec2u((p+0.5)*geo.climate.w),geo_marks,geo_pages);
+        charred=saturate(soot.g+soot.a*0.48);
+    }
+    v.diamond=vec2f(charred,elevation*15.+select(7.5,0.,slope==0u));
     // Plant fragments need the stamp's world scale, not the cell index.
     // Keep the root depth fixed in wind. Only UV and sampled relief move.
     v.map_cell=vec2f(width/128.,upright);
@@ -138,7 +145,13 @@ fn vs_branch_shadow(@builtin(vertex_index) idx:u32,instance:Instance)->VertexOut
 
 // Only occupied texels may stamp native Z. Filtered edges and low
 // cover still blend, but leave the depth for subsequent actors alone.
-fn plant_pixel(input:VertexOutput,solid:bool)->FragOutput{
+struct PlantHit {
+    color:vec4f,
+    depth:f32,
+    normal:vec3f,
+    lift:f32,
+};
+fn plant_pixel(input:VertexOutput,solid:bool)->PlantHit{
     if tactical_a_raw_at(input.position.xy)<=5u {discard;}
     let id=input.z_adjust;
     let evergreen=id>=16. && id<32.;
@@ -194,7 +207,7 @@ fn plant_pixel(input:VertexOutput,solid:bool)->FragOutput{
     let faded=select(1.,1.-smoothstep(0.22,0.93,frost),tuft);
     let visibility=faded*input.shore_corners.z*geo.detail.x*(1.-pressed*select(0.08,0.46,tuft));
     if shadow {
-        return FragOutput(vec4f(0.009,0.012,0.013,alpha*visibility*(0.47-0.14*geo.sky.x)),input.position.z);
+        return PlantHit(vec4f(0.009,0.012,0.013,alpha*visibility*(0.47-0.14*geo.sky.x)),input.position.z,vec3f(0.),0.);
     }
     let standing=!tuft && pressed<0.67;
     // A covered leaf is a surface, just like bark. Only the filtered
@@ -202,18 +215,30 @@ fn plant_pixel(input:VertexOutput,solid:bool)->FragOutput{
     let stamps=standing && alpha*visibility*(1.-split)>=0.45;
     if stamps!=solid {discard;}
     var depth=input.position.z;
+    var normal=vec3f(0.,0.866025,0.5);
+    var lift=input.diamond.y+input.map_cell.y*h*128.*input.map_cell.x;
+    let leaf_ratio=saturate(a/max(0.001,alpha));
     if standing {
         // Recover view-ray distance from the SAME wind-displaced footprint
         // as the visible twigs. Seasonal holes expose the branch depth.
         let relief=textureSampleLevel(plant_book,geo_sampler,uv,2,level);
         let ray=vec2f(relief.x,relief.z)/max(vec2f(0.001),relief.yw)*160.-64.;
-        let d=mix(ray.x,ray.y,saturate(a/max(0.001,alpha)));
+        let d=mix(ray.x,ray.y,leaf_ratio);
+        if geo.finish.x>0. {
+            let pair=textureSampleLevel(plant_book,geo_sampler,uv,3,level);
+            let front=mix(pair.xy/max(0.001,relief.y),pair.zw/max(0.001,relief.w),leaf_ratio)*2.-1.;
+            normal=normalize(vec3f(front,sqrt(max(0.036,1.-dot(front,front)))));
+        }
         // Undo BranchPoint::project to recover the forward ground
         // displacement. The vertical sprite gradient advances one row
         // per three rows of rise. The root and the tilted axis already
         // contributed their own ground row at the vertex.
         let rise=h*128.;
         let forward=max(0.,0.888*d-0.46*rise);
+        // Invert the exact atlas projection. Retain negative forward
+        // offsets for lighting, independently of the conservative Z clamp.
+        let above=(0.888*rise+0.46*d)/(0.888*0.888+0.46*0.46);
+        lift=input.diamond.y+max(0.,above)*input.map_cell.x*input.map_cell.y*0.8660254;
         let advance=(rise+2.*forward)/3.*input.map_cell.x*input.map_cell.y;
         depth=stored_native_depth(decoded_native_z(depth)+8-i32(round(advance)));
     }
@@ -251,12 +276,28 @@ fn plant_pixel(input:VertexOutput,solid:bool)->FragOutput{
     col=(grain*wood.a*(1.-a)+col*a)/alpha;
     // Fallen wood follows snow and ambient light, with no seasonal foliage.
     col=mix(col,col*vec3f(0.84,0.69,0.63)+vec3f(0.025,0.013,0.004),pressed*(1.-0.66*frost)*(1.-0.63*split));
+    if split>0. {
+        // Local splinters are close to the ground, never billboards as
+        // tall as the original tree. Retain the rough grain in the light.
+        let face=normalize(vec3f((bark.r-0.5)*1.26,0.79,0.53));
+        normal=normalize(mix(normal,face,split));
+        lift+=split*(0.6+1.6*bark.r);
+    }
+    let carbon=input.diamond.x*(1.-0.68*frost)*mix(0.91,0.49,leaf_ratio);
+    col=mix(col,col*vec3f(0.27,0.16,0.094)+vec3f(0.031,0.019,0.014),carbon);
+    let key=normalize(vec3f(-0.58,0.68,0.49));
+    col*=1.+geo.finish.x*(dot(normal,key)-0.47)*0.235;
     let opacity=select(alpha*visibility,1.,solid);
-    return FragOutput(vec4f(lit_terrain(input,vec4f(saturate(col),1.)),opacity),depth);
+    var lit=input;
+    lit.diamond=vec2f(30.,15.);
+    return PlantHit(vec4f(lit_terrain(lit,vec4f(saturate(col),1.)),opacity),depth,normal,lift);
 }
 
 @fragment
-fn fs_crown(input:VertexOutput)->FragOutput{return plant_pixel(input,false);}
+fn fs_crown(input:VertexOutput)->FragOutput{
+    let p=plant_pixel(input,false);
+    return FragOutput(p.color,p.depth);
+}
 
 struct FoliageOutput {
     @location(0) color:vec4f,

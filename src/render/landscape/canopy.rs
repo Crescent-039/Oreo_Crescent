@@ -1,8 +1,8 @@
 //! Procedural botanical atlas. Build each crown in 3-D, project at the
 //! battlefield angle, keep bare branches separate from seasonal foliage.
 //! Red = incident light, green = leaf cohort, blue = snow retention.
-//! The wood plane reuses green for leafless broken timber. The last
-//! plane retains the two projected surfaces, independently of season.
+//! The wood plane reuses green for leafless broken timber. Two more
+//! planes retain projected distance and shading normals for each surface.
 //! All attributes are stored with coverage, for filtered subpixel twigs.
 mod fracture;
 
@@ -10,7 +10,7 @@ use std::f32::consts::TAU;
 const SIDE: usize = 128;
 pub(super) const SIZE: u32 = 1024;
 const AREA: usize = SIDE * SIDE;
-const LAYERS: u32 = 3;
+const LAYERS: u32 = 4;
 const PLANE: usize = (SIZE * SIZE) as usize;
 
 struct Noise(u32);
@@ -281,6 +281,46 @@ impl Seedling {
         [branch, wood, leaf, cover]
     }
 
+    // Pixel-centred differences only within the same projected sheet.
+    // At a silhouette, a missing neighbour or a gap of many branches is
+    // a boundary, never an infinitely steep wall. Store covered normals to
+    // preserve the result under mip filtering and seasonal gaps.
+    fn normals(&self, i: usize) -> [u8; 4] {
+        let mut packed = [0u8; 4];
+        for layer in 0..2 {
+            let at = layer * AREA + i;
+            let a = f32::from(self.pixels[at][3]);
+            if a == 0. {
+                continue;
+            }
+            let z = self.depth[at];
+            let dz = |j: usize| {
+                let d = self.depth[j] - z;
+                if d.is_finite() && d.abs() < 5.5 {
+                    d.clamp(-2.4, 2.4)
+                } else {
+                    0.
+                }
+            };
+            let leaf = layer == 1;
+            let x = i % SIDE;
+            let y = i / SIDE;
+            let width = if leaf { 37. } else { 9. };
+            let bulge = ((x as f32 - 64.) / width).clamp(-0.88, 0.88);
+            let dx = (dz(at - 1) - dz(at + 1)) * 0.52 + bulge * if leaf { 0.65 } else { 0.84 };
+            let dy = (dz(at + SIDE) - dz(at - SIDE)) * 0.46
+                + if leaf {
+                    ((68. - y as f32) / 44.).clamp(-0.46, 0.70)
+                } else {
+                    0.
+                };
+            let factor = 0.5 / (dx * dx + dy * dy + 1.).sqrt();
+            packed[layer * 2] = ((0.5 + dx * factor) * a).round() as u8;
+            packed[layer * 2 + 1] = ((0.5 + dy * factor) * a).round() as u8;
+        }
+        packed
+    }
+
     fn grow(index: usize) -> Self {
         let mut v = Self::new(index as u32);
         match index / 8 {
@@ -305,6 +345,8 @@ pub(super) fn layers() -> Vec<u8> {
             for i in 0..AREA {
                 let at = (start + i / SIDE * SIZE as usize + i % SIDE) * 4;
                 atlas[at..at + 4].copy_from_slice(&sapling.relief(i));
+                let normals = at + PLANE * 4;
+                atlas[normals..normals + 4].copy_from_slice(&sapling.normals(i));
             }
         }
         for layer in 0..2 {

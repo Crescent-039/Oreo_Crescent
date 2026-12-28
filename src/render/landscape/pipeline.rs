@@ -6,7 +6,9 @@ use crate::render::batch::{
 
 pub(super) struct Pipelines {
     pub(super) ground: wgpu::RenderPipeline,
+    pub(super) receivers: [wgpu::RenderPipeline; 3],
     pub(super) water: wgpu::RenderPipeline,
+    spray: wgpu::RenderPipeline,
     pub(super) shade: wgpu::RenderPipeline,
     pub(super) crown: wgpu::RenderPipeline,
     pub(super) fringe: wgpu::RenderPipeline,
@@ -22,6 +24,15 @@ pub(super) struct Pipelines {
 }
 
 impl Pipelines {
+    pub(super) fn spray<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, count: u32) {
+        if count > 0 {
+            // One uniform event per instance. The first eight quads form
+            // the column, with 32 independently falling drops above it.
+            pass.set_pipeline(&self.spray);
+            pass.draw(0..6 * 40, 0..count);
+        }
+    }
+
     pub(super) fn vegetation<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, count: u32) {
         for pipeline in [&self.shade, &self.crown, &self.fringe] {
             pass.set_pipeline(pipeline);
@@ -37,15 +48,23 @@ fn shader_source() -> String {
         concat!(
             include_str!("marks.wgsl"),
             "\n",
+            include_str!("earth.wgsl"),
+            "\n",
+            include_str!("biotope.wgsl"),
+            "\n",
             include_str!("landscape.wgsl"),
             "\n",
             include_str!("tide.wgsl"),
             "\n",
             include_str!("river.wgsl"),
             "\n",
+            include_str!("splash.wgsl"),
+            "\n",
             include_str!("atmosphere.wgsl"),
             "\n",
             include_str!("canopy.wgsl"),
+            "\n",
+            include_str!("receivers.wgsl"),
             "\n",
             include_str!("mirror.wgsl")
         )
@@ -69,7 +88,12 @@ fn terrain_and_water_validate_as_one_shader_module() {
         "vs_tide",
         "fs_tide",
         "fs_tide_mask",
+        "vs_spray",
+        "fs_spray",
         "fs_landscape",
+        "fs_earth_receiver",
+        "fs_timber_receiver",
+        "fs_tree_receiver",
         "vs_crown",
         "vs_woodland",
         "fs_foliage",
@@ -93,7 +117,7 @@ fn terrain_and_water_validate_as_one_shader_module() {
 pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines {
     let tex = |binding, view_dimension| wgpu::BindGroupLayoutEntry {
         binding,
-        visibility: if binding == 1 {
+        visibility: if matches!(binding, 1 | 3 | 6) {
             wgpu::ShaderStages::VERTEX_FRAGMENT
         } else {
             wgpu::ShaderStages::FRAGMENT
@@ -117,6 +141,7 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
             tex(8, wgpu::TextureViewDimension::D2),
             tex(9, wgpu::TextureViewDimension::D2),
             tex(10, wgpu::TextureViewDimension::D2Array),
+            tex(11, wgpu::TextureViewDimension::D2),
             wgpu::BindGroupLayoutEntry {
                 binding: 4,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -164,17 +189,22 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
                     write_mask: wgpu::ColorWrites::RED,
                 }),
             ];
+            let instances = [Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<SpriteInstance>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &SPRITE_INSTANCE_ATTRIBUTES,
+            })];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: Some(vertex),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<SpriteInstance>() as u64,
-                        step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &SPRITE_INSTANCE_ATTRIBUTES,
-                    })],
+                    buffers: if vertex == "vs_spray" {
+                        &[]
+                    } else {
+                        &instances
+                    },
                     compilation_options: Default::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
@@ -191,15 +221,20 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
                 .then_some(wgpu::DepthStencilState {
                     format: wgpu::TextureFormat::Depth32Float,
                     depth_write_enabled: Some(!water),
-                    depth_compare: Some(if matches!(fragment, "fs_crown" | "fs_foliage") {
-                        wgpu::CompareFunction::LessEqual
-                    } else if vertex == "vs_sky" {
-                        wgpu::CompareFunction::Always
-                    } else if water {
-                        wgpu::CompareFunction::Equal
-                    } else {
-                        wgpu::CompareFunction::LessEqual
-                    }),
+                    depth_compare: Some(
+                        if matches!(
+                            fragment,
+                            "fs_crown" | "fs_foliage" | "fs_spray" | "fs_timber_receiver"
+                        ) {
+                            wgpu::CompareFunction::LessEqual
+                        } else if vertex == "vs_sky" {
+                            wgpu::CompareFunction::Always
+                        } else if water {
+                            wgpu::CompareFunction::Equal
+                        } else {
+                            wgpu::CompareFunction::LessEqual
+                        },
+                    ),
                     stencil: wgpu::StencilState::default(),
                     bias: wgpu::DepthBiasState::default(),
                 }),
@@ -232,6 +267,15 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
         None,
     );
     let shade = botanical("Tree shadows", "vs_branch_shadow");
+    let spray = make(
+        "Water impact columns and spray",
+        &pipeline_layout,
+        "vs_spray",
+        "fs_spray",
+        batch.target_format(),
+        true,
+        blend,
+    );
     let precipitation = make(
         "Rain and snow",
         &pipeline_layout,
@@ -341,6 +385,22 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
         false,
         blend,
     );
+    let receivers = [
+        ("vs_main", "fs_earth_receiver"),
+        ("vs_crown", "fs_timber_receiver"),
+        ("vs_woodland", "fs_tree_receiver"),
+    ]
+    .map(|(vertex, fragment)| {
+        make(
+            "Weathered ground and plant normals",
+            &pipeline_layout,
+            vertex,
+            fragment,
+            wgpu::TextureFormat::Rgba8Uint,
+            true,
+            None,
+        )
+    });
     let water = make(
         "Landscape water",
         &pipeline_layout,
@@ -374,7 +434,9 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
     });
     Pipelines {
         ground,
+        receivers,
         water,
+        spray,
         shade,
         crown,
         fringe,
@@ -393,7 +455,7 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
 pub(super) fn bind(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
-    views: [&wgpu::TextureView; 9],
+    views: [&wgpu::TextureView; 10],
     uniform: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -421,6 +483,7 @@ pub(super) fn bind(
             entry(8, wgpu::BindingResource::TextureView(views[6])),
             entry(9, wgpu::BindingResource::TextureView(views[7])),
             entry(10, wgpu::BindingResource::TextureView(views[8])),
+            entry(11, wgpu::BindingResource::TextureView(views[9])),
         ],
     })
 }

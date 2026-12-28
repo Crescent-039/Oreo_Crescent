@@ -1,0 +1,38 @@
+{
+  "balanced": {
+    "relief": 72,
+    "ecology": 65,
+    "erosion": 70,
+    "craters": 85,
+    "retention": 0,
+    "weathering": 80,
+    "shoreDetail": 75
+  },
+  "wetlands": {
+    "relief": 62,
+    "ecology": 100,
+    "erosion": 46,
+    "craters": 60,
+    "retention": 900,
+    "weathering": 100,
+    "shoreDetail": 100
+  },
+  "battlefield": {
+    "relief": 92,
+    "ecology": 38,
+    "erosion": 96,
+    "craters": 100,
+    "retention": -1,
+    "weathering": 88,
+    "shoreDetail": 52
+  },
+  "subtle": {
+    "relief": 28,
+    "ecology": 24,
+    "erosion": 26,
+    "craters": 35,
+    "retention": 300,
+    "weathering": 32,
+    "shoreDetail": 30
+  }
+}

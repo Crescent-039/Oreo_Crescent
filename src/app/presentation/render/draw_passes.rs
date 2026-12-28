@@ -1241,6 +1241,13 @@ pub(super) fn dispatch_draw_passes(
                     }
                 }
             }
+            let terrain = match_state.match_presentation.tile_atlas.as_ref().and_then(|atlas| {
+                Some(crate::render::landscape::Receivers {
+                    surface: atlas.landscape.as_ref()?,
+                    atlas: &atlas.zdepth_bind_group,
+                    tiles: pool.get("terrain")?,
+                })
+            });
             effects.encode_battlefield(
                 &renderer.gpu,
                 encoder,
@@ -1253,6 +1260,7 @@ pub(super) fn dispatch_draw_passes(
                 &renderer.batch_renderer,
                 &world_depth,
                 &surfaces,
+                terrain,
             );
             if let Some(probe) = visual.as_deref_mut()
                 && probe.valid(view.texture())
@@ -1283,7 +1291,7 @@ pub(super) fn dispatch_draw_passes(
                     probe.sample(device, encoder, "surface", effects.visual_normals());
                 } else {
                     let tex =
-                        project_normals(device, encoder, batch, &world_depth, viewport, &surfaces);
+                        project_normals(device, encoder, batch, &world_depth, viewport, &surfaces, terrain);
                     probe.words(
                         device,
                         encoder,

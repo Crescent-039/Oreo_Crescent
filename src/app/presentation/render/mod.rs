@@ -48,6 +48,8 @@ mod object_stages;
 mod object_stages_gpu_tests;
 mod surface_contacts;
 pub(crate) use surface_contacts::observe_ground_cover;
+mod surface_damage;
+pub(crate) use surface_damage::observe_impacts;
 pub(crate) mod terrain_picture;
 mod visual_owners;
 

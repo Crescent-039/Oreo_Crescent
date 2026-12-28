@@ -23,17 +23,24 @@ fn IndexedNeoBloom(input: VeraPixel) -> @location(0) vec4f {
     var transmission = 1.;
     if power > .0001 || bin.y > 0u {
         let surface = textureLoad(surface_codes, vec2i(pixel), 0);
-        let code = surface.r;
+        var code = surface.r;
         var n = surface_normal(code);
         var height = (f32(surface.g | (surface.b << 8u)) - 32768.) / .8660254;
-        if code == 0u {
+        // A SHP wall can be a read-only draw at terrain depth. The static
+        // proxy has priority over soil but never over a visible crown.
+        var earth = surface.a==1u;
+        if code == 0u || earth {
             let building = receiver(world);
-            n = building.xyz;
-            height = building.w;
+            if dot(building.xyz,building.xyz)>.5 {
+                n = building.xyz;
+                height = building.w;
+                code = 0u;
+                earth = false;
+            }
         }
         let valid = dot(n,n) > .5;
         if valid && bin.y > 0u {
-            bounce = beam_light(bin, pixel, height, n) * (.14 + scene.rgb);
+            bounce = beam_light(bin, pixel, height, n) * (.14 + scene.rgb) * select(1.,.56,earth);
         }
         if valid && power > .0001 {
             // The gradient points toward the combined luminous area, so
@@ -49,7 +56,7 @@ fn IndexedNeoBloom(input: VeraPixel) -> @location(0) vec4f {
             transmission = mix(.36, 1., smoothstep(0., .65, facing));
             let light = spill * (7.5 / (1. + 5. * power));
             let diffuse = select(.28 + 1.65 * facing, .09 + 2.3 * facing, code != 0u);
-            bounce += light * diffuse * (.12 + scene.rgb);
+            bounce += light * diffuse * (.12 + scene.rgb) * select(1.,.48,earth);
         }
     }
     let add = (halo * 1.12 * mix(.55, 1., transmission) + spill * .52 * transmission + bounce) * (input.params.z * visibility);

@@ -823,6 +823,7 @@ impl Effects {
         batch: &BatchRenderer,
         depth: &wgpu::TextureView,
         surfaces: &[super::reshade_qgr::SurfaceDraw<'_>],
+        terrain: Option<super::landscape::Receivers<'_>>,
     ) {
         let camera = batch.camera_uniform();
         if viewport[2] == 0 || viewport[3] == 0 {
@@ -857,6 +858,7 @@ impl Effects {
                 depth,
                 viewport,
                 surfaces,
+                terrain,
             );
         }
         let Some(qgr) = self.qgr.as_ref().filter(|qgr| qgr.active(self.tuning, !emitters.is_empty())) else {

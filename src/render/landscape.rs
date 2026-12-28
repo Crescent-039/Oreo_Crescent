@@ -4,6 +4,11 @@
 mod atmosphere;
 mod canopy;
 mod field;
+mod interactions;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod receivers;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub(crate) use receivers::Receivers;
 mod marks;
 mod materials;
 mod mirror;
@@ -16,6 +21,8 @@ mod underfoot;
 mod canopy_gpu_tests;
 #[cfg(all(test, tests_render_a_r))]
 mod ramp_tests;
+#[cfg(all(test, tests_render_a_r))]
+mod river_gpu_tests;
 
 use crate::assets::asset_manager::AssetManager;
 use crate::map::landscape::{Biome, Surface, Weather};
@@ -23,7 +30,7 @@ use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::map::theater::TheaterData;
 use crate::render::batch::BatchRenderer;
 use crate::rules::ini_parser::IniFile;
-pub(crate) use marks::Contact;
+pub(crate) use marks::{Brush, Contact, ImpactStyle};
 
 /// Validated, enabled style retained through a graphics-device loss.
 /// The renderer is the only place that can construct or change it.
@@ -149,13 +156,25 @@ fn uniforms(
     ]);
     sky.write(&mut u, s, frame, homes, w.palette);
     if let Some(cover) = cover {
-        u[atmosphere::COVER_CLOCK..].copy_from_slice(&cover.clock_uniform());
+        u[atmosphere::COVER_CLOCK..atmosphere::DETAILS].copy_from_slice(&cover.clock_uniform());
     }
+    let pct = |v: u8| f32::from(v) * 0.01;
+    u[atmosphere::DETAILS..].copy_from_slice(&[
+        pct(s.relief),
+        pct(s.ecology),
+        pct(s.erosion),
+        pct(s.shore_detail),
+        pct(s.craters),
+        pct(s.weathering),
+        0.,
+        0.,
+    ]);
     u
 }
 
 pub(crate) struct Landscape {
     style: Surface,
+    decals: interactions::InitialDecals,
     pub(crate) cover: Option<underfoot::GroundCover>,
     pipeline: pipeline::Pipelines,
     bindings: wgpu::BindGroup,
@@ -319,6 +338,7 @@ impl Landscape {
         );
         Some(Self {
             style,
+            decals: interactions::InitialDecals::new(),
             cover,
             sky,
             passes: atmosphere::Passes::for_frame(&initial),
@@ -354,7 +374,16 @@ impl Landscape {
             device,
             &pipeline.ground.get_bind_group_layout(2),
             [
-                &views[0], &views[1], &views[2], &ink, &table, &foam, &waves, &views[3], &views[4],
+                &views[0],
+                &views[1],
+                &views[2],
+                &ink,
+                &table,
+                &foam,
+                &waves,
+                &views[3],
+                &views[4],
+                &atlas.detail(),
             ],
             constants,
         )
@@ -413,7 +442,7 @@ impl Landscape {
             let wash = if matches!(self.style.weather, Weather::Clear) {
                 0
             } else {
-                u32::from(w.wet.max(w.snow)) / 12
+                (u32::from(w.wet.max(w.snow)) * u32::from(self.style.weathering) + 600) / 1200
             };
             self.marks.capture(frame, &self.style, wash, contacts);
         } else {
@@ -445,13 +474,15 @@ impl Landscape {
         queue.write_buffer(&self.constants, 0, bytemuck::cast_slice(&u));
         if frame % 30 == 0 && log::log_enabled!(log::Level::Debug) {
             log::debug!(
-                "Landscape frame {frame}: marks {:?}, pages {}, snow {}, wet {}, mark bytes {}, wake bytes {}",
+                "Landscape frame {frame}: marks {:?}, pages {}, snow {}, wet {}, mark bytes {}, wake bytes {}, uploads {}, splashes {}",
                 self.marks.counts,
-                self.uploads,
+                self.marks.page_count(),
                 w.snow,
                 w.wet,
                 self.atlas.bytes(),
-                self.wake_atlas.bytes()
+                self.wake_atlas.bytes(),
+                self.uploads,
+                self.sky.splash_count(),
             );
         }
     }
@@ -495,6 +526,9 @@ impl Landscape {
         pass.set_bind_group(2, &self.bindings, &[]);
         pass.set_vertex_buffer(0, tiles.0.slice(..));
         pass.draw(0..6, 0..tiles.1);
+        if self.style.shore_detail != 0 {
+            self.pipeline.spray(pass, self.sky.splash_count());
+        }
     }
 
     pub(crate) fn draw<'a>(

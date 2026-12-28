@@ -11,6 +11,8 @@ struct SurfaceParams {
     homes:array<vec4f,8>,
     splashes:array<vec4f,24>,
     cover_clock:vec4f, // active ms, fade ms, period ms, reserved
+    finish:vec4f, // relief, ecology, exposed rock, shallow water
+    scars:vec4f, // crater relief, weather interaction, reserved
 };
 @group(2) @binding(1) var geo_field: texture_2d_array<f32>;
 @group(2) @binding(2) var geo_material: texture_2d_array<f32>;
@@ -63,8 +65,7 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     let climate=geo.climate.xy;
     let biome=u32(geo.climate.z);
     // Low-frequency, periodic displacement shared by all four layers.
-    let warp=vec2f(textureSampleLevel(geo_material,geo_sampler,absolute/49.0+seed,0,0.0).a,
-                   textureSampleLevel(geo_material,geo_sampler,absolute/39.0-seed,1,0.0).a)-0.5;
+    let warp=material_warp(absolute);
     let q=absolute+warp*(0.79*geo.detail.z);
     let d=q*(scale/15.0)+seed;
     let lod=max(0.0,log2(1.12*scale/max(0.1,camera.zoom)));
@@ -183,6 +184,8 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     } else if (input.fx_flags >> 24u)!=0u {
         albedo*=clamp(0.95+0.07*luma,0.93,1.03);
     }
+    albedo=biotope(albedo,kind,absolute,art,terrain,edges,shape,grass,soil,stone,snow_albedo,
+        warp,vec4f(rain,snow,coast,background),vec4f(paths,rock_mask,soil_mask,scattered));
     if kind!=3u && kind!=6u && kind!=5u {
         // Fade on both sides of a protected strip before a hard class
         // transition. The closest retained native pixels still meet.
@@ -200,12 +203,8 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     let soft=mix(relief,1.0,bright*select(0.28,0.94,relief>1.0));
     albedo*=mix(soft,1.0,select(relief_art,0.70,kind==4u));
 
-    let tracks=geo_ink(p*geo.climate.w);
-    let compressed=mix(albedo*0.41,soil.rgb*0.54,0.30+0.53*snow);
-    albedo=mix(albedo,compressed,tracks.r*(0.64+0.25*snow));
-    albedo=mix(albedo,stone.rgb*0.30,tracks.g*0.83);
-    albedo=mix(albedo,soil.rgb*0.85+0.28,tracks.b*0.93);
-    albedo*=1.0-tracks.a*0.62;
+    let survey=deposit(p,kind,(input.fx_flags>>24u)&31u,absolute,d);
+    albedo=weathered_ground(albedo,survey,soil.rgb,stone.rgb,snow_albedo,kind,p,snow,rain,speck);
     return mix(art,saturate(albedo),geo.detail.x);
 }
 

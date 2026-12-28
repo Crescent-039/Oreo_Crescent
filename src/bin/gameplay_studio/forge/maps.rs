@@ -40,6 +40,7 @@ type Point = [u16; 2];
 const MAX_BYTES: usize = 8 << 20;
 const EMERALD: &str = include_str!("../../../../examples/forge/maps/emerald.json");
 const WATERSHED: &str = include_str!("../../../../examples/forge/maps/watershed.json");
+const SURFACE_PRESETS: &str = include_str!("../../../../examples/forge/surface-details.json");
 const RANGE: &str = include_str!("../../../../examples/forge/maps/range.json");
 const RANDOM: &str = include_str!("../../../../examples/forge/maps/random.json");
 const STRAITS: &str = include_str!("../../../../examples/forge/maps/straits.json");
@@ -465,8 +466,15 @@ pub(super) fn describe() -> Value {
             "cliffs":"0..8 plateaus with opposite ramps","trees":"0..512","rocks":"0..256 TEMPERATE","spacing":"1..8"},
         "surface":{"biome":["meadow","tundra","badlands","volcanic","coast"],"weather":["clear","rain","snow","storm","blizzard","seasons"],
             "dayCycle":"0 or 240..216000 frames","current":"-100..100","seasonOffset":"0 summer, 1 autumn, 2 winter, 3 spring",
-            "percent":["strength","variation","gravel","snow","moisture","forest","understory","wind","gusts","clouds","reflections","life","wear","precipitation"],"seed":"u16, inherits map seed","scale":"20..400 percent",
+            "percent":["strength","variation","gravel","snow","moisture","forest","understory","wind","gusts","clouds","reflections","life","wear","precipitation",
+                "relief","ecology","erosion","craters","weathering","shoreDetail"],"seed":"u16, inherits map seed","scale":"20..400 percent",
+            "relief":"0..100 material relief and lighting","ecology":"0..100 understory, banks and ground cover",
+            "erosion":"0..100 visual slope weathering, independent of landform.erosion passes",
+            "craters":"0..100 impact depth","retention":"-1 whole match, 0 per mark, 1..216000 simulation frames",
+            "weathering":"0..100 weather-driven puddles and wear","shoreDetail":"0..100 shallows and underwater refraction",
             "period":"240..216000 frames","tracks":"bool","scars":"bool","layers":"base, soil, rock, snow. Each is a mod-local DDS name."},
+        "surfacePresets":serde_json::from_str::<Value>(SURFACE_PRESETS).unwrap_or(Value::Null),
+        "surfaceEditing":"Merge one surfacePresets entry into spec.surface or the full map.analyze surface/pausedSurface before map.surface. balanced contains the defaults. Set surface to null to pause.",
         "terrain":{"limit":128,"requires":"--data","rect":["water","pave","green","sand","rough","hill","plateau"],
             "hill":"levels 1..4","plateau":"ramps: one or more of N,E,S,W",
             "stamp":"kind template, at [rx,ry], tile integer and level 0..12"},

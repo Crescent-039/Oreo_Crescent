@@ -34,8 +34,9 @@ fn exact_page_seams_growth_reuse_and_reclamation() {
         min_filter: wgpu::FilterMode::Linear,
         ..Default::default()
     });
-    let sample = |atlas: &Atlas, probes: &[[f32; 4]]| {
+    let sample_layer = |atlas: &Atlas, probes: &[[f32; 4]], extra: bool| {
         let [ink, table] = atlas.views();
+        let ink = if extra { atlas.detail() } else { ink };
         let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
             contents: bytemuck::cast_slice(probes),
@@ -87,6 +88,7 @@ fn exact_page_seams_growth_reuse_and_reclamation() {
             bytemuck::cast_slice(&read.slice(..).get_mapped_range().unwrap()).to_vec();
         result
     };
+    let sample = |atlas: &Atlas, pts: &[[f32; 4]]| sample_layer(atlas, pts, false);
     let probes = [
         [32., 32., 0., 0.],
         [8191.5, 8191.5, 0., 0.],
@@ -135,6 +137,7 @@ fn exact_page_seams_growth_reuse_and_reclamation() {
     assert_eq!(atlas.bytes(), 4);
     assert_eq!(sample(&atlas, &probes), [zero; 6]);
     // One row-sized batch per group of eight, plus a page table write.
+    h.decay(24200, 0);
     let mut row = Vec::new();
     for i in 0..64 {
         let x = i * 64 + 6;
@@ -154,4 +157,17 @@ fn exact_page_seams_growth_reuse_and_reclamation() {
     let edited = sample(&atlas, &row);
     assert_eq!(edited[3], sampled[3]);
     assert_eq!(edited[4][1], 1.);
+    // Shared page table. The side plane is absent on a tracks-only map.
+    let baseline = atlas.bytes();
+    assert!(atlas.detail.is_none());
+    let extra = [[6.5, 7.5, 0., 0.], [70.5, 7.5, 0., 0.]];
+    h.touch(6, 7, [0, 255, 0, 0], [0, 255, 0, 0], 24204, false);
+    assert!(atlas.flush(&mut h, &queue, 24202).1);
+    assert_eq!(atlas.bytes(), baseline + 64 * 4096);
+    assert_eq!(sample_layer(&atlas, &extra, true), [[0., 1., 0., 0.], zero]);
+    h.decay(24204, 0);
+    assert!(atlas.flush(&mut h, &queue, 24204).1);
+    assert!(atlas.detail.is_none());
+    assert_eq!(sample_layer(&atlas, &extra, true), [zero; 2]);
+    assert_eq!(sample(&atlas, &extra)[1], sampled[1]);
 }

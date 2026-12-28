@@ -1,4 +1,4 @@
-//! Offline observations at the receiver boundaries. Read the values already
+//! Presentation and offline observations at the receiver boundaries. Read the values already
 //! resolved for this hit. Never replay a rule, script, or health transition.
 use super::{
     EntityDamageEvent, EntityStore, FrameEffects, ProjectileDetonation, ProjectileTarget,
@@ -105,4 +105,66 @@ pub(super) fn detonated(
         area_damage: payload.area_damage(),
     };
     effects.observe_damage(ObservedDamage::Detonated(observation));
+}
+
+/// Capture the last usable ground position before death retires the target.
+/// The VXL event also applies to aerial vehicles and transports.
+pub(super) fn destroyed(
+    target: Option<&crate::sim::game_entity::GameEntity>,
+    category: super::EntityCategory,
+    ground: Option<&super::ResolvedTerrainGrid>,
+    tick: u32,
+    breakup: Option<crate::rules::overkill::VehicleBreakup>,
+    impacts: &mut crate::sim::world::FrameChannel<crate::sim::world::SurfaceImpact>,
+    events: &mut crate::sim::world::FrameChannel<crate::sim::world::LifecycleOutput>,
+) {
+    use super::EntityCategory;
+    let Some(e) = target else { return };
+    let id = e.stable_id();
+    if matches!(category, EntityCategory::Unit | EntityCategory::Structure)
+        && !e.in_limbo()
+        && !e.on_bridge()
+        && !e.is_on_carryall()
+        && e.active_tube().is_none()
+        && !e.is_warped_out()
+        && !e.sinking.is_active()
+    {
+        let p = crate::sim::movement::ground_pose::object_location(e, ground);
+        impacts.emit(crate::sim::world::SurfaceImpact::Wreck {
+            id,
+            at: [p.x, p.y, p.z],
+            kind: e.type_ref(),
+            foundation: (category == EntityCategory::Structure)
+                .then(|| [e.position.rx(), e.position.ry()]),
+        });
+    }
+    if category == EntityCategory::Unit
+        && e.is_voxel()
+        && let Some(mode) = breakup
+    {
+        events.emit(crate::sim::world::LifecycleOutput::VoxelVehicleKilled { id, tick, mode });
+    }
+}
+
+/// A scripted observation is optional. Ground presentation consumes the
+/// committed hit even without a gameplay observer, and never replays it.
+pub(super) fn impact(
+    names: &StringInterner,
+    impacts: &mut crate::sim::world::FrameChannel<crate::sim::world::SurfaceImpact>,
+    effects: &mut FrameEffects<'_>,
+    rules: &RuleSet,
+    detonation: &ProjectileDetonation,
+    cell: [u16; 2],
+) {
+    let p = detonation.impact;
+    impacts.emit(crate::sim::world::SurfaceImpact::Detonation {
+        id: detonation.projectile_id,
+        at: [p.x, p.y, p.z],
+        weapon: detonation.payload.installed_weapon(),
+        warhead: detonation.payload.warhead,
+        damage: detonation.payload.base_damage,
+    });
+    if effects.observing_events() {
+        detonated(names, effects, rules, detonation, cell);
+    }
 }

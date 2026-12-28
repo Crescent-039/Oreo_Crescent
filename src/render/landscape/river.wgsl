@@ -1,15 +1,81 @@
 // Geodesic drainage is encoded in the final two channels of the physical
 // plane. Advect two patches out of phase so texture stretch never accumulates.
-fn river_swirl(p:vec2f,time:f32)->vec4f{
-    let uv=clamp(p/vec2f(textureDimensions(geo_field)),vec2f(0.0005),vec2f(0.9995));
-    let flow=(textureSampleLevel(geo_field,geo_sampler,uv,3,0.).ba*255.-128.)/118.;
+fn river_velocity(p:vec2f,cell:vec2f)->vec2f {
+    // A stationary map may have only the three terrain control layers.
+    if geo.sea.x==0. {return vec2f(0.);}
+    let dims=vec2f(textureDimensions(geo_field));
+    let base=clamp(p/dims,vec2f(0.0005),vec2f(0.9995));
+    let physical=clamp(cell,vec2f(0.5),dims-0.5)/dims;
+    let uv=select(base,physical,geo.finish.w>0.);
+    return (textureSampleLevel(geo_field,geo_sampler,uv,3,0.).ba*255.-128.)/118.*geo.sea.x;
+}
+
+fn river_swirl(p:vec2f,time:f32,velocity:vec2f)->vec4f{
     let stamp=p/8.75+geo.drift.xy;
-    let speed=flow*geo.sea.x*0.32;
+    let speed=velocity*0.32;
     let a=fract(time*0.36);
     let b=fract(a+0.5);
     let p1=sea_tex(stamp-speed*a,0.45);
     let p2=sea_tex(stamp-speed*b,0.45);
     return mix(p2,p1,1.-abs(a*2.-1.));
+}
+
+// Rooted tufts below the surface. The current pulls the tips downstream
+// while the roots stay fixed in the refracted bed. Fade subpixel blades.
+fn river_weeds(base:vec3f,bed:vec2f,flow:vec2f,habitat:f32)->vec3f {
+    let abundance=geo.sea.z*geo.finish.w*smoothstep(0.34,0.83,habitat)
+        *smoothstep(0.30,0.85,camera.zoom);
+    if abundance<=0. {return base;}
+    let g=vec2f(bed.x-bed.y,bed.x+bed.y)*0.88+geo.drift.yx;
+    let n=geo_grain(floor(g));
+    let q=fract(g)-vec2f(0.5,0.80)-(n.xy-0.5)*vec2f(0.27,0.15);
+    let h=-q.y/(0.43+0.26*n.z);
+    if h<=0. || h>=1. {return base;}
+    let bend=sin(geo.drift.z*2.31+n.y*6.28+h*2.1)*0.058+
+        (flow.x-flow.y)*0.078+0.053*(n.x-0.5);
+    let x=q.x-h*h*bend;
+    let width=0.034*(1.-h)+0.013;
+    let center=abs(x+0.031*h);
+    let side=abs(abs(x)-0.196*h)+max(0.,h-0.72)*0.71;
+    let shape=1.-smoothstep(width*0.27,width+0.024,min(center,side));
+    let leaf=mix(vec3f(0.03,0.115,0.085),vec3f(0.38,0.51,0.16),h*(0.63+0.33*n.y));
+    let strength=shape*smoothstep(0.,0.09,h)*(1.-smoothstep(0.82,1.,h));
+    return mix(base,leaf,strength*abundance);
+}
+
+// Turbulence splits at exposed stones. Resolve the wake in a local basis
+// aligned to the signed drainage vector, including upstream reversals.
+fn river_rocks(base:vec3f,p:vec2f,b:vec4f,deep:f32,flow:vec2f,ripple:vec4f)->vec3f {
+    let exposed=smoothstep(0.05,0.31,-b.x)*(1.-smoothstep(0.23,0.72,deep))
+        *(1.-smoothstep(1.02,1.46,-b.x));
+    if exposed<=0. {return base;}
+    let g=p/1.96+geo.drift.xy;
+    let n=geo_grain(floor(g));
+    let cluster=smoothstep(0.69,1.12,n.z+0.34*b.z-0.21*b.y+0.16*geo.detail.w);
+    if cluster<=0. {return base;}
+    let q=(fract(g)-0.5-0.33*(n.xy-0.5))*1.96;
+    let falloff=1.-smoothstep(0.45,0.65,max(abs(q.x),abs(q.y)));
+    if falloff<=0. {return base;}
+    let radius=0.126+0.164*n.x;
+    let face=q*vec2f(0.89,1.14+0.30*n.y)/radius;
+    let r=length(face)+(0.5-b.w)*0.36;
+    let rock=1.-smoothstep(0.78,1.02,r);
+    let light=saturate(0.63-dot(face,vec2f(0.47,0.17))-r*0.19+(b.w-0.5)*0.55);
+    let cap=mix(vec3f(0.081,0.125,0.126),vec3f(0.53,0.53,0.42),light);
+    let shadow=1.-smoothstep(0.78,1.42,length(face-vec2f(0.45,0.16)));
+    let speed=min(1.,length(flow));
+    let axis=select(vec2f(-0.6,-0.8),flow/max(0.01,speed),speed>0.05);
+    let along=dot(q,axis);
+    let across=abs(dot(q,vec2f(-axis.y,axis.x)));
+    let curl=abs(r-1.12)+max(0.,along)*3.;
+    let bow=1.-smoothstep(0.08,0.62,curl);
+    let leg=across-radius*0.79-max(0.,along)*0.35+(ripple.g-0.5)*0.095;
+    let fork=(1.-smoothstep(0.009,0.13,abs(leg)))*smoothstep(-0.06,0.12,along);
+    let pulse=sin(20.*along-geo.drift.z*(3.15+6.*speed)+n.z*8.);
+    let bubbles=saturate(0.24+ripple.b-0.58*ripple.a+0.19*pulse);
+    let foam=saturate((bow+fork)*bubbles*(0.52+speed*0.93+geo.air.x*0.55));
+    let wave=mix(base*(1.-0.53*shadow),vec3f(0.82,0.93,0.91),foam);
+    return mix(base,mix(wave,cap,rock),geo.finish.w*exposed*cluster*falloff);
 }
 
 // Rotate a school through a smooth orbit. A travelling spine bends the tail,
@@ -49,18 +115,43 @@ fn river_fish(p:vec2f,deep:f32,level:f32,t:f32)->f32{
     return school*smoothstep(0.23,0.68,deep)*(1.-smoothstep(4.6,5.5,max(abs(at.x),abs(at.y))));
 }
 
-fn water_contact(p:vec2f,noise:f32)->f32{
-    var power=0.;
+// The primary wave loses energy as its circumference increases. Returning
+// water generates a second, slower front, and the disturbed bed settles
+// downstream. Only pay for the close-up pattern inside this event's disk.
+// Channels: reflected foam, depressed trough, suspended sediment.
+fn water_contact(p:vec2f,noise:f32,flow:vec2f,grain:vec4f)->vec3f{
+    var response=vec3f(0.);
     for(var i=0u;i<u32(geo.options.z);i++){
         let splash=geo.splashes[i];
-        let r=distance(p,splash.xy);
-        if r>3.4 {continue;}
+        let delta=p-splash.xy;
+        if dot(delta,delta)>12.96 {continue;}
         let a=splash.z;
+        let life=1.-a;
+        let r=length(delta);
         let x=r-(0.16+2.96*sqrt(a))+(noise-0.5)*0.125;
         let crest=exp(-x*x*58.)+0.56*exp(-pow(abs(x+0.31),2.)*92.);
-        power=max(power,crest*splash.w*splash.w);
+        let old=select(0.,crest*life*life,r<=3.4);
+        if geo.finish.w<=0. {
+            response.x=max(response.x,old);
+            continue;
+        }
+        if !splash_visible((splash_world(splash)-camera.camera_pos)*camera.zoom) {continue;}
+        let foam=smoothstep(0.025,0.84,grain.b+0.54*grain.g-0.86*grain.a);
+        let q=length(delta-flow*(0.24*a))+(grain.b-0.5)*0.19;
+        let d=q-0.16-2.96*sqrt(a);
+        let front=1.-smoothstep(0.032,0.19+0.09*a,abs(d));
+        let low=1.-smoothstep(0.01,0.19,abs(d+0.23));
+        let return_time=max(0.,a-0.27);
+        let rebound=(1.-smoothstep(0.035,0.21,abs(q-2.77*sqrt(return_time))))
+            *smoothstep(0.,0.12,return_time);
+        let boil=(1.-smoothstep(0.18,0.64+1.15*a,q))*(1.-smoothstep(0.33,0.81,a));
+        let spume=(front+0.91*rebound)*(0.29+1.18*foam)*life+
+            boil*(0.31+1.24*foam)*life;
+        let suspended=length(delta-flow*(0.97*a))+(noise-0.5)*0.61+(grain.b-0.5)*0.3;
+        let silt=(1.-smoothstep(0.14,0.48+2.09*sqrt(a),suspended))*life;
+        response=max(response,vec3f(mix(old,spume,geo.finish.w),low*life,silt));
     }
-    return power;
+    return response;
 }
 
 fn rain_rings(p:vec2f,t:f32)->f32{

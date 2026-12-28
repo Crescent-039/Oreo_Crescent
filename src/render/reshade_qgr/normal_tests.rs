@@ -167,6 +167,7 @@ fn moving_light_swaps_the_bright_face_in_both_blitters() {
             &batch,
             &depth,
             &[draw],
+            None,
         );
         let read = PendingTextureReadback::encode(
             device,

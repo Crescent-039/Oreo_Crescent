@@ -350,6 +350,42 @@ impl GroundCover {
         }
     }
 
+    /// Gust front at a real impact. A trunk is always anchored at its
+    /// root; the impulse is projected by the same code as a vehicle roll.
+    pub(super) fn blast(
+        &mut self,
+        xy: [i32; 2],
+        radius: f32,
+        force: f32,
+        dry: impl Fn(u16, u16) -> bool,
+    ) {
+        let reach = radius * (0.65 + 1.12 * force) * 256.;
+        let [cx, cy] = xy.map(|v| v.div_euclid(256));
+        let span = (reach / 256.).ceil() as i32;
+        for y in (cy - span).max(0)..=(cy + span).min(self.height as i32 - 1) {
+            for x in (cx - span).max(0)..=(cx + span).min(self.width as i32 - 1) {
+                let i = y as usize * self.width + x as usize;
+                if self.cells[i] != EMPTY {
+                    continue;
+                }
+                let d = [x * 256 + 128 - xy[0], y * 256 + 128 - xy[1]];
+                let distance = (d[0] as f32).hypot(d[1] as f32);
+                let strength = force * (1. - distance / reach.max(1.)).max(0.);
+                let resist = 0.29 + (((i as u32).wrapping_mul(2654435761) >> 24) as f32) * 0.00093;
+                if strength < resist || !dry(x as u16, y as u16) {
+                    continue;
+                }
+                let away = if d == [0; 2] {
+                    if i % 2 == 0 { [2, -1] } else { [-1, -2] }
+                } else {
+                    d
+                };
+                self.write(i, direction(away));
+                self.falling.push(i);
+            }
+        }
+    }
+
     pub(crate) fn queue_wall(&mut self, x: u16, y: u16) {
         self.unseen_walls.insert((x, y));
     }
@@ -392,6 +428,21 @@ mod tests {
         c.vehicle(7, pos, |_, _| true);
     }
 
+    #[test]
+    fn blast_only_fells_observed_dry_roots_and_preserves_building_holes() {
+        let mut c = patch();
+        c.begin(1);
+        c.build(7, [3, 2], 8, [(0, 0)].into_iter());
+        c.blast([640, 640], 2.1, 1., |x, _| x != 1);
+        assert_eq!(c.cells[13], EMPTY);
+        assert_eq!(c.cells[15], CLEARED);
+        assert_ne!(c.cells[14], EMPTY);
+        assert_eq!(&c.cells[20][..2], &direction([0, 256])[..2]);
+        c.begin(16);
+        c.advance_clock(0);
+        c.advance_clock(10005);
+        assert_eq!(c.cells[20], CLEARED);
+    }
     #[test]
     fn tracks_the_eight_projected_directions_including_reverse() {
         for (d, want) in [

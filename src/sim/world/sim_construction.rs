@@ -305,6 +305,7 @@ impl Simulation {
             fire_events: FrameChannel::default(),
             combat_light_requests: FrameChannel::default(),
             screen_shake_updates: FrameChannel::default(),
+            surface_impacts: FrameChannel::default(),
             projectiles: crate::sim::projectile::ProjectileStore::new(),
             warhead_anim_runtime: Default::default(),
             waves: crate::sim::wave::WaveStore::new(),

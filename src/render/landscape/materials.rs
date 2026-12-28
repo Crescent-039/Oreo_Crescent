@@ -145,6 +145,57 @@ fn load(assets: &AssetManager, name: &str) -> anyhow::Result<Vec<u8>> {
     Ok(image::imageops::resize(&img, SIZE, SIZE, image::imageops::FilterType::Triangle).into_raw())
 }
 
+// Derive a periodic signed gradient from the actual albedo, after optional
+// DDS replacement. Two independent materials fit in one RGBA8 plane.
+fn derivative(src: &[u8], packed: &mut [u8], channel: usize, gain: f32) {
+    let width = SIZE as usize;
+    let lum = |x: usize, y: usize| {
+        let i = ((y % width) * width + x % width) * 4;
+        src[i] as f32 * 0.27 + src[i + 1] as f32 * 0.62 + src[i + 2] as f32 * 0.11
+    };
+    for y in 0..width {
+        for x in 0..width {
+            let dx = lum(x + 1, y) - lum(x + width - 1, y);
+            let dy = lum(x, y + 1) - lum(x, y + width - 1);
+            let start = (y * width + x) * 4 + channel;
+            packed[start] = (128. + dx * gain).round() as u8;
+            packed[start + 1] = (128. + dy * gain).round() as u8;
+        }
+    }
+}
+
+fn upload_mips(queue: &wgpu::Queue, tex: &wgpu::Texture, index: u32, mut data: Vec<u8>) {
+    for mip in 0..LEVELS {
+        let side = SIZE >> mip;
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: tex,
+                mip_level: mip,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: index,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            &data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(side * 4),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: side,
+                height: side,
+                depth_or_array_layers: 1,
+            },
+        );
+        if side > 1 {
+            minify(&mut data, side as usize);
+        }
+    }
+}
+
 pub(super) fn upload(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -156,7 +207,7 @@ pub(super) fn upload(
         size: wgpu::Extent3d {
             width: SIZE,
             height: SIZE,
-            depth_or_array_layers: 4,
+            depth_or_array_layers: if style.relief > 0 { 6 } else { 4 },
         },
         mip_level_count: LEVELS,
         sample_count: 1,
@@ -165,6 +216,7 @@ pub(super) fn upload(
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
+    let mut packed = Vec::new();
     for (index, custom) in style.layers.ordered().into_iter().enumerate() {
         let mut data = generated(style, index);
         if let Some(name) = custom {
@@ -180,35 +232,24 @@ pub(super) fn upload(
                 }
             }
         }
-        for mip in 0..LEVELS {
-            let side = SIZE >> mip;
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &tex,
-                    mip_level: mip,
-                    origin: wgpu::Origin3d {
-                        x: 0,
-                        y: 0,
-                        z: index as u32,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
+        if style.relief > 0 {
+            packed.resize((SIZE * SIZE * 4) as usize, 0);
+            derivative(
                 &data,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(side * 4),
-                    rows_per_image: None,
-                },
-                wgpu::Extent3d {
-                    width: side,
-                    height: side,
-                    depth_or_array_layers: 1,
-                },
+                &mut packed,
+                2 * (index % 2),
+                [2.96, 2.54, 1.42, 3.09][index],
             );
-            if side > 1 {
-                minify(&mut data, side as usize);
+            if index % 2 == 1 {
+                upload_mips(
+                    queue,
+                    &tex,
+                    4 + (index / 2) as u32,
+                    std::mem::take(&mut packed),
+                );
             }
         }
+        upload_mips(queue, &tex, index as u32, data);
     }
     tex.create_view(&Default::default())
 }

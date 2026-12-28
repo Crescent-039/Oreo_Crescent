@@ -239,6 +239,43 @@ fn desktop_emerald_valley() -> Result<()> {
             .any(|f| f.title == "程序化林地" && f.sub == "目标 30%")
     );
     snapshot(window, "emerald-preview")?;
+    // Exercise the actual hit areas, including the last numeric row below
+    // the fold. A new preset invalidates the old write approval immediately.
+    pointer(window, 570., 128., true);
+    assert!(
+        w.get_work()
+            .rows
+            .iter()
+            .any(|r| r.key == "land/preset/battlefield")
+    );
+    snapshot(window, "emerald-details")?;
+    pointer(window, 440., 435., true);
+    assert!(
+        w.get_work()
+            .rows
+            .iter()
+            .any(|r| r.key == "land/edit//surface/retention" && r.tag == "-1")
+    );
+    assert!(!w.get_work().actions.iter().any(|a| a.key == "prod/apply"));
+    snapshot(window, "emerald-battlefield")?;
+    window.dispatch_event(WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(440., 435.),
+        delta_x: 0.,
+        delta_y: -1500.,
+    });
+    snapshot(window, "emerald-detail-scroll")?;
+    pointer(window, 440., 719., true);
+    assert_eq!(w.get_dialog_title(), "痕迹保留帧数");
+    w.invoke_action("confirm".into(), "1200".into());
+    assert!(
+        w.get_work()
+            .rows
+            .iter()
+            .any(|r| r.key == "land/edit//surface/retention" && r.tag == "1200")
+    );
+    assert!(!target.exists());
+    // Return to styles, then open the full parameter list.
+    act("do", "land/options");
     act("do", "land/options");
     wait(|p| {
         p.rows
@@ -276,6 +313,8 @@ fn desktop_emerald_valley() -> Result<()> {
     let map = std::fs::read(&target)?;
     let raw = String::from_utf8_lossy(&map);
     assert!(raw.contains("Forest=35") && raw.contains("Weather=Seasons"));
+    assert!(raw.contains("Retention=1200") && raw.contains("Craters=100"));
+    assert!(raw.contains("ShoreDetail=52") && raw.contains("Erosion=96"));
     w.hide()?;
     Ok(())
 }

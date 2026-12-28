@@ -61,7 +61,10 @@ def assert_map(raw, digest):
 def demonstrate(call, folder, project):
     original = hashes(project)
     base = call("project.index")["revision"]
-    spec = battle(call("map.describe")["examples"]["watershed"])
+    schema = call("map.describe")
+    presets = schema["surfacePresets"]
+    spec = battle(schema["examples"]["watershed"])
+    spec["surface"].update(presets["wetlands"])
     params = dict(name=NAME, base=base, spec=spec, attempts=3)
     # An impossible path must produce diagnostics and no writable draft.
     bad = deepcopy(params)
@@ -71,6 +74,9 @@ def demonstrate(call, folder, project):
     require(not rejected["ok"] and not rejected.get("edit")
             and all(a.get("error") for a in rejected["attempts"]), "Invalid path accepted")
     call("map.search", dict(params, attempts=9), reject=True)
+    invalid = deepcopy(params)
+    invalid["spec"]["surface"]["retention"] = -2
+    call("map.search", invalid, reject=True)
     winner = call("map.search", params)
     save(folder, "search", winner)
     require(winner["ok"] and not winner["saved"] and winner["base"] == base, "No valid terrain")
@@ -85,6 +91,8 @@ def demonstrate(call, folder, project):
     raw = base64.b64decode(generated["base64"], validate=True)
     assert_map(raw, digest)
     report = call("map.analyze", {"base64": generated["base64"]})
+    for key, expected in presets["wetlands"].items():
+        require(report["surface"][key] == expected, f"Detail lost during search: {key}")
     for key in ("surface", "terrain", "economy", "starts", "items", "sha256"):
         require(report[key] == winner["report"][key], f"Inconsistent map survey: {key}")
     (folder / "terrain.png").write_bytes(base64.b64decode(report["preview"]["pngBase64"]))
@@ -104,10 +112,16 @@ def demonstrate(call, folder, project):
     require(first["revision"] == tx["candidate"] and target.read_bytes() == raw,
             "Published map differs from the tested candidate")
     call("map.search", dict(params, base=first["revision"]), reject=True)
-    style = dict(biome="tundra", weather="snow", snow=38, seed=recipe["seed"], period=1800)
+    # map.surface expects the full style. Merge only the visual controls,
+    # keeping the seed, DDS overrides and independent contact switches.
+    style = dict(report["surface"], biome="tundra", weather="snow", snow=38, period=1800)
+    style.update(presets["battlefield"])
+    style["relief"] = 0
     args = dict(map=MAP_ID, base=first["revision"], surface=style, expected=digest)
     call("map.surface", dict(args, expected="0" * 64), reject=True)
+    call("map.surface", dict(args, surface=dict(style, shoreDetail=101)), reject=True)
     changed = call("map.surface", dict(args, includeBase64=True))
+    require(changed["report"]["surface"] == style, "Surface preview lost detail settings")
     altered = base64.b64decode(changed.pop("base64"), validate=True)
     assert_map(altered, changed["sha256"])
     save(folder, "style", changed)
