@@ -200,6 +200,7 @@ impl SavedMapMetadata {
                 bundled_ice: false,
                 show_fps: basic.show_fps,
                 landscape: None,
+                ground_cover: Vec::new(),
             },
             basic: basic.clone(),
             ranking: ranking.clone(),
@@ -223,6 +224,15 @@ impl SavedMapMetadata {
 
     pub fn landscape(&self) -> Option<&crate::map::landscape::Surface> {
         self.source.landscape.as_ref()
+    }
+
+    pub fn with_ground_cover(mut self, records: Vec<[u32; 2]>) -> Self {
+        self.source.ground_cover = records;
+        self
+    }
+
+    pub fn ground_cover(&self) -> &[[u32; 2]] {
+        &self.source.ground_cover
     }
 
     /// The audio owner's static-sound nodes at the save boundary.
@@ -294,6 +304,9 @@ struct SavedMapSource {
     /// cannot tell us whether some other layer supplied the same keys.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     landscape: Option<crate::map::landscape::Surface>,
+    /// Local visual state, keyed by the saved terrain's row-major index.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ground_cover: Vec<[u32; 2]>,
 }
 
 /// Source identity already has a tagged diagnostic JSON representation. Keep
@@ -323,6 +336,7 @@ mod source_identity {
                 bundled_ice: false,
                 show_fps: None,
                 landscape: None,
+                ground_cover: Vec::new(),
             });
         }
         serde_json::from_str(&json).map_err(serde::de::Error::custom)
@@ -404,6 +418,7 @@ mod tests {
                 false,
             )
             .with_landscape(Some(&style))
+            .with_ground_cover(vec![[38, 0xff00_0000], [106, 0x0077_80ff]])
             .with_static_sounds(vec![ambient.clone()]),
         );
         // Exercise the production borrowed writer against the owning reader.
@@ -417,6 +432,10 @@ mod tests {
             "only the map can opt into VERA ice"
         );
         assert_eq!(restored.map().landscape(), Some(&style));
+        assert_eq!(
+            restored.map().ground_cover(),
+            &[[38, 0xff00_0000], [106, 0x0077_80ff]]
+        );
         assert_eq!(restored.map().map_hash(), 123);
         assert_eq!(restored.map().static_sounds(), [ambient]);
         assert_eq!(restored.terrain().dimensions(), (3, 3));

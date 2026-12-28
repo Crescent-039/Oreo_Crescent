@@ -3961,6 +3961,7 @@ fn finish_simulation_frame(
         // Main_Tick runs PlanMgr_Process_Frame after the frame's events
         // (0x0055DEA4); its input tail follows their lifecycle outputs.
         if frame_committed {
+            state.match_state.observe_cover(local_owner_for_fog.as_deref(), &frame_overlay_updates);
             let mut sounds = UiSounds::default();
             let rules_source = crate::app::shell_rules::RulesSource::of(
                 state.frontend.shell_route,

@@ -23,6 +23,149 @@ fn rolls(kind: Option<LocomotorKind>) -> bool {
     matches!(kind, Some(LocomotorKind::Drive | LocomotorKind::Mech))
 }
 
+/// Visit the committed picture, including units outside the viewport and
+/// ticks between two draws. Only a map with procedural plants needs this.
+pub(crate) fn observe_ground_cover(
+    surface: &mut crate::render::landscape::Landscape,
+    host: &SimHost,
+    local: Option<&str>,
+    unrestricted: bool,
+    updates: &[crate::map::overlay::OverlayEntry],
+) {
+    let (Some(cover), Some(rt)) = (surface.cover.as_mut(), host.presentation()) else {
+        return;
+    };
+    let sim = &rt.simulation;
+    let Some(terrain) = sim.resolved_terrain() else {
+        return;
+    };
+    let first = cover.fresh(sim.session().binary_frame());
+    if !cover.begin(sim.session().binary_frame()) {
+        return;
+    }
+    let Some(frame) = host.frame() else {
+        return;
+    };
+    let viewer = local.and_then(|v| sim.interner().get(v));
+    let visible = |x, y| {
+        unrestricted
+            || (viewer.is_some()
+                && !instances::translucent_fog_conceals_cell(
+                    viewer,
+                    Some(sim.fog()),
+                    x,
+                    y,
+                    true,
+                    Some(terrain),
+                ))
+    };
+    // A wall (including auto-filled segments) is a live overlay once
+    // placed. Remember concealed candidates only until seen or removed.
+    if let Some(grid) = sim.overlay_grid() {
+        let registry = rt.resources.rules.overlay_registry();
+        let wall = |id| registry.flags(id).is_some_and(|v| v.wall);
+        if first && grid.has_any_wall(registry) {
+            for (x, y, c) in grid.iter_occupied() {
+                if c.overlay_id.is_some_and(wall) {
+                    cover.queue_wall(x, y);
+                }
+            }
+        }
+        for c in updates {
+            if wall(c.overlay_id) {
+                cover.queue_wall(c.rx, c.ry);
+            }
+        }
+        cover.reveal_walls(|x, y| {
+            let c = grid.cell(x, y);
+            if !wall(c.overlay_id?) {
+                return None;
+            }
+            Some(visible(x, y) || (viewer.is_some() && c.wall_owner == viewer))
+        });
+    }
+    let dry = |x, y| {
+        terrain.cell(x, y).is_some_and(|c| {
+            c.land_type != crate::rules::terrain_rules::LandType::Water.as_index()
+                && !deck(sim.overlay_grid().and_then(|g| g.cell(x, y).overlay_id))
+        })
+    };
+
+    for e in frame.objects() {
+        if !matches!(
+            e.category(),
+            EntityCategory::Unit | EntityCategory::Structure
+        ) || e.in_limbo()
+            || !e.is_object_alive()
+            || e.is_warped_out()
+            || e.is_warping_in()
+            || e.is_falling_down()
+            || e.on_carryall
+            || e.in_tube
+            || e.sinking.is_active()
+            || e.seen.visual_character == 5
+            || (!unrestricted && e.seen.translucent_fog_concealed)
+        {
+            continue;
+        }
+        let known = |x, y| e.seen.observer.owner_is_allied || visible(x, y);
+        if e.category() == EntityCategory::Structure {
+            let base = [e.position.rx(), e.position.ry()];
+            let Some(object) = sim
+                .interner()
+                .object_type(e.type_ref(), &rt.resources.rules)
+            else {
+                continue;
+            };
+            // Seeing any occupied cell admits a multi-cell structure. The
+            // build cursor, clearance ring, bib and bounding box do not.
+            if known(base[0], base[1])
+                || object.foundation.cell_offsets().any(|(dx, dy)| {
+                    base[0]
+                        .checked_add_signed(dx)
+                        .zip(base[1].checked_add_signed(dy))
+                        .is_some_and(|(x, y)| known(x, y))
+                })
+            {
+                cover.build(
+                    e.stable_id(),
+                    base,
+                    e.type_ref().index(),
+                    object.foundation.cell_offsets(),
+                );
+            }
+            continue;
+        }
+        if e.on_bridge()
+            || e.ion_blast_lift_pixels() != 0
+            || !rolls(e.locomotor.as_ref().map(|l| l.active_kind()))
+        {
+            continue;
+        }
+        let [x, y] = position_world_xy(&e.position);
+        let (Ok(rx), Ok(ry)) = (
+            u16::try_from(x.div_euclid(256)),
+            u16::try_from(y.div_euclid(256)),
+        ) else {
+            continue;
+        };
+        if !known(rx, ry) || !dry(rx, ry) {
+            continue;
+        }
+        let Some(cell) = terrain.cell(rx, ry) else {
+            continue;
+        };
+        let Ok(floor) =
+            crate::util::lepton::ground_height_leptons(cell.level, cell.slope_type, x, y)
+        else {
+            continue;
+        };
+        if touches_ground(e.place.world_z_leptons, floor) {
+            cover.vehicle(e.stable_id(), [x, y], |x, y| known(x, y) && dry(x, y));
+        }
+    }
+}
+
 pub(super) fn update(
     surface: &mut crate::render::landscape::Landscape,
     host: &SimHost,
@@ -31,6 +174,9 @@ pub(super) fn update(
     objects: &mut super::draw_plan_lowering::PlannedObjects,
     queue: &wgpu::Queue,
 ) {
+    // Admit preplaced buildings and seed the first positions before the
+    // first tick, including paused previews and restored matches.
+    observe_ground_cover(surface, host, local, unrestricted, &[]);
     let (Some(rt), Some(frame)) = (host.presentation(), host.frame()) else {
         return;
     };

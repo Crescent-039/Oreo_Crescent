@@ -335,6 +335,9 @@ impl App {
         let presentation = &mut state.match_state.match_presentation;
         presentation.atlas_growth.cancel();
         presentation.atlas_check = Default::default();
+        if let Some(surface) = presentation.tile_atlas.as_ref().and_then(|a| a.landscape.as_ref()) {
+            presentation.landscape_style = Some(surface.recovery_profile());
+        }
         presentation.tile_atlas = None;
         presentation.building_zshape = None;
         presentation.unit_atlas = None;

@@ -53,8 +53,14 @@ fn planted(idx:u32,instance:Instance,shadow:bool)->VertexOutput{
         if fringe {stamp=48.+floor(k.y*8.);}
         width=select(9.,14.,fringe)+n.y*select(10.,16.,wet);
     }
+    // Root state is stored separately from flow and habitat. A foundation
+    // removes the crown and shadow together, including during a fall.
+    let contact=textureLoad(geo_field,vec2i(p),4,0);
+    if contact.a>0.5 {return v;}
+    let down=contact.r>0.;
+    let age=saturate(contact.b*select(1.,1.6,bush||weed));
     let shade=select(0.,1.,shadow);
-    let motion=gale(p)*(0.71+0.45*k.z)*select(1.,0.83,stamp>=16. && stamp<32.);
+    let motion=gale(p)*(0.71+0.45*k.z)*select(1.,0.83,stamp>=16. && stamp<32.)*(1.-smoothstep(0.,0.42,age));
     let at=instance.position-instance.diamond_offset+vec2f(30.,15.);
     let jitter=vec2f(k.x-0.5,n.y-0.5);
     let foot=at+vec2f(29.*(jitter.x-jitter.y),14.*(jitter.x+jitter.y)-select(7.5,0.,slope==0u));
@@ -64,15 +70,43 @@ fn planted(idx:u32,instance:Instance,shadow:bool)->VertexOutput{
     let rise=119./128.-rel.y;
     var delta=vec2f((rel.x-0.5)*width,-rise*width);
     if shadow {delta=vec2f(delta.x*0.86+rise*width*0.52,rise*width*0.285);}
+    var row=foot.y+elevation*15.+select(10.,18.,shadow);
+    if down {
+        // Tip a vertical trunk into the real ground plane about its root.
+        // A small damped recoil follows the first contact. The shadow
+        // converges to the same footprint as the height disappears.
+        let heading=normalize(contact.rg*255.-vec2f(128.));
+        let free=min(1.,age/0.78);
+        let bounce=saturate((age-0.78)/0.22);
+        let lean=free*(0.35+0.65*free)-0.076*sin(3.14159265*bounce)*(1.-bounce);
+        let angle=lean*1.570796327;
+        let vertical=cos(angle);
+        let ground=heading*vec2f(1.,0.5)*(sin(angle)/0.888);
+        let height=select(vec2f(0.,-1.),vec2f(0.52,0.285),shadow);
+        let axis=ground+height*vertical;
+        let span=length(axis);
+        // Viewed along its length a crown still has volume. Leave room
+        // for the branches around the projected centre of the trunk.
+        let along=select(vec2f(0.,-1.),axis/max(0.001,span),span>0.001);
+        let across=vec2f(-along.y,along.x);
+        let base=select(vec2f(1.,0.),vec2f(0.86,0.),shadow);
+        let side=mix(base,across,select(1.,smoothstep(0.,0.92,lean),shadow));
+        let spread=mix(1.,select(0.66,0.46,bush||weed),lean);
+        let reach=mix(1.,select(0.94,0.80,bush||weed),lean);
+        let fullness=select(0.34,0.10,shadow);
+        delta=width*((rel.x-0.5)*side*spread+rise*axis*reach);
+        delta+=width*(rise-0.58)*along*max(0.,fullness-span)*reach;
+        if shadow {delta+=vec2f(0.75,1.4)*lean;}
+        row+=ground.y*width*rise*reach+lean*side.y*width*(rel.x-0.5)*spread;
+    }
     let pixel=(foot+delta-camera.camera_pos)*camera.zoom;
-    let row=foot.y+elevation*15.+select(10.,18.,shadow);
     v.position=vec4f(pixel/camera.screen_size*vec2f(2.,-2.)+vec2f(-1.,1.),
         stored_native_depth(32768+native_z_origin_row(camera.camera_pos.y+camera.native_z_origin_y,camera.native_z_pan)-i32(round(row))),1.);
     v.uv=rel;
     v.diamond=vec2f(30.,15.);
     v.z_adjust=stamp;
     v.canvas_top=max(0.,log2(124./max(0.5,camera.zoom*width))-0.32);
-    v.shore_corners=vec4f(motion,n.y,select(1.,lod,weed),shade);
+    v.shore_corners=vec4f(motion,n.y,select(1.,lod,weed),shade+age*0.25);
     return v;
 }
 
@@ -113,13 +147,14 @@ fn fs_crown(input:VertexOutput)->@location(0) vec4f{
     let a=leaves.a*cover;
     var alpha=wood.a*(1.-a)+a;
     let shadow=input.shore_corners.w>0.5;
+    let pressed=fract(input.shore_corners.w)*4.;
     if shadow {
         let root=vec2f((input.uv.x-0.5)*7.,(input.uv.y-119./128.)*4.2);
         alpha=max(alpha,(1.-smoothstep(0.,1.,dot(root,root)))*0.91);
     }
     if alpha<0.038 {discard;}
     let faded=select(1.,1.-smoothstep(0.22,0.93,frost),tuft);
-    let visibility=faded*input.shore_corners.z*geo.detail.x;
+    let visibility=faded*input.shore_corners.z*geo.detail.x*(1.-pressed*select(0.08,0.46,tuft));
     if shadow {
         return vec4f(0.009,0.012,0.013,alpha*visibility*(0.47-0.14*geo.sky.x));
     }
@@ -150,5 +185,7 @@ fn fs_crown(input:VertexOutput)->@location(0) vec4f{
     col=mix(col,snowCol,onTop*frost);
     grain=mix(grain,vec3f(0.82,0.87,0.92),smoothstep(0.18,0.72,bark.b)*frost);
     col=(grain*wood.a*(1.-a)+col*a)/alpha;
+    // Low, trampled crowns lose skylight, but still follow snow and season.
+    col=mix(col,col*vec3f(0.84,0.69,0.63)+vec3f(0.025,0.013,0.004),pressed*(1.-0.66*frost));
     return vec4f(lit_terrain(input,vec4f(saturate(col),1.)),alpha*visibility);
 }

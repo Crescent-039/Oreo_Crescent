@@ -8,6 +8,7 @@ mod marks;
 mod materials;
 mod mirror;
 mod pipeline;
+mod underfoot;
 
 #[cfg(all(test, tests_render_a_r))]
 mod ramp_tests;
@@ -25,6 +26,7 @@ pub(crate) use marks::Contact;
 #[derive(Clone)]
 pub(crate) struct LandscapeProfile {
     recipe: Surface,
+    cover: Vec<[u32; 2]>,
 }
 
 impl LandscapeProfile {
@@ -33,7 +35,7 @@ impl LandscapeProfile {
     }
 }
 
-pub(crate) fn restored(style: Option<&Surface>) -> Option<LandscapeProfile> {
+pub(crate) fn restored(style: Option<&Surface>, cover: &[[u32; 2]]) -> Option<LandscapeProfile> {
     let recipe = style?;
     if let Err(error) = recipe.validate() {
         log::warn!("Saved surface disabled: {error}");
@@ -41,6 +43,11 @@ pub(crate) fn restored(style: Option<&Surface>) -> Option<LandscapeProfile> {
     }
     (recipe.strength != 0).then(|| LandscapeProfile {
         recipe: recipe.clone(),
+        cover: cover
+            .iter()
+            .take(usize::from(crate::map::landscape::MAX_GRID_SIDE).pow(2))
+            .copied()
+            .collect(),
     })
 }
 
@@ -48,7 +55,10 @@ pub(crate) fn settings(ini: &IniFile) -> Option<LandscapeProfile> {
     match Surface::parse(ini) {
         Ok(value) => value
             .filter(|v| v.strength != 0)
-            .map(|recipe| LandscapeProfile { recipe }),
+            .map(|recipe| LandscapeProfile {
+                recipe,
+                cover: Vec::new(),
+            }),
         Err(error) => {
             log::warn!("OreoTerrain disabled: {error}");
             None
@@ -138,6 +148,7 @@ fn uniforms(
 
 pub(crate) struct Landscape {
     style: Surface,
+    pub(crate) cover: Option<underfoot::GroundCover>,
     pipeline: pipeline::Pipelines,
     bindings: wgpu::BindGroup,
     constants: wgpu::Buffer,
@@ -160,6 +171,20 @@ impl Landscape {
     pub(crate) fn profile(&self) -> LandscapeProfile {
         LandscapeProfile {
             recipe: self.style.clone(),
+            cover: Vec::new(),
+        }
+    }
+
+    pub(crate) fn saved_cover(&self) -> Vec<[u32; 2]> {
+        self.cover
+            .as_ref()
+            .map_or_else(Vec::new, underfoot::GroundCover::snapshot)
+    }
+
+    pub(crate) fn recovery_profile(&self) -> LandscapeProfile {
+        LandscapeProfile {
+            recipe: self.style.clone(),
+            cover: self.saved_cover(),
         }
     }
 
@@ -178,11 +203,12 @@ impl Landscape {
 
         let vegetation = style.forest != 0 || style.understory != 0;
         let planes = field::planes(&style);
+        let layers = planes + u32::from(vegetation);
         if size.contains(&0)
             || size.into_iter().max().unwrap_or(0) > u32::from(crate::map::landscape::MAX_GRID_SIDE)
             || size[0].max(size[1]).max(materials::SIZE) > device.limits().max_texture_dimension_2d
             || (vegetation && device.limits().max_texture_dimension_2d < canopy::SIZE)
-            || device.limits().max_texture_array_layers < planes
+            || device.limits().max_texture_array_layers < layers
         {
             log::warn!("OreoTerrain skipped: projected field {size:?} outside device limits");
             return None;
@@ -204,12 +230,24 @@ impl Landscape {
             height: size[1],
             depth_or_array_layers: planes,
         };
-        let map = texture("Landscape heights and signed distances", field_size);
+        // The optional fifth layer starts zeroed. Never overwrite the
+        // habitat/flow plane or invalidate the stationary terrain picture.
+        let map = texture(
+            "Landscape heights and signed distances",
+            wgpu::Extent3d {
+                depth_or_array_layers: layers,
+                ..field_size
+            },
+        );
         let data = field::build(terrain, theater, &style);
+        let cover = vegetation.then(|| {
+            let habitat = &data[(3 * 4 * size[0] * size[1]) as usize..];
+            underfoot::GroundCover::new(size, habitat, &profile.cover)
+        });
         log::info!(
             "Landscape controls: {} planes, {} bytes, canopy={vegetation}",
-            planes,
-            data.len()
+            layers,
+            4 * size[0] * size[1] * layers
         );
         queue.write_texture(
             map.as_image_copy(),
@@ -272,6 +310,7 @@ impl Landscape {
         );
         Some(Self {
             style,
+            cover,
             sky,
             passes: atmosphere::Passes::for_frame(&initial),
             mirror: Default::default(),
@@ -330,6 +369,9 @@ impl Landscape {
         contacts: impl Iterator<Item = Contact>,
         homes: &[[f32; 2]; 8],
     ) {
+        if let Some(cover) = &mut self.cover {
+            cover.flush(queue, self.base_views[1].texture());
+        }
         // The visible fleet can change on a frozen tick when the camera pans.
         // Refresh the mirror apertures without advancing trails or weather.
         self.mirror.anchors.clear();
@@ -473,14 +515,14 @@ mod tests {
     use super::*;
     #[test]
     fn restores_validated_map_settings_only() {
-        assert!(restored(None).is_none());
+        assert!(restored(None, &[]).is_none());
         let mut s = Surface::default();
-        assert_eq!(restored(Some(&s)).unwrap().recipe(), &s);
+        assert_eq!(restored(Some(&s), &[]).unwrap().recipe(), &s);
         s.layers.base = Some("../other.dds".into());
-        assert!(restored(Some(&s)).is_none());
+        assert!(restored(Some(&s), &[]).is_none());
         s.layers.base = None;
         s.period = 0;
-        assert!(restored(Some(&s)).is_none());
+        assert!(restored(Some(&s), &[]).is_none());
     }
 
     #[test]

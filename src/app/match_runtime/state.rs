@@ -218,6 +218,29 @@ impl MatchState {
         self.sim_runtime.runtime().map(|rt| rt.view())
     }
 
+    /// Process contacts at the committed tick, even outside the camera.
+    pub(super) fn observe_cover(
+        &mut self,
+        local: Option<&str>,
+        updates: &[crate::map::overlay::OverlayEntry],
+    ) {
+        if let Some(surface) = self
+            .match_presentation
+            .tile_atlas
+            .as_mut()
+            .and_then(|a| a.landscape.as_mut())
+            && surface.cover.is_some()
+        {
+            crate::app::presentation::render::observe_ground_cover(
+                surface,
+                &self.sim_runtime,
+                local,
+                self.sandbox_full_visibility,
+                updates,
+            );
+        }
+    }
+
     /// Current terrain authority, replaced together with the running world on
     /// map load and restore. No presentation height projection is retained.
     pub(crate) fn resolved_terrain(

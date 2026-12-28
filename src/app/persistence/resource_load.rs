@@ -347,7 +347,7 @@ impl PreparedSavedGame {
             &terrain_grid,
             rules.combat_damage.terrain_deformation,
             terrain,
-            crate::render::landscape::restored(map.landscape()),
+            crate::render::landscape::restored(map.landscape(), map.ground_cover()),
             gpu,
             batch,
         );

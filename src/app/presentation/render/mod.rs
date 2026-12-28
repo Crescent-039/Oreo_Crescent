@@ -47,6 +47,7 @@ mod object_stages;
 #[cfg(all(test, tests_app_presentation_render))]
 mod object_stages_gpu_tests;
 mod surface_contacts;
+pub(crate) use surface_contacts::observe_ground_cover;
 pub(crate) mod terrain_picture;
 mod visual_owners;
 
