@@ -69,6 +69,7 @@ pub struct Intent {
 struct Output {
     nodes: Vec<Widget>,
     intent: Option<Intent>,
+    callouts: Option<Vec<super::callouts::Callout>>,
     scene: Option<super::scene::Scene>,
     voice: Option<String>,
     #[serde(default)]
@@ -89,6 +90,9 @@ fn binding_name(b: &str) -> bool {
 
 fn parsed(text: &str) -> Result<Output, String> {
     let result: Output = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if let Some(list) = &result.callouts {
+        super::callouts::validate(list)?;
+    }
     if let Some(scene) = &result.scene {
         scene.validate()?;
     }
@@ -205,6 +209,7 @@ pub(super) fn voice_name(name: &str) -> bool {
 
 pub struct Hud {
     pub widgets: Vec<Widget>,
+    pub callouts: Vec<super::callouts::Callout>,
     pub id: String,
     vm: Option<PresentationLua>,
     signals: Signals,
@@ -271,6 +276,7 @@ impl Hud {
             || !output.watch.is_empty();
         Ok(Self {
             widgets: output.nodes,
+            callouts: Vec::new(),
             id: id.to_owned(),
             vm: active.then_some(vm),
             voice: None,
@@ -349,6 +355,15 @@ impl Hud {
                             .expect("checked above");
                         self.widgets[index] = edit;
                     }
+                    if let Some(mut list) = output.callouts {
+                        for v in &mut list {
+                            v.start.get_or_insert(frame.saturating_sub(1));
+                            if v.kind == super::callouts::Kind::Bubble {
+                                v.frames.get_or_insert(100);
+                            }
+                        }
+                        self.callouts = list;
+                    }
                     if let Some(shot) = output.scene {
                         self.scene = Some(shot);
                     }
@@ -358,6 +373,7 @@ impl Hud {
                     Ok(())
                 });
             if let Err(reason) = update {
+                self.callouts.clear();
                 let _ = vm.event("@rollback", [0; 5]);
                 return Err(reason);
             }

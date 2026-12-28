@@ -11,6 +11,7 @@ pub enum Mode {
     Movie,
     Guide,
     Radio,
+    Focus,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -116,6 +117,23 @@ fn ordered(times: impl Iterator<Item = u32>, frames: u32) -> bool {
 
 impl Scene {
     pub fn validate(&self) -> Result<(), String> {
+        // One local target jump. It must not have a lifetime or alter another
+        // plug-in's filter, zoom or story clock.
+        if self.mode == Mode::Focus {
+            return if self.frames == 0
+                && self.start.is_none()
+                && self.skip.is_empty()
+                && !self.keep
+                && self.weather.is_empty()
+                && self.filter.is_empty()
+                && matches!(self.camera.as_slice(), [k] if k.at==0 && k.waypoint>=0
+                    && k.follow<=i64::MAX as u64 && k.x==0 && k.y==0 && k.zoom==100 && !k.player_zoom)
+            {
+                Ok(())
+            } else {
+                Err("focus requires one zero-time waypoint and an optional owned subject".into())
+            };
+        }
         if self.mode == Mode::Stop {
             return if self.camera.is_empty() && self.weather.is_empty() && self.filter.is_empty() {
                 Ok(())
@@ -307,6 +325,30 @@ mod tests {
         assert_eq!(s.parameter(95., "unset", 0.9), 0.9);
         assert_eq!(Scene::default().lighting(0.).ambient, 1.);
         assert!(Scene::default().lighting(0.).snow.is_none());
+    }
+
+    #[test]
+    fn gameplay_sdk_focus_is_a_jump_without_a_timeline_or_visual_effects() {
+        let source = json!({"mode":"focus","camera":[{"at":0,"waypoint":0,"follow":525}]});
+        let valid =
+            |value| serde_json::from_value::<Scene>(value).is_ok_and(|s| s.validate().is_ok());
+        assert!(valid(source.clone()));
+        for patch in [
+            json!({"frames":10}),
+            json!({"filter":"snow.wgsl"}),
+            json!({"camera":[]}),
+            json!({"weather":[{"at":0,"fade":99}]}),
+            json!({"start":50}),
+            json!({"camera":[{"at":0,"waypoint":-2}]}),
+            json!({"camera":[{"at":0,"waypoint":2,"zoom":90}]}),
+            json!({"camera":[{"at":0,"waypoint":2},{"at":1,"waypoint":5}]}),
+        ] {
+            let mut v = source.clone();
+            v.as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+            assert!(!valid(v));
+        }
     }
 
     #[test]

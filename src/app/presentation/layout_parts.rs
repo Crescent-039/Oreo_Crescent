@@ -624,13 +624,13 @@ pub(crate) fn hud_line(font: &BitFont, s: &str, w: i32) -> String {
     text
 }
 impl PartsHud {
-    pub(crate) fn paint_overlay(
+    pub(crate) fn paint_overlay<'a>(
         &mut self,
         parts: &[Placed],
         tint: [f32; 3],
         camera: [f32; 2],
         font: &BitFont,
-        shapes: &[HudShape],
+        shapes: impl IntoIterator<Item = &'a HudShape>,
         mut lookup: impl FnMut(&str) -> Option<(SidebarChromeEntry, Option<u16>)>,
     ) {
         self.update(parts, tint);

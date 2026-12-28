@@ -36,7 +36,7 @@ header button.primary,.signal button.primary{background:#79e1c5;color:#032c2e}
 main{display:grid;grid-template-columns:clamp(268px,21vw,361px) minmax(396px,1fr) clamp(340px,29vw,500px);min-height:0;overflow:hidden}
 aside,.workspace{min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:#bdcccd transparent}
 .left{background:#fff;display:flex;flex-direction:column;border-right:1px solid var(--line)}
-nav{display:grid;grid-template-columns:repeat(4,1fr);padding:8px 14px 0;gap:5px;border-bottom:1px solid var(--line)}
+nav{display:grid;grid-template-columns:repeat(5,1fr);padding:8px 14px 0;gap:5px;border-bottom:1px solid var(--line)}
 nav button{border-radius:0;background:transparent;color:#617981;border:0;border-bottom:3px solid transparent;padding:10px 0}
 nav button.sel{border-color:#168676;color:var(--teal);font-weight:700}
 #toolbar{padding:15px 17px 9px}
@@ -88,6 +88,18 @@ nav button.sel{border-color:#168676;color:var(--teal);font-weight:700}
 .led{display:inline-block;background:#71e1ca;border-radius:50%;width:7px;height:7px;box-shadow:0 0 10px #71e1caa0}
 #test{font-size:12px;padding:5px 10px}
 #monitor{padding:20px}
+/* Preview uses the tactical palette. Position is resolved by the game. */
+.fieldDemo{--accent:#84DEE4;display:grid;justify-items:center;padding:22px 12px 10px;margin-top:14px;border:1px solid #c5eee52e;border-radius:8px;
+  background:repeating-linear-gradient(27deg,transparent 0 26px,#b8e2df18 27px,transparent 28px),repeating-linear-gradient(-27deg,transparent 0 26px,#b8e2df18 27px,transparent 28px),#203b45}
+.fieldDemo>.speech,.fieldDemo>.pin{position:relative;max-width:100%;color:#f0f6f5;background:#081823f5;border:1px solid var(--accent);border-radius:4px;box-shadow:2px 3px #0004;line-height:1.6;padding:7px 12px;overflow-wrap:anywhere}
+.fieldDemo>.pin{padding:4px 9px}
+.fieldDemo b,.fieldDemo i{color:var(--accent);font-style:normal}
+.fieldDemo b{display:block;font-size:13px}
+.fieldDemo i{margin-right:8px;font-size:16px}
+.fieldDemo>.speech:after,.fieldDemo>.pin:after{content:"";position:absolute;left:50%;top:100%;margin-left:-6px;border:6px solid transparent;border-top:9px solid var(--accent)}
+.fieldDemo span{width:25px;height:14px;margin:15px 0 9px;border-radius:50%;border:1px solid var(--accent);background:radial-gradient(ellipse,var(--accent) 0 3px,transparent 4px)}
+.fieldDemo small{color:#c5dce2;text-align:center}
+
 .actor{display:flex;align-items:center;gap:16px}
 .actor img,.actor .badge,.face{width:82px;height:82px;object-fit:cover;border:1px solid #7bc9c4;border-radius:10px;background:#233d46}
 .actor .badge{display:grid;place-items:center;font-size:24px}

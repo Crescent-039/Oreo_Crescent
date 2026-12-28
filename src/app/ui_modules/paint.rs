@@ -198,6 +198,13 @@ pub(crate) fn build(state: &mut AppState) {
         &state.shell_rules,
         &state.match_state.sim_runtime,
     );
+    #[cfg(not(target_arch = "wasm32"))]
+    let notes = super::field::callouts::build(
+        &state.match_state,
+        rules,
+        &state.renderer.bit_font,
+        state.external_launch.trial.visual_active(),
+    );
     let side =
         crate::app::presentation::sidebar_render::current_sidebar_side(&state.match_state, rules);
     let screen = Rect::new(
@@ -236,6 +243,10 @@ pub(crate) fn build(state: &mut AppState) {
     };
     #[cfg(not(target_arch = "wasm32"))]
     let observe = state.external_launch.trial.visual_active();
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(hud) = ui.gameplay.as_mut() {
+        hud.note_probe = notes.probe;
+    }
     #[cfg(not(target_arch = "wasm32"))]
     ui.pictures.observe_uploads(observe);
     // The pictures named since the last frame: a picture file as the file
@@ -321,7 +332,7 @@ pub(crate) fn build(state: &mut AppState) {
             }
             ui.huds
                 .of(layer)
-                .paint_overlay(&parts, tint, camera, font, &hud.shapes, |name| {
+                .paint_overlay(&parts, tint, camera, font, notes.shapes.iter().chain(&hud.shapes), |name| {
                     let value = picture(name, None, None)?;
                     if let Some(set) = submitted.as_mut() {
                         set.insert(name.to_owned());

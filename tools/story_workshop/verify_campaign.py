@@ -107,6 +107,84 @@ def opening(call, mod: Path, record, reel: bool) -> None:
         print(f"Captured 900 frames in {frames}", flush=True)
 
 
+def battlefield(call, mod: Path, record) -> None:
+    """Check actual projected geometry, HUD handoff and objective lifecycle."""
+    def intersects(a, b):
+        x, y, w, h = a
+        i, j, u, v = b
+        return x < i + u and y < j + v and x + w > i and y + h > j
+
+    def observe(name, ticks, size=(1280, 720), focus=False):
+        case = json.loads((mod / "Acceptance/rescue.json").read_text(encoding="utf-8"))
+        end = max(240, max(ticks) + 4)
+        case.update(visual=True, captures=ticks, frames=end, resolutions=[list(size)])
+        case["inputs"] = [s for s in case["inputs"] if s["frame"] < min(end, 1339)]
+        if focus:
+            for tick, widget, arg in [(53, "focus2", 3), (137, "focus1", 2)]:
+                case["inputs"].append(dict(frame=tick, op="click", plugin="story.goals",
+                                           widget=widget, command="focus", arg=arg))
+            case["inputs"].sort(key=lambda s: s["frame"])
+        case["assertions"] = [a for a in case["assertions"] if a["frame"] < end]
+        case["assertions"].append(dict(frame=end - 2, actor="pilot", metric="attribute",
+                                       name="choice", value=1))
+        result = record(name, call("acceptance.run", dict(case=case)))
+        require(result["ok"], f"Scenario failed: {name}")
+        samples = {}
+        for capture in result["runs"][0]["captures"]:
+            file = Path(capture["file"])
+            report = json.loads(file.with_name(file.stem + "-visual.json").read_text(encoding="utf-8"))
+            hud, geometry = report["hud"], report["geometry"]
+            tick = capture["frame"]
+            x, y, w, h = geometry["tactical"]
+            panels = [e["rect"] for e in hud["hits"]]
+            notes = {}
+            for n in hud["callouts"]:
+                r = n["rect"]
+                require(x <= r[0] <= x+w-r[2] and y <= r[1] <= y+h-r[3], f"Clipped {name} {tick}")
+                require(not any(intersects(r, p) for p in panels), f"Collision {name} {tick} {n['id']}")
+                require(n["kind"] == "marker" or not n["edge"], "Speech should never become an arrow")
+                require(n["id"] not in notes, "Duplicate callout")
+                panels.append(r)
+                notes[n["id"]] = n
+            samples[tick] = notes
+        require(sorted(samples) == ticks, f"Missing samples: {name}")
+        record(name + "-callouts", samples)
+        print(name, size, sum(map(len, samples.values())), "visible callouts", flush=True)
+        return samples
+
+    # A short skip leaves the convoy outside the small view until it reaches the gate.
+    early = observe("handoff", [14, 22, 84, 197], (800, 600))
+    require(not early[14] and set(early[22]) == {"gate", "reply"}, "Film or route UI leaked")
+    require(early[22]["reply"]["edge"] and "reply" not in early[84], "Inactive reply marker")
+    require(early[84]["east"]["object"] == early[22]["gate"]["object"], "Sentry changed")
+    require(early[197]["doctor"]["object"] == early[197]["scarf"]["object"] > 0, "Wrong rescue actor")
+    require(early[197]["knock"]["waypoint"] == 5, "Missing outpost")
+    camera = observe("focus", [48, 73, 125, 152], focus=True)
+    require(camera[48]["convoy"]["edge"] and not camera[73]["convoy"]["edge"], "Follow truck")
+    require(camera[73]["convoy"]["point"] != camera[125]["convoy"]["point"], "Static tracking")
+    require(not camera[152]["hold"]["edge"], "Command centre focus failed")
+    wide = observe("convoy-1280", [413, 457, 518, 574], (1280, 720))
+    small = observe("convoy-800", [413, 457, 518, 574], (800, 600))
+    a, b = wide[413]["dispatch"], wide[457]["dispatch"]
+    require(a["object"] == b["object"] > 0 and a["point"] != b["point"], "Speaker not followed")
+    require(b["age"] - a["age"] == 44, "Bubble clock did not follow simulation")
+    # At 413 the second truck is just outside the 590px tactical view. It must
+    # enter with the same words and age, never as a border arrow or a new line.
+    require("dispatch" not in small[413], "Offscreen dialogue leaked")
+    for key in ("object", "speaker", "text", "age"):
+        require(small[457]["dispatch"][key] == b[key], f"Re-entered speech changed {key}")
+    for moving in (wide, small):
+        require("dispatch" not in moving[518], "Bubble lifetime")
+        require(moving[518]["convoy"]["object"] != moving[574]["convoy"]["object"], "Leader switch")
+        require(moving[574]["convoy"]["object"] == b["object"], "Wrong escort target")
+        require("doctor" not in moving[574] and "back" in moving[574], "Rescue did not complete")
+    final = observe("withdraw", [643, 754, 1200, 1350])
+    require("close" in final[643] and "convoy" not in final[643], "Convoy still marked")
+    require(set(final[754]) == set(final[1200]) == {"hold", "snow"}, "Inactive items left behind")
+    require(not final[1350], "Victory did not clear the field")
+    print("Verified dialogue, scroll, actor changes, live camera jumps, expiry and withdrawal", flush=True)
+
+
 def verify(install: Path, assets: Path, output: Path, mode="campaign") -> None:
     studio = install / "OreoStudio.exe"
     game = install / "Oreo.exe"
@@ -128,6 +206,9 @@ def verify(install: Path, assets: Path, output: Path, mode="campaign") -> None:
         return data
 
     with connect(studio, assets, mod, game=game) as call:
+        if mode == "field":
+            battlefield(call, mod, record)
+            return
         if mode in ("opening", "reel"):
             opening(call, mod, record, mode == "reel")
             return
@@ -178,7 +259,7 @@ if __name__ == "__main__":
     parser.add_argument("--install", type=Path, required=True, help="Prepared, muted single-player test directory")
     parser.add_argument("--data", type=Path, required=True, help="Original game data")
     parser.add_argument("--output", type=Path, required=True, help="New report directory")
-    parser.add_argument("--mode", choices=["campaign", "opening", "reel"], default="campaign",
-                        help="Full campaign, camera and cut checks, or the checks plus a 900-frame 720p capture")
+    parser.add_argument("--mode", choices=["campaign", "opening", "reel", "field"], default="campaign",
+                        help="Full campaign, opening, opening with 900-frame recording, or battlefield overlays")
     opts = parser.parse_args()
     verify(opts.install.resolve(), opts.data.resolve(), opts.output.resolve(), opts.mode)

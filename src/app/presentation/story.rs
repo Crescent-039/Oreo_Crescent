@@ -20,6 +20,7 @@ pub(crate) struct Director {
     pub shot: Option<Shot>,
     pub attempted: bool,
     saved: Option<(Point, f32, f32)>,
+    focus: Option<(Point, u64)>,
     leave_framed: bool,
     held: Option<Instant>,
     pub look: Option<Lighting>,
@@ -27,7 +28,7 @@ pub(crate) struct Director {
 
 impl Director {
     pub fn restoring(&self) -> bool {
-        self.saved.is_some()
+        self.saved.is_some() || self.focus.is_some()
     }
     pub fn movie(&self) -> bool {
         self.shot
@@ -55,6 +56,14 @@ impl Director {
         binary_frame: u32,
         mut point: impl FnMut(i32) -> Option<Point>,
     ) {
+        if spec.mode == Mode::Focus {
+            if !self.movie()
+                && let Some(k) = spec.camera.first()
+            {
+                self.focus = point(k.waypoint).map(|p| (p, k.follow));
+            }
+            return;
+        }
         if spec.mode == Mode::Stop {
             if self.owns(owner) {
                 self.stop();
@@ -81,6 +90,9 @@ impl Director {
         }
         if !self.movie() || spec.mode != Mode::Movie || spec.skip.is_empty() {
             self.held = None
+        }
+        if spec.mode == Mode::Movie {
+            self.focus = None;
         }
         spec.prepare();
         self.shot = Some(Shot {
@@ -145,9 +157,57 @@ impl Director {
     }
 }
 
+fn owned_position(ms: &MatchState, unit: u64) -> Option<Point> {
+    if unit == 0 {
+        return None;
+    }
+    let sim = &ms.sim_runtime.presentation()?.simulation;
+    let name = crate::app::input::commands::preferred_local_owner_name(ms)?;
+    let player = sim.interner().get(&name)?;
+    let entity = ms.sim_runtime.frame()?.object(unit)?;
+    if entity.owner() != player
+        || !entity.is_object_alive()
+        || entity.in_limbo()
+        || entity.passenger_role.is_inside_transport()
+        || entity.in_tube
+        || entity.sinking.is_active()
+    {
+        return None;
+    }
+    let p = entity.hud.location;
+    Some(
+        ms.match_presentation
+            .unit_motion
+            .follow_anchor(entity)
+            .unwrap_or_else(|| crate::util::lepton::absolute_leptons_to_screen(p.x, p.y, p.z)),
+    )
+}
+
 /// One update before ordinary follow and the one shared clamp. A
 /// following subject always has a map fallback, also while it is in limbo.
 pub(crate) fn frame(ms: &mut MatchState, extent: (u32, u32)) {
+    // Consume the jump once, without stealing a different HUD's weather
+    // track. A legacy CenterCamera request may still have a multi-frame
+    // FocusOn interpolation. Leaving it active would immediately pan back.
+    if let Some((fallback, unit)) = ms.match_presentation.story.focus.take()
+        && !ms.match_presentation.story.movie()
+    {
+        let center = owned_position(ms, unit).unwrap_or(fallback);
+        let director = &mut ms.match_presentation.story;
+        director.release_guide();
+        director.restore(&mut ms.input);
+        let input = &mut ms.input;
+        input.pending_camera_scroll = Default::default();
+        input.follow_target = None;
+        let target = camera::tactical_camera_top_left(
+            center,
+            extent.0 as f32,
+            extent.1 as f32,
+            input.zoom_level,
+        );
+        camera::set_camera_position(input, target);
+        return;
+    }
     let director = &ms.match_presentation.story;
     let pose = director.shot.as_ref().and_then(|s| {
         if s.released {
@@ -262,6 +322,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn focus_does_not_replace_a_guide_or_interrupt_a_movie() {
+        let jump = || {
+            serde_json::from_value::<Scene>(serde_json::json!({
+                "mode":"focus","camera":[{"at":0,"waypoint":3,"follow":9}]
+            }))
+            .unwrap()
+        };
+        let mut d = Director::default();
+        d.accept(2, shot(Mode::Guide), 42, |_| None);
+        d.accept(4, jump(), 43, |_| Some((31., 25.)));
+        assert_eq!(d.focus, Some(((31., 25.), 9)));
+        assert!(d.owns(2));
+        d.accept(2, shot(Mode::Movie), 43, |_| None);
+        assert!(d.focus.is_none());
+        d.accept(4, jump(), 44, |_| Some((31., 25.)));
+        assert!(d.focus.is_none() && d.movie() && d.owns(2));
+    }
     #[test]
     fn escape_can_be_cancelled_and_fires_once_for_the_active_owner() {
         let mut d = Director::default();

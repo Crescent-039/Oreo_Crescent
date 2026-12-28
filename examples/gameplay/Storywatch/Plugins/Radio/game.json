@@ -37,6 +37,19 @@
     },
     "frameMs": 32,
     "skies": {"returning":{"snow":57,"wind":60,"speed":177,"size":98,"ambient":94,"tint":-17,"args":{"veil":29,"vignette":22,"power":14}},"clear":{"snow":0,"ambient":100,"tint":0,"args":{"veil":0,"vignette":0,"power":0}}},
+    "bubbles": [
+      {"id":"gate","subject":2,"speaker":"北门哨兵","text":"看见车灯了。开门吗？","color":"#84ECE2","frames":116,"lift":34},
+      {"id":"dispatch","subject":1,"speaker":"二号车","text":"跟紧前车，别掉队！","color":"#FFD38F","frames":96,"lift":34},
+      {"id":"east","subject":2,"speaker":"北门哨兵","text":"东坡有追兵！我来掩护。","color":"#84ECE2","frames":92,"lift":34},
+      {"id":"tracks","subject":1,"speaker":"祁远","text":"前车进站了！后面跟上。","color":"#FFD38F","frames":85,"lift":34},
+      {"id":"knock","waypoint":5,"speaker":"冰隙哨所","text":"还有人听得见吗？","color":"#FFA48E","frames":92,"lift":21},
+      {"id":"scarf","subject":3,"speaker":"救援车","text":"找到红围巾了！正在返回。","color":"#FFA48E","frames":136,"lift":34},
+      {"id":"back","subject":3,"speaker":"林医生","text":"都到了吗？一个个报数。","color":"#FFA48E","frames":100,"lift":34},
+      {"id":"close","subject":2,"speaker":"北门哨兵","text":"最后一辆已通过，关门！","color":"#84ECE2","frames":102,"lift":34},
+      {"id":"reserve","waypoint":3,"speaker":"指挥部","text":"备用电源已接入。北门还能撑。","color":"#84ECE2","frames":110,"lift":34},
+      {"id":"push","waypoint":8,"speaker":"北门防线","text":"压低炮口，等他们再近一点。","color":"#84ECE2","frames":96,"lift":18},
+      {"id":"storm","subject":2,"speaker":"北门哨兵","text":"看不见路了。守住灯下！","color":"#84ECE2","frames":100,"lift":34}
+    ],
     "nodes": [
       {"id":"polar","op":"card","title":"零  号  回  声","caption":"南极半岛  /  04:17","text":"尤里第十七站    ·    心灵中继离线","frames":126,"next":"contact",
        "shot":{"mode":"movie","filter":"polar-signal.wgsl",
@@ -91,7 +104,7 @@
           {"at":120,"ambient":89,"snow":113,"args":{"veil":55}},
           {"at":185,"bars":128},
           {"at":243,"bars":0,"snow":57,"ambient":94,"tint":-17,"args":{"veil":29,"power":14,"vignette":22}}],"keep":true}},
-      {"id":"route","op":"choice","who":"lu","text":"指挥官，怎么把他们接进来？","options":[{"text":"点灯引路","to":"light"},{"text":"静默接应","to":"dark"}],"voice":"radio-route.wav",
+      {"id":"route","bubble":"gate","op":"choice","who":"lu","text":"指挥官，怎么把他们接进来？","options":[{"text":"点灯引路","to":"light"},{"text":"静默接应","to":"dark"}],"voice":"radio-route.wav",
        "shot":{"mode":"guide","filter":"polar-signal.wgsl","frames":128,"keep":true,
         "camera":[{"at":0,"waypoint":4,"playerZoom":true}],
         "weather":[
@@ -105,10 +118,10 @@
       {"id":"darkLine","op":"line","who":"lu","text":"两辆狂风坦克，出门接应。全队无线电静默，沿车辙走。我们得守住指挥部。","next":"open","frames":260,"camera":{"waypoint":4,"speed":3},"voice":"radio-darkline.wav"},
       {"id":"open","op":"cue","name":"dispatch","next":"listen"},
       {"id":"listen","op":"await","signal":"knock","next":"missing","frames":900,"timeout":"lost"},
-      {"id":"missing","op":"line","who":"qi","text":"等等，我想起来了。林医生把我们推出实验室，一个人留在冰隙哨所。她还活着！","next":"spare","frames":240,"camera":{"waypoint":4,"speed":3},"voice":"radio-missing.wav"},
+      {"id":"missing","bubble":"knock","op":"line","who":"qi","text":"等等，我想起来了。林医生把我们推出实验室，一个人留在冰隙哨所。她还活着！","next":"spare","frames":240,"camera":{"waypoint":4,"speed":3},"voice":"radio-missing.wav"},
       {"id":"spare","op":"choice","who":"lu","text":"只剩一次远程供电。风雪会吞掉她的信号。","options":[{"text":"派车折返","to":"rescue"},{"text":"加固北门","to":"reinforce"}],"frames":375,"default":2,"voice":"radio-spare.wav"},
       {"id":"rescue","op":"cue","name":"rescue","next":"promise"},
-      {"id":"promise","op":"line","who":"qi","text":"我认得她那条红围巾。掩护救援车进北门，让我把她也带回来。","next":"stand","frames":207,"voice":"radio-promise.wav",
+      {"id":"promise","bubble":"scarf","op":"line","who":"qi","text":"我认得她那条红围巾。掩护救援车进北门，让我把她也带回来。","next":"stand","frames":207,"voice":"radio-promise.wav",
        "shot":{"mode":"guide","frames":120,
         "camera":[
           {"at":0,"waypoint":5,"zoom":121,"y":-12},
@@ -116,7 +129,7 @@
         "weather":[
           {"at":0,"snow":73,"ambient":83,"wind":47,"tint":-30},
           {"at":115,"snow":0,"ambient":100,"tint":0}],"keep":true}},
-      {"id":"reinforce","op":"cue","name":"reinforce","next":"apology"},
+      {"id":"reinforce","bubble":"reserve","op":"cue","name":"reinforce","next":"apology"},
       {"id":"apology","op":"line","who":"lu","text":"把电送到北门。记下她最后的坐标，等风停了，我去。","next":"stand","frames":187,"camera":{"waypoint":3},"voice":"radio-apology.wav"},
       {"id":"stand","op":"cue","name":"stand","next":"return"},
       {"id":"return","op":"await","signal":"clear","next":"judge","frames":2400,"timeout":"lost"},

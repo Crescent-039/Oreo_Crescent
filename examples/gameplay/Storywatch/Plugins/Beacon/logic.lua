@@ -82,6 +82,7 @@ local function resolve(ok)
     won=ok
     local saved=ok and arrival and true or false
     stage(4)
+    radio.bubble("")
     View.set("incoming",0)
     mark("saved",saved and 1 or 0)
     mark("outcome",ok and (saved and 1 or 2) or 3)
@@ -143,6 +144,10 @@ Events.listen("story.radio","cue",function(e)
         mark("choice",choice)
         if choice==1 then
             doctor=Mode.spawn(us,"TRUCKB",vera.cell(96,72))
+            if alive(doctor) then
+                radio.subject{slot=3,unit=doctor}
+                goals.track{id="doctor",unit=doctor}
+            end
             move(doctor,79,80)
         else
             goal("doctor","failed")
@@ -166,23 +171,40 @@ Events.listen("story.radio","cue",function(e)
         Mode.finish(success and us or enemy)
     end
 end)
+local trackedLead,entered
 local function checkConvoy(t)
-    local lost=0
-    for _,truck in ipairs(trucks) do
+    local lost,lead=0,nil
+    for i,truck in ipairs(trucks) do
         if not truck.safe then
             if not alive(truck.id) then
                 lost=lost+1
             else
                 local x=vera.cell_xy(vera.get(truck.id,"Cell"))
+                -- Location beats stay in sync even if the introduction is skipped.
+                if i==2 and x and x<=89 and not entered then
+                    entered=true
+                    radio.bubble("dispatch")
+                end
                 if x and x<=82 then
                     truck.safe=true
                     arrivals=arrivals+1
                     mark("arrived",arrivals)
                     goal("convoy","set",arrivals)
-                    if arrivals==3 then goal("convoy","done") end
-                elseif t%90==0 then move(truck.id,truck.x,truck.y) end
+                    if arrivals==1 then radio.bubble("tracks") end
+                    if arrivals==3 then
+                        goal("convoy","done")
+                        radio.bubble("close")
+                    end
+                else
+                    lead=lead or truck.id
+                    if t%90==0 then move(truck.id,truck.x,truck.y) end
+                end
             end
         end
+    end
+    if lead~=trackedLead then
+        trackedLead=lead
+        goals.track{id="convoy",unit=lead or 0}
     end
     if lost>=2 then resolve(false) return end
     if doctor and not arrival then
@@ -195,6 +217,7 @@ local function checkConvoy(t)
                 arrival=true
                 mark("saved",1)
                 goal("doctor","done")
+                radio.bubble("back")
             elseif t%90==0 then move(doctor,79,80) end
         end
     end
@@ -220,6 +243,11 @@ function on_start()
     end
     assert(#trucks==3,"expected three convoy trucks")
     radio.subject{slot=1,unit=trucks[2].id}
+    radio.subject{slot=2,unit=pilot}
+    goals.track{id="reply",unit=trucks[2].id}
+    goals.track{id="hold",unit=hq}
+    trackedLead=trucks[1].id
+    goals.track{id="convoy",unit=trackedLead}
     View.set("limit",vera.get(hq,"Strength"))
     stage(1)
     publish()
@@ -241,6 +269,7 @@ function on_frame(t)
             if v~=hq and alive(v) then vera.action("Heal",v,{value=160}) end
         end
     end
+    if d==48 then radio.bubble("east") end
     if d==135 then
         goal("doctor","start")
         radio.signal("knock")
@@ -249,6 +278,8 @@ function on_frame(t)
         local elapsed=t-stand
         if elapsed==25 then wave(1,{"BRUTE","INIT","BRUTE","LTNK"}) end
         if elapsed==260 then wave(0,{"YTNK","LTNK","INIT","LTNK"}) end
+        if elapsed==410 then radio.bubble("push") end
+        if elapsed==730 then radio.bubble("storm") end
         if elapsed==590 then wave(-1,{"LTNK","YTNK","BRUTE","LTNK","INIT"}) end
         if elapsed==860 and route==1 then wave(0,{"LTNK","LTNK","BRUTE"}) end
         if goals.get("snow").state=="done" then resolve(arrivals>=2) end

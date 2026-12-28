@@ -22,7 +22,7 @@ const RIM: Color = [52, 75, 84, 255];
 const MINT: Color = [95, 228, 190, 255];
 const AMBER: Color = [255, 191, 95, 255];
 
-fn color(s: &str, default: Color) -> Color {
+pub(super) fn color(s: &str, default: Color) -> Color {
     let Some(hex) = s.strip_prefix('#') else {
         return default;
     };
@@ -101,6 +101,10 @@ pub(super) struct Gameplay {
     speaking: Option<usize>,
     pub shapes: Vec<Shape>,
     pub world: Vec<(u64, String, Color, i32, i32)>,
+    // Resolve the plugin's own bindings here, project the handles only
+    // when drawing with the actual final camera and interpolated frame.
+    active_notes: Vec<(usize, usize, u64)>,
+    pub(super) note_probe: Vec<serde_json::Value>,
     pub art: Vec<String>,
     pub(super) submitted: Option<std::collections::BTreeSet<String>>,
     pub revision: u64,
@@ -601,6 +605,7 @@ impl Gameplay {
             self.hits.clear();
             self.routes.clear();
             self.world.clear();
+            self.active_notes.clear();
             self.armed = None;
             self.dev.draw(
                 &mut self.shapes,
@@ -677,6 +682,7 @@ impl Gameplay {
         }
         self.canvas = canvas;
         let mut world = Vec::new();
+        let mut notes = Vec::new();
         let mut tooltip = None;
         self.hits.clear();
         self.routes.clear();
@@ -688,6 +694,20 @@ impl Gameplay {
                 continue;
             }
             let id = &hud.id;
+            if !story.movie() {
+                for (j, note) in hud.callouts.iter().enumerate() {
+                    if notes.len() >= 48 {
+                        break;
+                    }
+                    if note.age(self.tick).is_none() {
+                        continue;
+                    }
+                    let handle = read.read(id, &note.bind, note.object as i64);
+                    if handle > 0 || handle == 0 && note.waypoint.is_some() {
+                        notes.push((i, j, handle as u64));
+                    }
+                }
+            }
             for (name, route) in routes(id, values.fields(-1)) {
                 self.routes.insert((i, name.to_owned()), route);
             }
@@ -940,7 +960,12 @@ impl Gameplay {
         {
             self.activate(hit, None);
         }
-        if shapes != self.shapes || world != self.world {
+        if shapes != self.shapes
+            || world != self.world
+            || !notes.is_empty()
+            || !self.active_notes.is_empty()
+        {
+            self.active_notes = notes;
             self.shapes = shapes;
             self.world = world;
             self.revision = self.revision.wrapping_add(1);
@@ -949,6 +974,17 @@ impl Gameplay {
 }
 
 impl Gameplay {
+    pub(super) fn notes(
+        &self,
+    ) -> impl Iterator<Item = (&str, &crate::sim::gameplay_sdk::callouts::Callout, u64)> {
+        self.active_notes.iter().filter_map(|&(i, j, handle)| {
+            let hud = self.huds.get(i)?;
+            Some((hud.id.as_str(), hud.callouts.get(j)?, handle))
+        })
+    }
+    pub(super) fn canvas(&self) -> Rect {
+        self.canvas
+    }
     pub(super) fn visual_hud(
         &self,
         pictures: &crate::render::ui_pictures::UiPictures,
@@ -1003,6 +1039,7 @@ impl Gameplay {
             .collect::<Vec<_>>();
         json!({
             "canvas":self.canvas, "hits":hits, "paint":paint, "images":images,
+            "callouts":self.note_probe,
             "imageProbe":self.paint.is_some() && self.submitted.is_some(),
             "truncated":self.hits.len()>2048 || self.shapes.len()>4096,
             "basis":"gameplay paint and interaction rectangles in logical UI pixels, in draw order"

@@ -3,11 +3,11 @@
     "frameMs": 32,
     "title": "南极  /  零号回声",
     "goals": [
-      {"id":"reply","title":"回复冰隙车队","kind":"main","waypoint":2,"hint":"选择车队的进站路线"},
-      {"id":"hold","title":"守住南极指挥部","kind":"main","waypoint":3,"hint":"守住指挥部，按 L 检修"},
-      {"id":"convoy","title":"护送车辆进站","kind":"main","waypoint":4,"max":3,"manual":true,"hint":"至少两辆车进入基地"},
-      {"id":"doctor","title":"接回林医生","kind":"side","waypoint":5,"hint":"掩护东坡的救援车进站"},
-      {"id":"snow","title":"坚守至风雪封路","kind":"main","waypoint":8,"max":36,"timer":true,"hint":"倒计时结束前守住北门"}
+      {"id":"reply","title":"回复冰隙车队","kind":"main","waypoint":2,"marker":{"icon":"radio","text":"冰隙车队","color":"#FFD38F","lift":32},"hint":"选择车队的进站路线"},
+      {"id":"hold","title":"守住南极指挥部","kind":"main","waypoint":3,"marker":{"icon":"guard","text":"指挥部","lift":72},"hint":"守住指挥部，按 L 检修"},
+      {"id":"convoy","title":"护送车辆进站","kind":"main","waypoint":4,"marker":{"icon":"escort","text":"护送","color":"#FFD38F","progress":true,"lift":32},"max":3,"manual":true,"hint":"至少两辆车进入基地"},
+      {"id":"doctor","title":"接回林医生","kind":"side","waypoint":5,"marker":{"icon":"rescue","text":"接回林医生","color":"#FFA48E","lift":32},"hint":"掩护东坡的救援车进站"},
+      {"id":"snow","title":"坚守至风雪封路","kind":"main","waypoint":8,"marker":{"icon":"guard","text":"北门","progress":true,"lift":14},"max":36,"timer":true,"hint":"倒计时结束前守住北门"}
     ]
   }
 }

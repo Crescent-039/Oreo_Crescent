@@ -185,6 +185,46 @@ end)
 }
 
 #[test]
+fn gameplay_sdk_ui_callouts_replace_clear_and_survive_compilation() {
+    use super::presentation::Hud;
+    let tmp = tempfile::tempdir().unwrap();
+    let path = plugin(tmp.path(), "field", "test.field", "");
+    fs::write(path.join("hud.lua"), r#"
+UI.create{id="note",text="keep",w=120,h=22}
+UI.onChange("global.page",function(v)
+    if v==1 then
+        UI.callouts{{id="t",kind="bubble",speaker="甲",text="到站",object=24},
+            {id="g",kind="marker",text="车队",waypoint=4,bind="global.truck",icon="escort",edge=true}}
+    elseif v==2 then UI.callouts{}
+    else UI.callouts{{id="bad",kind="bubble",text="无位置"}} end
+end)
+"#).unwrap();
+    let p = Project::read(tmp.path()).unwrap();
+    let records = compiled::compile(&p, None).unwrap();
+    let mut huds = compiled::decode_hud(
+        &records.hud,
+        &compiled::decode_game(&records.game).unwrap().plugins,
+    )
+    .unwrap();
+    huds.push(Hud::load(&p.plugins[0]).unwrap());
+    for mut h in huds {
+        h.refresh(20, 10, 3, 0, |_, _| 1).unwrap();
+        assert_eq!(h.callouts.len(), 2);
+        assert_eq!(h.callouts[0].start, Some(9));
+        assert_eq!(h.callouts[0].frames, Some(100));
+        assert_eq!(h.callouts[1].bind, "global.truck");
+        h.refresh(30, 11, 3, 0, |_, _| 1).unwrap();
+        assert_eq!(h.callouts[0].start, Some(9));
+        h.refresh(40, 12, 3, 0, |_, _| 2).unwrap();
+        assert!(h.callouts.is_empty());
+        h.refresh(50, 13, 3, 0, |_, _| 1).unwrap();
+        assert!(h.refresh(60, 14, 3, 0, |_, _| 3).is_err());
+        assert!(h.callouts.is_empty());
+        assert_eq!(h.widgets[0].text, "keep");
+    }
+}
+
+#[test]
 fn gameplay_sdk_ui_observer_failure_cannot_enqueue_an_order() {
     use super::presentation::Hud;
     let tmp = tempfile::tempdir().unwrap();
@@ -203,6 +243,8 @@ fn gameplay_sdk_ui_observer_failure_cannot_enqueue_an_order() {
         "UI.create{id='extra',w=1,h=1}",
         "UI.set('next','kind','panel')",
         "UI.voice('undeclared.wav')",
+        "UI.callouts{oops={}}",
+        "UI.callouts{{id='bad',kind='marker',object=7,text='x',command='force'}}",
         "error('failed')",
     ] {
         fs::write(

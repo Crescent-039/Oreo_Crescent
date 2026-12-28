@@ -77,6 +77,32 @@ local function paint()
         end
     end
 end
+-- A collapsed ledger does not hide world objectives. Keep unit tracking
+-- independent of row subscriptions, including in a full 20-goal campaign.
+local function markers()
+    local pins={}
+    for i,d in ipairs(book.goals) do
+        local p=d.marker
+        if p and (data[i] or 0)//1000000==1 then
+            local text=p.text or d.title
+            if p.progress then
+                local v=data[i]%1000000
+                local status
+                if d.timer then
+                    status=v>=3600 and string.format("%d:%02d:%02d",v//3600,v//60%60,v%60)
+                        or string.format("%02d:%02d",v//60,v%60)
+                else
+                    status=d.max>999 and ((100*v//d.max).."%") or (v.."/"..d.max)
+                end
+                text=text.." "..status
+            end
+            pins[#pins+1]={id=d.id,kind="marker",icon=p.icon,text=text,start=0,
+                color=p.color or (d.kind=="side" and "#FFCC85" or "#84DEE4"),
+                waypoint=d.waypoint,bind="global.track"..i,lift=p.lift,edge=p.edge~=false}
+        end
+    end
+    UI.callouts(pins)
+end
 local localTime=0
 for i=1,#book.goals do
     UI.onChange("global.row"..i,function(v,old,ctx)
@@ -90,7 +116,17 @@ for i=1,#book.goals do
 end
 -- Registered after the rows so a batch of changes repaints only once.
 local function redraw() paint() notify(localTime) end
-UI.onChange("global.revision",function(_,_,ctx) localTime=ctx.ms redraw() end)
+UI.onChange("global.revision",function(_,_,ctx) localTime=ctx.ms redraw() markers() end)
+-- Up to 20 row subscriptions, one revision, three for local navigation.
+-- The first sample after opening a save is history, not a new click.
+local focusRow,focusActor
+UI.onChange("house.focusRow",function(n) focusRow=n end)
+UI.onChange("house.focusActor",function(n) focusActor=n end)
+UI.onChange("house.focusSerial",function(serial,old)
+    local d=book.goals[focusRow]
+    if not old or serial<=0 or not d or not d.waypoint then return end
+    UI.scene{mode="focus",camera={{at=0,waypoint=d.waypoint,follow=focusActor or 0}}}
+end)
 UI.onUpdate(80,function(ctx)
     localTime=ctx.ms
     if notice then notify(localTime) end

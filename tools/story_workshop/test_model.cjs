@@ -114,7 +114,53 @@ test('a tracked objective supports waypoint zero and missing map points are diag
   g.waypoint=34;
   assert(s.lint(p,null,metadata).some(e=>e.id===g.id&&e.tab==='goals'&&!e.warn));
   delete g.waypoint;
+  assert(s.lint(p,null,metadata).some(e=>e.id===g.id&&e.message.includes('标记')));
+  delete g.marker;
   assert.deepEqual(s.lint(p,null,metadata),[]);
+});
+test('bubbles accept live actors and fixed points, with strict timing and references',()=>{
+  const ok=fresh();
+  const h=ok.radio.hud;
+  assert.equal(h.nodes.find(n=>n.id==='route').bubble,'gate');
+  assert.equal(h.bubbles.find(b=>b.id==='scarf').subject,3);
+  assert.equal(h.bubbles.find(b=>b.id==='knock').waypoint,5);
+  for(const bad of [{subject:0},{waypoint:0},{frames:0},{frames:5401},{text:' '},{text:'一'.repeat(49)},
+                    {speaker:'x\t'},{speaker:'人'.repeat(11)},{color:'#abc'},{lift:181},{id:h.bubbles[1].id}]){
+    const p=fresh();Object.assign(p.radio.hud.bubbles[0],bad);
+    assert(s.lint(p).some(e=>e.tab==='bubbles'&&!e.warn),JSON.stringify(bad));
+  }
+  const pause=h.nodes.find(n=>n.op==='cue');
+  assert.equal(h.nodes.find(n=>n.id==='reinforce').bubble,'reserve');
+  pause.bubble='dispatch';
+  assert.deepEqual(s.lint(ok),[]);
+  const first=h.nodes.find(n=>n.op==='line'&&n.shot?.mode==='movie');
+  first.bubble='gate';
+  assert(s.lint(ok).some(e=>e.id===first.id&&e.message.includes('过场')));
+  delete first.bubble;
+  h.bubbles=h.bubbles.filter(b=>b.id!=='gate');
+  assert(s.lint(ok).some(e=>e.id==='route'&&e.message.includes('气泡')));
+  h.bubbles=[null];
+  assert.throws(()=>s.structure(ok));
+});
+test('marker labels reserve space for counters and enum controls validate',()=>{
+  const p=fresh(),g=p.goals.hud.goals.find(g=>g.id==='convoy');
+  assert.equal(g.marker.icon,'escort');
+  for(const icon of Object.keys(s.markerIcons)){
+    g.marker={icon,text:'接应',edge:false,lift:180,progress:true};
+    assert.deepEqual(s.lint(p),[]);
+  }
+  for(const marker of [{icon:'target'},{lift:-1},{text:'123456',progress:true},{text:'\t'},{edge:1},{color:'red'}]){
+    g.marker=marker;
+    assert(s.lint(p).some(e=>e.tab==='goals'&&e.id==='convoy'&&!e.warn),JSON.stringify(marker));
+  }
+  g.marker=[];assert.throws(()=>s.structure(p));
+});
+test('projects authored before battlefield callouts need no migration',()=>{
+  const p=fresh(),h=p.radio.hud;
+  delete h.bubbles;
+  for(const n of h.nodes)delete n.bubble;
+  for(const d of p.goals.hud.goals)delete d.marker;
+  assert.deepEqual(s.lint(s.structure(p)),[]);
 });
 test('director tracks accept the shipped cuts, live fallback and presets',()=>{
   const p=fresh(), shots=p.radio.hud.nodes.filter(n=>n.shot);

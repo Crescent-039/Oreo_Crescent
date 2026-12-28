@@ -9,6 +9,7 @@ const Story = (() => {
     layout:'Plugins/Radio/ui.json',flow:'flow.json'};
   // External Lua uses these keys directly. Do not apply this contract to
   // other campaigns opened from the same instance of the editor.
+  const markerIcons={move:'前往',guard:'防守',escort:'护送',rescue:'救援',attack:'攻击',radio:'通讯'};
   const station={goals:['reply','hold','convoy','doctor','snow'],pages:['contact','route','lost']};
   const clone = v => JSON.parse(JSON.stringify(v));
   const own = (o,k) => Object.prototype.hasOwnProperty.call(o,k);
@@ -156,6 +157,7 @@ const Story = (() => {
     const array=a=>Array.isArray(a)&&a.every(object);
     if(!object(b)||!object(b.cast)||!Object.values(b.cast).every(object)||
        !array(b.nodes)||!b.nodes.length||b.nodes.length>512||!array(g?.goals)||!g.goals.length||
+       (b.bubbles!==undefined&&!array(b.bubbles))||g.goals.some(d=>d.marker!==undefined&&!object(d.marker))||
        !array(m.layout)||!array(m.flow?.stages)||!m.flow.stages.length||!Array.isArray(m.radio.files||[])||
        b.nodes.some(n=>!key(n.id)||!own(kinds,n.op)||(n.op==='choice'&&!array(n.options)))||
        (b.skies!==undefined&&(!object(b.skies)||!Object.values(b.skies).every(object)))||
@@ -189,6 +191,26 @@ const Story = (() => {
         if(cast.filter(([,s])=>s.portrait===c.portrait).length>1)check('两位角色不能占用同一头像控件');
       }
     }
+    const calloutIds=new Set();
+    const line=(v,n)=>text(v,n)&&!/[\u0000-\u001f\u007f-\u009f]/.test(v);
+    const fieldStyle=(v,check)=>{
+      if(v.color!==undefined&&!/^#[A-Fa-f0-9]{6}$/.test(v.color))check('强调色需要六位十六进制颜色');
+      if(v.lift!==undefined&&!int(v.lift,0,180))check('标注上移范围为 0 到 180 像素');
+    };
+    if(book.bubbles?.length>128)say('bubbles','','气泡最多 128 条');
+    for(const b of book.bubbles||[]){
+      const check=msg=>say('bubbles',b.id,msg);
+      if(!key(b.id)||calloutIds.has(b.id))check('气泡编号缺失或重复');
+      calloutIds.add(b.id);
+      if(!line(b.text,48))check('气泡正文限 1 到 48 字，不能手动换行');
+      if(b.speaker!==undefined&&!line(b.speaker,10))check('发言人限 1 到 10 字，留空可隐藏');
+      if(b.frames!==undefined&&!int(b.frames,1,5400))check('气泡时长限 1 到 5400 帧');
+      if(b.subject!==undefined){
+        if(!int(b.subject,1,4)||b.waypoint!==undefined)check('气泡只能绑定一个单位槽或路径点');
+      }else if(!int(b.waypoint,0,2147483647)||(metadata.points&&Object.keys(metadata.points).length&&!own(metadata.points,b.waypoint)))
+        check('请检查气泡路径点 '+(b.waypoint??''));
+      fieldStyle(b,check);
+    }
     const goalIds=new Set();
     if(!int(goals.length,1,20))say('goals','','目标需要 1 到 20 个');
     if(!text(defs.title||'行动目标',12))say('goals','','任务栏标题请控制在 12 字以内');
@@ -202,6 +224,18 @@ const Story = (() => {
         if(!int(g.waypoint,0,2147483647))check('定位目标需要有效的地图路径点');
         else if(metadata.points&&Object.keys(metadata.points).length&&!own(metadata.points,g.waypoint))
           check('本关地图缺少任务路径点 '+g.waypoint);
+      }
+      if(g.marker!==undefined){
+        const p=g.marker;
+        if(!object(p)||!own(markerIcons,p.icon??'move'))check('请选择有效的战场标记图标');
+        if(g.waypoint===undefined)check('战场标记需要定位路径点');
+        if(object(p)){
+          if(!line(p.text??g.title,p.progress?5:14))check(p.progress?'带进度的标记简称限 1 到 5 字':'标记简称限 1 到 14 字');
+          if((p.edge!==undefined&&typeof p.edge!=='boolean')||(p.progress!==undefined&&typeof p.progress!=='boolean'))
+            check('请检查屏外指引和标记进度开关');
+          if(p.progress&&!g.max)check('显示进度需要数值或倒计时目标');
+          fieldStyle(p,check);
+        }
       }
       if(new TextEncoder().encode(g.hint||'').length>512)check('提示过长，限 512 字节');
       if(!int(g.max??1,1,999999)||(g.timer&&(!g.max||g.manual||g.max>359999)))check('进度上限无效，倒计时须自动结算');
@@ -219,6 +253,10 @@ const Story = (() => {
       const check=(msg,warn)=>err(n.id,msg,warn);
       const {op}=n;
       for(const id of targets(n))if(!ids.has(id))check('找不到后续节点 '+(id||'〈空〉'));
+      if(n.bubble!==undefined){
+        if(!calloutIds.has(n.bubble))check('找不到战场气泡 '+n.bubble);
+        if(!['line','choice','cue','pause'].includes(op)||n.shot?.mode==='movie')check('气泡适用于事件、等待、非过场对白和选择节点');
+      }
       if(n.shot)for(const msg of shotIssues(n,book.skies,metadata.points))check(msg);
       if(n.camera&&(!['choice','card','line'].includes(op)||!int(n.camera.waypoint,0,2147483647)||
         !int(n.camera.speed??0,0,4)))check('镜头需要有效路径点和速度');
@@ -286,6 +324,6 @@ const Story = (() => {
   const short=n=>n.op==='card'?n.title:n.text||(n.op==='cue'?cueNames[n.name]||n.name:
     n.op==='await'?n.signal:n.op==='pause'?n.frames+' 帧':n.op==='end'?'场景结束':
     n.var+(n.op==='set'?' ← ':' = ')+n.value);
-  return {shotModes,curves,weatherFields,shotLength,shotIssues,retimeShot,clone,kinds,cueNames,paths,station,key,len,int,text,file,voice,targets,rename,insert,remove,structure,lint,unique,short,own};
+  return {markerIcons,shotModes,curves,weatherFields,shotLength,shotIssues,retimeShot,clone,kinds,cueNames,paths,station,key,len,int,text,file,voice,targets,rename,insert,remove,structure,lint,unique,short,own};
 })();
 if(typeof module!=='undefined' && module.exports) module.exports=Story;

@@ -16,7 +16,7 @@ const node=key=>h().nodes.find(n=>n.id===key);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const num=x=>String(x).padStart(2,'0');
-const tabs={nodes:'剧本',cast:'角色',goals:'任务',meta:'关卡'};
+const tabs={nodes:'剧本',cast:'角色',bubbles:'气泡',goals:'任务',meta:'关卡'};
 const option=(v,label,sel)=>'<option value="'+esc(v)+'"'+(String(v)===String(sel)?' selected':'')+'>'+esc(label)+'</option>';
 const opts=(items,sel)=>Object.entries(items).map(([v,s])=>option(v,s,sel)).join('');
 const nav=(cmd,name,cls='small',extra='',title='')=>'<button type="button" data-do="'+cmd+'" data-v="'+esc(extra)+'" class="'+cls+'"'+(title?' title="'+esc(title)+'"':'')+'>'+esc(name)+'</button>';
@@ -75,14 +75,14 @@ function goTab(t,key){
   tab=t;id=key||first();
   draw(true);
 }
-function first(){return tab==='nodes'?h().start:tab==='cast'?Object.keys(h().cast)[0]:tab==='goals'?g().goals[0]?.id:'flow'}
+function first(){return tab==='nodes'?h().start:tab==='cast'?Object.keys(h().cast)[0]:tab==='bubbles'?phrases()[0]?.id:tab==='goals'?g().goals[0]?.id:'flow'}
 function status(){
   const dirty=changed();
   $('chapter').textContent=project.flow.title;
   $('origin').textContent=(dirty?'●  未保存  ·  ':'')+(root?root.name:src?'内置样例':'已导入的副本');
   $('undo').disabled=!undo.length||locked;$('redo').disabled=!redo.length||locked;
   $('save').disabled=locked;
-  $('summary').textContent=h().nodes.length+' 节点　'+h().nodes.filter(n=>n.op==='choice').length+' 决策　'+g().goals.length+' 目标　'+h().nodes.filter(n=>n.voice).length+' 句配音';
+  $('summary').textContent=h().nodes.length+' 节点　'+h().nodes.filter(n=>n.op==='choice').length+' 决策　'+phrases().length+' 气泡　'+g().goals.length+' 目标　'+h().nodes.filter(n=>n.voice).length+' 句配音';
   $('hint').textContent=root?'Ctrl + S  保存到已打开的工程':'单机离线编辑　打开 Storywatch 文件夹可直接保存';
   $('check').textContent=issues.length?'检查剧本  ·  '+issues.length:'✓  剧本检查';
   document.title=(dirty?'* ':'')+project.flow.title+' · Oreo 剧情工坊';
@@ -91,7 +91,7 @@ function sidebar(){
   $('tabs').innerHTML=Object.entries(tabs).map(([k,t])=>nav('tab',t,k===tab?'sel':'',k)).join('');
   const t=tab==='nodes';
   $('toolbar').innerHTML=(tab==='meta'?'':'<input type="search" placeholder="'+(t?'查找对白、角色或编号':'搜索'+tabs[tab])+'" aria-label="查找" id="search" value="'+esc(filter)+'">')+
-    '<div class="spread"><b>'+(t?'演出顺序':tab==='cast'?'通讯名录':tab==='goals'?'目标顺序':'基本设置')+'</b><span id="total"></span></div>';
+    '<div class="spread"><b>'+(t?'演出顺序':tab==='cast'?'通讯名录':tab==='bubbles'?'战场气泡':tab==='goals'?'目标顺序':'基本设置')+'</b><span id="total"></span></div>';
   if($('search'))$('search').oninput=e=>{filter=e.target.value;entries()};
   $('addArea').innerHTML= t?'<select id="newKind" aria-label="新节点类型">'+opts(S.kinds,'line')+'</select>'+nav('add','＋ 插入','primary'):
     tab==='meta'?'':nav('add','＋ 新建'+tabs[tab],'primary');
@@ -99,6 +99,7 @@ function sidebar(){
 function entries(){
   const all=tab==='nodes'?h().nodes.map(n=>({id:n.id,title:n.op==='line'||n.op==='choice'?h().cast[n.who]?.name:n.id,desc:S.short(n),tag:kindTag(n.op)})):
     tab==='cast'?Object.entries(h().cast).map(([id,c])=>({id,title:c.name,desc:c.role})):
+    tab==='bubbles'?phrases().map(b=>({id:b.id,title:b.speaker||'无署名',desc:b.text})):
     tab==='goals'?g().goals.map(g=>({id:g.id,title:g.kind==='main'?'主线':'支线',desc:g.title})):
     [{id:'flow',title:'战役资料',desc:project.flow.title},{id:'timing',title:'演出与时间',desc:'起点、自动播放、逐字速度'},{id:'flags',title:'初始变量',desc:'分支判断与默认值'}];
   const q=filter.trim().toLowerCase();let total=0;
@@ -169,7 +170,7 @@ function keyEditor(n){
              label('进入此帧',pick(path+'curve',S.curves,k.curve||'smooth'))));
   if(cam){
     body+=gap(grid(label('定位路径点',wpSelect(path+'waypoint',k.waypoint)),label('跟随单位',pick(path+'subject',
-      {0:'固定位置',1:project.flow.plugin==='ice.beacon'?'1 · 第二辆运输车':'槽位 1',2:'槽位 2',3:'槽位 3',4:'槽位 4'},k.subject||0))));
+      {0:'固定位置',...subjects()},k.subject||0))));
     body+=gap(grid(label('横向偏移',value('x',k.x,-4096,4096,0)),label('纵向偏移',value('y',k.y,-4096,4096,0))));
     body+=gap(grid(label('缩放 %',value('zoom',k.zoom,50,400,100,k.playerZoom?'disabled':'')),tick(path+'playerZoom',!!k.playerZoom,'使用玩家缩放')));
     body+=gap(empty('偏移以世界像素计，向右、向下为正。单位离场或尚未绑定时切回定位路径点。'));
@@ -237,6 +238,7 @@ function bindShot(n,key,v,raw,parsed){
       const first=n.camera?.waypoint??defaultPoint();
       delete n.camera;
       const next=n.shot||{};next.mode=v;
+      if(v==='movie'&&n.bubble){delete n.bubble;flash('切换到过场，已取消本节点的气泡触发。可撤销。')}
       if(v==='radio'){delete next.camera;delete next.keep}
       else if(!next.camera?.length)next.camera=[{at:0,waypoint:first}];
       if(v!=='movie')for(const k of next.weather||[])delete k.bars;
@@ -280,7 +282,7 @@ function eventForm(n){
     body+=gap(empty('事件会交给关卡的 Lua 脚本处理。跳读时也会触发。'));
     if(!S.own(S.cueNames,k)||n.data)body+=gap(label('附加数据','<textarea data-bind="cueData">'+esc(JSON.stringify(n.data||{},null,2))+'</textarea>','JSON'));
   }
-  return block('演出事件',body);
+  return block('演出事件',body+trigger(n));
 }
 function nodeForm(n){
   const index=h().nodes.indexOf(n);
@@ -289,7 +291,7 @@ function nodeForm(n){
     nav('rename','编号')+nav('copy','复制')+nav('remove','删除','small danger'));
   if(n.op==='line'||n.op==='choice'){
     b+=block('',(n.op==='line'?grid(speaker(n),duration(n,'自动播放时长')):speaker(n))+
-      gap(textField(n.op==='line'?'对白':'提问','n.text',n.text,60,3))+gap(voice(n))+
+      gap(textField(n.op==='line'?'对白':'提问','n.text',n.text,60,3))+gap(voice(n))+trigger(n)+
       (n.op==='line'?gap(tick('n.required',n.required,'必读，跳读在此停下')):''));
     if(n.op==='choice')b+=options(n);
   }else if(n.op==='card'){
@@ -303,7 +305,7 @@ function nodeForm(n){
       (n.frames!==undefined?gap(grid(duration(n),go('超时后转到','n.timeout',n.timeout))):'')+
       gap(empty('等待期间战斗继续。由关卡调用 radio.signal 唤醒。')));
   }else if(n.op==='pause'){
-    b+=block('暂停剧情推进',grid(duration(n),tick('n.required',n.required,'不可跳过'))+gap(empty('只等待剧本时间，不暂停战场。')));
+    b+=block('暂停剧情推进',grid(duration(n),tick('n.required',n.required,'不可跳过'))+gap(empty('只等待剧本时间，不暂停战场。'))+trigger(n));
   }else b+=block('片段结束',empty('继续播放队列里的下一段。战役胜负由关卡事件决定。'));
   if(['line','choice','card'].includes(n.op))b+=camera(n);
   if(!['end','choice'].includes(n.op))b+=block('后续剧情',n.op==='branch'?
@@ -319,6 +321,44 @@ function actorForm(c) {
       gap(textField('职务与呼号','c.role',c.role,16))+gap(label('头像',pick('portrait',{'':'使用文字呼号',...Object.fromEntries(files.map(f=>[f,f]))},w||''))))+
     block('本地资源',empty('把方形 PNG 和语音 WAV 放到工程根目录，再打开工程即可使用。头像自动加入通讯面板。建议使用 256 到 1024 像素的方形图片。'));
 }
+const phrases=()=>h().bubbles||[];
+const bubble=key=>phrases().find(b=>b.id===key);
+const subjects=()=>project.flow.plugin==='ice.beacon'?
+  {1:'1 · 第二辆运输车',2:'2 · 北门哨兵',3:'3 · 救援车',4:'4 · 待绑定'}:
+  {1:'槽位 1',2:'槽位 2',3:'槽位 3',4:'槽位 4'};
+function trigger(n){
+  if(n.shot?.mode==='movie'&&!n.bubble)return '';
+  const links=Object.fromEntries(phrases().map(b=>[b.id,(b.speaker||b.id)+' · '+b.text]));
+  const link=pick('n.bubble',{'':'不触发',...links},n.bubble||'');
+  return gap(label('战场气泡','<div class="inline">'+link+nav('phrase',n.bubble?'编辑':'气泡库','small',n.bubble||'')+'</div>','到达时触发，跳过时略过'));
+}
+function bubbleForm(b){
+  if(!b)return heading('战场气泡','FIELD')+block('添加一句短对白',empty('让战场上的单位或地图位置说话。可以由对白、选择或战斗事件触发，战斗照常进行。')+gap(nav('add','＋ 新建气泡','primary')));
+  const fixed=b.subject===undefined;
+  return heading('战场气泡','FIELD　/　'+esc(id),nav('remove','删除','small danger'))+
+    block('对白',grid(textField('发言人（可留空）','b.speaker',b.speaker,10),label('强调色',input('b.color',b.color||'#6CEADC','color')))+
+      gap(textField('气泡正文','b.text',b.text,48,2))+
+      gap(grid(label('停留帧数',input('b.frames',b.frames??100,'number','min="1" max="5400"'),seconds(b.frames??100)),
+        label('上移像素',input('b.lift',b.lift||0,'number','min="0" max="180"')))))+
+    block('发言位置',grid(label('跟随方式',pick('bubbleAnchor',{actor:'跟随单位',point:'固定路径点'},fixed?'point':'actor')),
+      fixed?label('地图路径点',wpSelect('b.waypoint',b.waypoint)):label('单位槽位',pick('b.subject',subjects(),b.subject)))+
+      gap(empty(fixed?'路径点在迷雾中或屏幕外时，气泡会隐藏。':'使用镜头的单位槽。发言时记住该单位，未绑定时跳过。在迷雾中或屏幕外时隐藏。')))+
+    block('触发方式',empty('从剧本的对白、选择、事件或等待节点选取本条气泡，也可在关卡脚本中调用。无需等待电台播完。')+
+      (!fixed?gap('<code>radio.subject{slot='+esc(b.subject)+', unit=unitId}</code>'):'')+
+      gap('<code>radio.bubble("'+esc(id)+'")</code>'));
+}
+function pinForm(d){
+  const p=d.marker, color=d.kind==='main'?'#84DEE4':'#FFCC85';
+  return block('战场标记',tick('pin',!!p,'目标进行中显示标记')+
+    (p?gap(grid(label('图标',pick('g.marker.icon',S.markerIcons,p.icon||'move')),
+          label('强调色',input('g.marker.color',p.color||color,'color'))))+
+        gap(grid(textField('简称','g.marker.text',p.text??d.title,p.progress?5:14),
+          label('上移像素',input('g.marker.lift',p.lift||0,'number','min="0" max="180"'))))+
+        gap(tick('g.marker.edge',p.edge!==false,'离开屏幕后在边缘指引方向'))+
+        (d.max?gap(tick('g.marker.progress',p.progress,'在标记上显示进度或倒计时')):'')+
+        gap(empty('默认指向定位路径点。用脚本绑定移动目标，传入 0 可恢复固定位置。'))+
+        gap('<code>goals.track{id="'+esc(id)+'", unit=unitId}</code>'):''));
+}
 function goalForm(d){
   const kind=d.timer?'timer':d.max?'count':'simple';
   const waypoint=d.waypoint;
@@ -330,6 +370,7 @@ function goalForm(d){
       (waypoint===undefined?'':gap(label('定位到地图路径点',pointsHere.length?
         pick('g.waypoint',Object.fromEntries(Array.from(new Set([...pointsHere,String(waypoint)]),i=>[i,shotTitle(i)])),waypoint):
         input('g.waypoint',waypoint,'number','min="0"')))))+
+    pinForm(d)+
     block('进度与结算',grid(label('显示方式',pick('goalMode',{simple:'状态',count:'数值进度',timer:'倒计时'},kind)),
       d.max!==undefined?label(d.timer?'持续秒数':'目标值',input('g.max',d.max,'number','min="1"')):'')+
       (kind==='timer'?gap(tick('g.failOnTimeout',!!d.failOnTimeout,'时间到后判定失败')):kind==='count'?gap(tick('g.manual',!!d.manual,'达标后等待脚本确认')):'')+
@@ -351,9 +392,9 @@ function metaForm(){
       gap(label('简报','<textarea rows="4" data-bind="level.briefing">'+esc(map().briefing)+'</textarea>'))+gap(empty('地图  '+map().map)));
 }
 function form(){
-  const c=tab==='nodes'?node(id):tab==='cast'?h().cast[id]:tab==='goals'?g().goals.find(x=>x.id===id):null;
-  if(tab!=='meta'&&!c){id=first();if(id&&tab!=='nodes')return form();id=h().nodes[0].id;tab='nodes'}
-  $('inspector').innerHTML='<div class="body">'+(tab==='nodes'?nodeForm(node(id)):tab==='cast'?actorForm(c):tab==='goals'?goalForm(c):metaForm())+'</div>';
+  const c=tab==='nodes'?node(id):tab==='cast'?h().cast[id]:tab==='bubbles'?bubble(id):tab==='goals'?g().goals.find(x=>x.id===id):null;
+  if(tab!=='meta'&&tab!=='bubbles'&&!c){id=first();if(id&&tab!=='nodes')return form();id=h().nodes[0].id;tab='nodes'}
+  $('inspector').innerHTML='<div class="body">'+(tab==='nodes'?nodeForm(node(id)):tab==='cast'?actorForm(c):tab==='bubbles'?bubbleForm(c):tab==='goals'?goalForm(c):metaForm())+'</div>';
 }
 function face(c) {
   const url=asset(portrait(c));
@@ -388,22 +429,36 @@ function screen(n,playing=false) {
   if(n.frames&&n.op==='choice')html+='<small>限时 '+seconds(n.frames)+'　默认第 '+esc(n.default)+' 项</small>';
   return html+'<div class="monitorActions">'+buttons+'</div>';
 }
+function fieldPreview(b,d){
+  if(!b&&!d?.marker)return '';
+  const p=d?.marker, detail=b||p;
+  const color=/^#[a-f0-9]{6}$/i.test(detail.color)?detail.color:(d?.kind==='side'?'#FFCC85':'#84DEE4');
+  const t=d?.max||0;
+  const progress=d?.timer?((t>=3600?Math.floor(t/3600)+':':'')+num(Math.floor(t/60)%60)+':'+num(t%60)):(t>999?'0%':'0/'+t);
+  const icon={guard:'⬡',move:'◇',attack:'◎',radio:'◉',rescue:'✚',escort:'»'};
+  const caption=b?(b.subject?subjects()[b.subject]:'路径点 '+b.waypoint)+'  ·  '+seconds(b.frames??100):S.markerIcons[p.icon||'move']+'  ·  路径点 '+d.waypoint;
+  const content=b?((b.speaker?'<b><svg width="20" height="13" aria-hidden="true" viewBox="0 0 20 13"><path stroke="currentColor" stroke-width="2" d="M1 4v5m4-7v9m4-11v13m4-10v7m4-6v5"/></svg> '+esc(b.speaker)+'</b>':'')+esc(b.text)):
+    '<i>'+esc(icon[p.icon||'move'])+'</i>'+esc(p.text??d.title)+(p.progress?' '+esc(progress):'');
+  return '<div class="fieldDemo" style="--accent:'+color+'"><div class="'+(b?'speech':'pin')+'">'+content+
+    '</div><span></span><small>'+esc(caption)+'</small></div>';
+}
 function preview() {
   const now=tab==='nodes'?node(id):tab==='cast'?h().nodes.find(n=>n.who===id):null;
   $('test').textContent=tab==='nodes'?'从此试读  ▷':'试读剧情  ▷';
   if(now)$('monitor').innerHTML=screen(now);
   else if(tab==='cast')$('monitor').innerHTML=actor(h().cast[id])+'<div class="subtitle">该角色尚无对白。</div>';
+  else if(tab==='bubbles')$('monitor').innerHTML=fieldPreview(bubble(id))||'<div class="subtitle">创建气泡后可在这里预览。</div>';
   else if(tab==='goals'){
     const d=g().goals.find(x=>x.id===id);
     $('monitor').innerHTML='<div class="quietTitle">'+esc(g().title)+'</div><h2 class="cardName">'+esc(d.title)+'</h2>'+
-      '<p class="subtitle">'+esc(d.hint)+'</p><small>'+(d.kind==='side'?'支线':'主线')+'　'+(d.timer?esc(d.max)+' 秒':d.max?'0 / '+esc(d.max):'进行中')+'</small>';
+      '<p class="subtitle">'+esc(d.hint)+'</p><small>'+(d.kind==='side'?'支线':'主线')+'　'+(d.timer?esc(d.max)+' 秒':d.max?'0 / '+esc(d.max):'进行中')+'</small>'+fieldPreview(null,d);
   }else $('monitor').innerHTML='<div class="quietTitle">'+esc(project.flow.title)+'</div><h2 class="cardName">'+esc(map().title)+'</h2><p class="subtitle">'+esc(map().objective)+'</p>';
-  const pred=tab==='nodes'?h().nodes.filter(t=>S.targets(t).includes(id)):tab==='cast'?h().nodes.filter(t=>t.who===id):tab==='goals'?h().nodes.filter(t=>t.name==='objective'&&t.data?.id===id):[];
+  const pred=tab==='nodes'?h().nodes.filter(t=>S.targets(t).includes(id)):tab==='cast'?h().nodes.filter(t=>t.who===id):tab==='bubbles'&&id?h().nodes.filter(t=>t.bubble===id):tab==='goals'?h().nodes.filter(t=>t.name==='objective'&&t.data?.id===id):[];
   function link(n,tag){return '<button data-do="goto" data-v="'+esc(n.id)+'" class="trigger"><small>'+esc(tag)+'</small>'+kindTag(n.op)+'<b>'+esc(S.short(n))+'</b><i>→</i></button>'}
   let routes=[];
   if(now&&tab==='nodes')routes.push(...S.targets(now).map((v,i)=>node(v)?link(node(v),now.op==='choice'?'选择 '+(i+1):now.op==='branch'?['相等','其他'][i]:i?'超时':'转到'):''));
   $('links').innerHTML='<h2>'+(tab==='nodes'?'剧情连接':'关联节点')+'</h2>'+routes.join('')+pred.map(t=>link(t,tab==='nodes'?'来自':'引用')).join('')+
-    (!pred.length&&!routes.length?empty(tab==='goals'?'目标还可以由关卡脚本直接触发。':'暂无关联节点'):'')+
+    (!pred.length&&!routes.length?empty(tab==='bubbles'?'可由关卡脚本独立触发。':tab==='goals'?'目标还可以由关卡脚本直接触发。':'暂无关联节点'):'')+
     (tab==='nodes'&&now?.id!==h().start?gap(nav('goto','↖ 返回剧本起点','quiet',h().start)):'');
 }
 function problems(){
@@ -455,7 +510,7 @@ function bind(e) {
   }
   if(jsonField&&e.type==='input')return;
   const v=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value;
-  if(k==='n.frames')el.closest('.field').querySelector('small').textContent='约 '+seconds(v);
+  if(k==='n.frames'||k==='b.frames')el.closest('.field').querySelector('small').textContent='约 '+seconds(v);
   let data;
   if(jsonField){
     try{data=JSON.parse(v);if(!data||Array.isArray(data)||typeof data!=='object')throw Error()}
@@ -486,10 +541,24 @@ function bind(e) {
     n.data.op=v;
     if(['set','add'].includes(v))n.data.value=1;else delete n.data.value;
   }else if(k==='goalCamera'){
-    if(v)d.waypoint=Number(Object.keys(points)[0]||0);else delete d.waypoint;
+    if(v)d.waypoint=defaultPoint();else{delete d.waypoint;delete d.marker}
+  }else if(k==='n.bubble'){
+    if(v)n.bubble=v;else delete n.bubble;
+  }else if(k==='bubbleAnchor'){
+    const b=bubble(id);
+    if(v==='point'){delete b.subject;b.waypoint=defaultPoint()}
+    else{delete b.waypoint;b.subject=1}
+  }else if(k==='b.speaker'&&!v){
+    delete bubble(id).speaker;
+  }else if(k==='pin'){
+    if(v){
+      d.waypoint??=defaultPoint();
+      d.marker={icon:'move',text:d.title,edge:true};
+    }else delete d.marker;
   }else if(k==='goalMode'){
     delete d.timer;delete d.manual;delete d.failOnTimeout;delete d.max;
     if(v==='timer'){d.max=30;d.timer=true}else if(v==='count')d.max=3;
+    else if(d.marker)delete d.marker.progress;
   }else if(k==='frameMs')h().frameMs=g().frameMs=v;
   else if(k==='portrait')setPortrait(h().cast[id],v);
   else if(k==='n.voice'){
@@ -500,9 +569,9 @@ function bind(e) {
   }else if(k.startsWith('flag:'))h().flags[k.slice(5)]=v;
   else{
     const parts=k.split('.'), key=parts.pop();
-    let dest={n,c:h().cast[id],g:d,h:h(),gh:g(),flow:project.flow,level:map()};
+    let dest={n,c:h().cast[id],b:bubble(id),g:d,h:h(),gh:g(),flow:project.flow,level:map()};
     for(const p of parts)dest=dest[p];
-    dest[key]=['n.default','n.camera.waypoint','g.waypoint'].includes(k)?Number(v):v;
+    dest[key]=['n.default','n.camera.waypoint','g.waypoint','b.waypoint','b.subject'].includes(k)?Number(v):v;
   }
   stopAudio();
   if(instant)draw();
@@ -685,7 +754,7 @@ function showIssues(){
 }
 function help(){
   modal('使用剧情工坊','<p><b>一　打开工程</b><br>选择 Mods 内的 Storywatch 文件夹。请保留文件夹里的脚本、地图和资源。首次打开内置样例时可以直接试改。</p>'+
-    '<p><b>二　连接剧情</b><br>选择左侧节点，修改对白、下一节点或条件。“插入”会接在有唯一下一节点的当前条目后面。移动上下顺序只改变列表。角色和目标也可单独编辑。</p>'+
+    '<p><b>二　连接剧情</b><br>选择左侧节点，修改对白、下一节点或条件。“插入”会接在有唯一下一节点的当前条目后面。移动上下顺序只改变列表。在「气泡」创建战场短句，回到对白、选择、事件或等待节点选取。任务里的「战场标记」可为目标开启图标、进度和屏外指引。</p>'+
     '<p><b>三　试读和保存</b><br>试读时直接点选路径。等待信号时可以模拟成功或超时，不会改动游戏。撤销使用 Ctrl+Z，保存使用 Ctrl+S。配音只在点击试听时播放。</p>'+
     '<p><b>四　重新打包</b><br>保存写回的是源工程。打开 Oreo 工坊检查并构建，然后启动新生成的战役包。旧战役包不会自动变化。</p><p class="note">本页离线运行。浏览器不支持目录写入时，可用“导入导出”逐一导出 JSON 文件。</p>');
 }
@@ -722,13 +791,15 @@ function add(duplicate=false){
     if(!n.next)flash('已在列表插入，请手动连接选择或起始节点。');
     goTab('nodes',fresh.id);
   }else{
-    const isCast=tab==='cast', all=isCast?Object.keys(h().cast):g().goals.map(d=>d.id);
-    if(all.length>=(isCast?12:20)){flash('已达数量上限');return}
-    const key=prompt('输入新的'+tabs[tab]+'编号，限英文、数字、点、短横线和下划线',S.unique(all,isCast?'actor':'goal'));
+    const isCast=tab==='cast', isBubble=tab==='bubbles';
+    const all=isCast?Object.keys(h().cast):(isBubble?phrases():g().goals).map(d=>d.id);
+    if(all.length>=(isCast?12:isBubble?128:20)){flash('已达数量上限');return}
+    const key=prompt('输入新的'+tabs[tab]+'编号，限英文、数字、点、短横线和下划线',S.unique(all,isCast?'actor':isBubble?'bubble':'goal'));
     if(key===null)return;
     if(!S.key(key)||all.includes(key)){flash('编号须以英文字母开头且唯一。');return}
     checkpoint();
     if(isCast)h().cast[key]={name:'新角色',role:'未指派',color:'#82E5D4'};
+    else if(isBubble)(h().bubbles??=[]).push({id:key,text:'收到。',waypoint:defaultPoint(),color:'#84DEE4',frames:100,lift:12});
     else g().goals.push({id:key,title:'新目标',kind:'side',hint:''});
     goTab(tab,key);
   }
@@ -744,6 +815,10 @@ function remove(){
     if(Object.keys(h().cast).length===1||h().nodes.some(n=>n.who===id)){flash('请先调整引用该角色的对白，并保留至少一位角色。');return}
     if(!confirm('从工程中移除此角色和头像控件？原图文件会保留。'))return;
     checkpoint();setPortrait(h().cast[id],'');delete h().cast[id];goTab(tab);
+  }else if(tab==='bubbles'){
+    if(h().nodes.some(n=>n.bubble===id)){flash('请先取消剧本节点对该气泡的引用。');return}
+    if(!confirm('删除此气泡？关卡脚本中调用它的地方将不再显示这句对白。'))return;
+    checkpoint();h().bubbles=phrases().filter(b=>b.id!==id);goTab(tab);
   }else if(tab==='goals'){
     if(g().goals.length===1||h().nodes.some(n=>n.name==='objective'&&n.data?.id===id)){flash('已有事件引用该目标或目标数量不足');return}
     if(project.flow.plugin==='ice.beacon' && S.station.goals.includes(id)){flash('十七站脚本会直接引用这个目标。请先修改关卡脚本。');return}
@@ -757,6 +832,7 @@ function action(cmd,v,e){
     case 'keyPick':case 'keyAdd':case 'keyRemove':case 'fit':editKey(cmd,v,n);break;
     case 'tab':goTab(v);break;
     case 'select':goTab(tab,v);break;
+    case 'phrase':goTab('bubbles',v);break;
     case 'goto':if(node(v)){close();goTab('nodes',v)}break;
     case 'play':play(v,e);break;
     case 'sync':{

@@ -28,6 +28,27 @@ local subjects={}
 for slot=1,4 do
     UI.onChange("global.subject"..slot,function(value) subjects[slot]=value end)
 end
+-- Local presentation only. The host follows live actors and applies
+-- visibility, the cinematic mask, collision avoidance and frame expiry.
+if book.bubbles and #book.bubbles>0 then
+    local phrases,times={},{}
+    for i=1,4 do
+        UI.onChange("global.phrase"..i,function(v) phrases[i]=v end)
+        UI.onChange("global.said"..i,function(v) times[i]=v end)
+    end
+    UI.onChange("global.chatter",function()
+        local list={}
+        for i=1,4 do
+            local b=book.bubbles[phrases[i]]
+            if b then
+                list[#list+1]={id=b.id,kind="bubble",text=b.text,speaker=b.speaker,color=b.color,
+                    start=times[i] or 0,frames=b.frames,lift=b.lift,waypoint=b.waypoint,
+                    bind=b.subject and ("global.actor"..i) or nil}
+            end
+        end
+        UI.callouts(list)
+    end)
+end
 local started=0
 UI.onChange("global.started",function(v) started=v end)
 local function direct(n)

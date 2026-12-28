@@ -6,6 +6,7 @@ local tick=book.frameMs or 32
 assert(type(tick)=="number" and tick%1==0 and tick>=1 and tick<=1000,"invalid frame duration")
 local byId,rows={},{}
 local revision=0
+local icons={move=true,guard=true,escort=true,rescue=true,attack=true,radio=true}
 local states={hidden=0,active=1,done=2,failed=3}
 assert(#defs>=1 and #defs<=20,"expected 1..20 objective definitions")
 for i,d in ipairs(defs) do
@@ -17,6 +18,19 @@ for i,d in ipairs(defs) do
                and d.waypoint<=2147483647,"invalid objective waypoint")
     end
     assert(not d.hint or #d.hint<=512,"objective hint too long")
+    local pin=d.marker
+    if pin then
+        assert(d.waypoint and type(pin)=="table" and icons[pin.icon or "move"],"invalid marker at "..d.id)
+        local name=pin.text or d.title
+        assert(type(name)=="string" and name:match("%S") and not name:match("%c")
+            and (utf8.len(name) or 100)<=(pin.progress and 5 or 14),"bad marker caption at "..d.id)
+        assert(not pin.color or pin.color:match("^#%x%x%x%x%x%x$"),"bad marker color at "..d.id)
+        assert(pin.edge==nil or type(pin.edge)=="boolean","bad marker edge at "..d.id)
+        assert(pin.progress==nil or (type(pin.progress)=="boolean" and (not pin.progress or d.max)),
+               "marker progress requires a max at "..d.id)
+        assert(not pin.lift or (type(pin.lift)=="number" and pin.lift%1==0 and pin.lift>=0 and pin.lift<=180),
+               "bad marker height at "..d.id)
+    end
     local m=d.max or 1
     assert(type(m)=="number" and m%1==0 and m>=1 and m<1000000,"objective max must be 1..999999")
     assert(not d.timer or (d.max and not d.manual and m<=359999),"timer needs a duration and automatic completion")
@@ -70,8 +84,23 @@ local function change(req)
 end
 Plugin.provide("change",function(req) req.clock=nil return change(req) end)
 Plugin.provide("get",get)
+-- Use only the mission's bindings, never a handle provided by a player.
+-- A zero binding returns the pointer to its authored waypoint.
+local tracked={}
+Plugin.provide("track",function(req)
+    local i=assert(byId[req.id],"unknown objective")
+    if not defs[i].marker then return false end
+    local unit=req.unit or 0
+    assert(type(unit)=="number" and unit%1==0 and unit>=0 and unit<=0x7fffffff,"invalid marker subject")
+    if tracked[i]~=unit then
+        tracked[i]=unit
+        View.set("track"..i,unit)
+    end
+    return true
+end)
 -- The view can be folded, paged or reordered. Resolve the stable definition
 -- index on the simulation side instead of accepting a cell from the HUD.
+local focusSerial=0
 Commands.register("focus",{min=1,max=20},function(e)
     local d=defs[e.arg]
     if e.sender~=vera.humans()[1] or not d or not d.waypoint or rows[e.arg].state=="hidden" then
@@ -79,8 +108,16 @@ Commands.register("focus",{min=1,max=20},function(e)
     end
     local point=vera.waypoint(d.waypoint)
     if not point or point<0 then return false end
-    local _,rc=vera.action("JumpCamera",point,{})
-    return rc==0
+    -- The stock JumpCamera action only accepts a waypoint. Send a one-shot
+    -- local camera request to the player instead, using a living owned unit if valid.
+    local unit=tracked[e.arg] or 0
+    if rows[e.arg].state~="active" or unit==0 or vera.get(unit,"Owner")~=e.sender
+       or (vera.get(unit,"Health") or 0)<=0 then unit=0 end
+    focusSerial=focusSerial%2147483646+1
+    View.set("focusRow",e.arg,e.sender)
+    View.set("focusActor",unit,e.sender)
+    View.set("focusSerial",focusSerial,e.sender)
+    return true
 end)
 function on_frame(t)
     for i,r in ipairs(rows) do

@@ -23,6 +23,9 @@
 //! ground, and its picture, number and label as a decoration's. Lines and
 //! circles are one-pixel dots a pixel apart, kept to the view.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) mod callouts;
+
 use vera20k_gui::status::{Amount, WorldCmd, WorldOp};
 
 use crate::app::presentation::frame::{ObjectRecord, PresentationFrame};

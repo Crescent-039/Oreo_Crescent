@@ -6,6 +6,7 @@ local ids,flags,signals,queue,history={},{},{},{},{}
 local director,current,scene,due,ticket=nil,0,nil,0,0
 local running,auto=false,book.auto==true
 local continuation
+local bubbles,phrases,subjects=book.bubbles or {},{},{}
 local voiceFiles={}
 for _,file in ipairs(Plugin.data("files") or {}) do voiceFiles[file]=true end
 local function key(s)
@@ -28,6 +29,17 @@ local function validate()
     assert(type(nodes)=="table" and #nodes>0 and #nodes<=512,"expected 1..512 nodes")
     assert(int(book.typingMs or 40,0,150) and int(book.frameMs or 32,1,1000),"bad story clock")
     assert(book.auto==nil or type(book.auto)=="boolean","bad auto option")
+    assert(type(bubbles)=="table" and #bubbles<=128,"expected up to 128 battlefield lines")
+    for i,b in ipairs(bubbles) do
+        assert(key(b.id) and not phrases[b.id],"duplicate or invalid bubble at "..i)
+        assert(label(b.text,48) and b.text:match("%S") and not b.text:match("%c"),"bad bubble text at "..b.id)
+        assert(not b.speaker or (label(b.speaker,10) and not b.speaker:match("%c")),"bad bubble speaker at "..b.id)
+        assert(not b.color or b.color:match("^#%x%x%x%x%x%x$"),"bad bubble color at "..b.id)
+        assert(int(b.frames or 100,1,5400) and int(b.lift or 0,0,180),"bad bubble duration or lift at "..b.id)
+        assert((b.waypoint==nil and int(b.subject,1,4)) or (b.subject==nil and int(b.waypoint,0,2147483647)),
+               "bubble needs one subject or waypoint at "..b.id)
+        phrases[b.id]=i
+    end
     local count=0
     for id,c in pairs(cast) do
         count=count+1
@@ -42,6 +54,11 @@ local function validate()
     end
     for _,n in ipairs(nodes) do
         local op=n.op
+        if n.bubble then
+            assert(phrases[n.bubble] and (op=="line" or op=="choice" or op=="cue" or op=="pause")
+                and (not n.shot or n.shot.mode~="movie"),
+                   "missing bubble or invalid bubble trigger at "..n.id)
+        end
         if n.voice then
             assert((op=="line" or op=="choice") and voiceFiles[n.voice] and n.voice:lower():match("%.wav$"),"missing WAV declaration at "..n.id)
         end
@@ -114,6 +131,45 @@ local function validate()
 end
 validate()
 
+-- Four simultaneous speakers. Snapshot the actual actor with each phrase:
+-- changing a camera subject later must not move words to a different unit.
+-- Timings are simulation frames, independent of camera, UI rate and saves.
+local channels,serial={},0
+local function bubble(id)
+    if id=="" then
+        for i=1,4 do
+            if channels[i] then
+                View.set("phrase"..i,0)
+                View.set("actor"..i,0)
+                channels[i]=nil
+            end
+        end
+    else
+        local index=phrases[id]
+        if not index then return false end
+        local b=bubbles[index]
+        local actor=subjects[b.subject] or 0
+        if b.subject and actor==0 then return false end
+        local now,slot=vera.frame(),1
+        for i=1,4 do
+            local old=channels[i]
+            if old and (old.index==index or (old.actor==actor and old.point==b.waypoint)) then
+                slot=i
+                break
+            end
+            if not old or (channels[slot] and old.expiry<channels[slot].expiry) then slot=i end
+        end
+        channels[slot]={actor=actor,point=b.waypoint,index=index,expiry=now+(b.frames or 100)}
+        View.set("phrase"..slot,index)
+        View.set("said"..slot,now)
+        View.set("actor"..slot,actor)
+    end
+    serial=serial%2147483646+1
+    View.set("chatter",serial)
+    return true
+end
+Plugin.provide("bubble",bubble)
+
 local function record(i,option)
     -- Last six spoken lines and decisions are part of the replicated view.
     table.insert(history,1,i*4+(option or 0))
@@ -137,6 +193,7 @@ local function show(i)
             local _,rc=vera.action(path.speed and "CenterCamera" or "JumpCamera",point,{value=path.speed or 0})
             if rc~=0 then Plugin.trace("missingShot",path.waypoint) end
         end
+        if n.bubble then bubble(n.bubble) end
         Plugin.trace("page",i)
         Events.emit("page",{id=n.id,scene=scene,who=n.who,serial=ticket})
     end
@@ -195,6 +252,7 @@ local function advance(id,skip,total)
         elseif op=="branch" then
             if (flags[n.var] or 0)~=n.value then id=n.otherwise end
         elseif op=="cue" then
+            if n.bubble and not skip then bubble(n.bubble) end
             Events.emit("cue",{name=n.name,data=n.data,id=n.id,scene=scene,frame=now,skipped=skip==true})
         elseif op=="await" then
             if not signals[n.signal] then
@@ -206,6 +264,7 @@ local function advance(id,skip,total)
             signals[n.signal]=nil
         elseif op=="pause" then
             if not skip or n.required then
+                if n.bubble then bubble(n.bubble) end
                 due=now+n.frames
                 show(0)
                 running=false
@@ -261,6 +320,7 @@ Plugin.provide("interrupt",function(id)
     if id then index(id) end
     running=true
     queue={}
+    if #bubbles>0 then bubble("") end
     endScene("interrupted")
     running=false
     if id then table.insert(queue,1,id) end
@@ -268,7 +328,8 @@ Plugin.provide("interrupt",function(id)
     return true
 end)
 Plugin.provide("subject",function(binding)
-    assert(int(binding.slot,1,4) and int(binding.unit,0,0x7fffffffffffffff),"invalid shot subject")
+    assert(int(binding.slot,1,4) and int(binding.unit,0,0x7fffffff),"invalid shot subject")
+    subjects[binding.slot]=binding.unit
     View.set("subject"..binding.slot,binding.unit)
     return true
 end)

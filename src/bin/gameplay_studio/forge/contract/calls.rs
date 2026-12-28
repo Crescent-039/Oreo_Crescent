@@ -30,7 +30,7 @@ fn parameter(method: &str, k: &str, marked: bool) -> Value {
         ("UI.onUpdate", "period") => "integer",
         ("UI.onChange", "binding") => "string",
         ("UI.voice", "file") => "string",
-        ("UI.scene", "shot") => "table",
+        ("UI.scene", "shot") | ("UI.callouts", "list") => "table",
         ("UI.bind", "binding")
         | ("State.set", "v")
         | ("State.get", "default")
@@ -303,7 +303,8 @@ pub(super) fn returns(method: &str) -> &'static [&'static str] {
         | "Entity.define" | "Events.emit" | "Mode.eliminate" | "Mode.headlight" | "Mode.hero"
         | "Mode.join" | "Plugin.log" | "Plugin.trace" | "Plugin.provide" | "Resources.define"
         | "Resources.open" | "State.restore" | "State.set" | "UI.bind" | "UI.on" | "UI.set"
-        | "UI.onChange" | "UI.onUpdate" | "UI.voice" | "UI.scene" | "View.set" | "vera.log" => &[],
+        | "UI.onChange" | "UI.onUpdate" | "UI.voice" | "UI.scene" | "UI.callouts" | "View.set"
+        | "vera.log" => &[],
         _ => &["unknown"],
     }
 }
@@ -432,8 +433,12 @@ pub(super) fn details(db: &mut Value) {
             "One optional presentation clock per HUD, 20..60000 ms. Coalesces missed draws. Never use for simulation decisions.",
         ),
         (
+            "UI.callouts",
+            "From a UI observer replace this HUD's battlefield bubbles and markers. Up to 24 non-interactive records with id, kind, text and object, waypoint or global binding. An empty list clears them.",
+        ),
+        (
             "UI.scene",
-            "From a UI observer, play a local movie, guide or radio track with camera keys, weather and an optional installed WGSL filter. Pass {mode=\"stop\"} to release your track.",
+            "From a UI observer, play a local movie, guide or radio track with camera keys, weather and an optional installed WGSL filter. Mode focus jumps to one waypoint or living owned subject without a track. Pass {mode=\"stop\"} to release your track.",
         ),
         (
             "UI.voice",
