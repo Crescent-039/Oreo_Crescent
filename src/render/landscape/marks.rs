@@ -18,7 +18,7 @@ const MAX_STAMPS: usize = 8192;
 #[derive(Clone, Copy)]
 pub(crate) enum Contact {
     Wheels(u64, [i32; 2]),
-    Wake(u64, [i32; 2]),
+    Wake(u64, [i32; 2], i32),
     Blast(u64, [i32; 2]),
     Splash(u64, [i32; 2]),
     Fire(u64, [i32; 2]),

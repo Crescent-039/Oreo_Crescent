@@ -1,6 +1,7 @@
 //! Reflection history is intentionally one frame long. Read the existing
 //! tactical composition and native depth into one reduced-size target, then
 //! project it through the live tide/depth mask. No extra full-frame copy.
+mod fleet;
 use super::{BatchRenderer, Landscape};
 use std::sync::Mutex;
 use wgpu::{BindGroup, Texture, TextureUsages as Usage, TextureView};
@@ -12,19 +13,32 @@ struct Sheet {
     capture: BindGroup,
     reflect: BindGroup,
     view: TextureView,
+    fleet: Option<fleet::Fleet>,
 }
 
 #[derive(Default)]
-pub(super) struct Mirror(Mutex<Option<Sheet>>);
+pub(super) struct Mirror {
+    cached: Mutex<Option<Sheet>>,
+    pub(super) anchors: Vec<(f32, f32)>,
+}
+
+fn readable(color: &TextureView, depth: &TextureView) -> bool {
+    [color, depth]
+        .iter()
+        .all(|v| v.texture().usage().contains(Usage::TEXTURE_BINDING))
+}
 
 impl Landscape {
-    fn sheet(&self, color: &Texture, depth: &Texture, scale: u32) -> Sheet {
+    fn scale(&self) -> u32 {
+        if self.style.reflections >= 50 { 2 } else { 4 }
+    }
+    fn target(&self, color: &Texture, scale: u32, label: &str) -> TextureView {
         let device = &self.device;
         let width = color.width().div_ceil(scale);
         let height = color.height().div_ceil(scale);
-        let view = device
+        device
             .create_texture(&wgpu::TextureDescriptor {
-                label: Some("Landscape reflection sheet"),
+                label: Some(label),
                 size: wgpu::Extent3d {
                     width,
                     height,
@@ -37,7 +51,14 @@ impl Landscape {
                 usage: Usage::TEXTURE_BINDING | Usage::RENDER_ATTACHMENT,
                 view_formats: &[],
             })
-            .create_view(&Default::default());
+            .create_view(&Default::default())
+    }
+
+    fn sheet(&self, color: &Texture, depth: &Texture, scale: u32) -> Sheet {
+        let device = &self.device;
+        let view = self.target(color, scale, "Landscape reflection sheet");
+        let width = view.texture().width();
+        let height = view.texture().height();
         let readable = |texture: &Texture| {
             texture.create_view(&wgpu::TextureViewDescriptor {
                 usage: Some(Usage::TEXTURE_BINDING),
@@ -77,7 +98,84 @@ impl Landscape {
             capture,
             reflect,
             view,
+            fleet: None,
         }
+    }
+
+    fn ensure_sheet<'a>(
+        &self,
+        cached: &'a mut Option<Sheet>,
+        color: &TextureView,
+        depth: &TextureView,
+    ) -> &'a mut Sheet {
+        let scale = self.scale();
+        let scene = color.texture();
+        let z = depth.texture();
+        if cached
+            .as_ref()
+            .is_none_or(|t| &t.color != scene || &t.depth != z || t.scale != scale)
+        {
+            *cached = Some(self.sheet(scene, z, scale));
+        }
+        cached.as_mut().expect("constructed above")
+    }
+
+    pub(crate) fn hull_windows(
+        &self,
+        batch: &BatchRenderer,
+        color: &TextureView,
+        depth: &TextureView,
+        viewport: [u32; 4],
+    ) -> Vec<[u32; 4]> {
+        if self.mirror.anchors.is_empty() || !readable(color, depth) {
+            return Vec::new();
+        }
+        let cam = batch.camera_uniform();
+        fleet::windows(
+            &self.mirror.anchors,
+            cam.camera_pos,
+            cam.zoom,
+            viewport,
+            self.scale(),
+        )
+    }
+
+    pub(crate) fn capture_hulls(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        color: &TextureView,
+        depth: &TextureView,
+        batch: &BatchRenderer,
+        atlas: &BindGroup,
+        tiles: (&wgpu::Buffer, u32),
+        windows: &[[u32; 4]],
+    ) {
+        let mut cached = self.mirror.cached.lock().unwrap_or_else(|e| e.into_inner());
+        let sheet = self.ensure_sheet(&mut cached, color, depth);
+        if sheet.fleet.is_none() {
+            sheet.fleet = Some(fleet::Fleet::new(self, sheet));
+        }
+        let fleet = sheet.fleet.as_ref().expect("allocated above");
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Visible water backdrop"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &fleet.view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipeline.plate);
+        pass.set_bind_group(0, batch.camera_bind_group(), &[]);
+        pass.set_bind_group(1, atlas, &[]);
+        pass.set_bind_group(2, &self.bindings, &[]);
+        pass.set_bind_group(3, &fleet.ground, &[]);
+        pass.set_vertex_buffer(0, tiles.0.slice(..));
+        fleet::draw(&mut pass, windows);
     }
 
     pub(crate) fn finish_world(
@@ -90,19 +188,16 @@ impl Landscape {
         tiles: (&wgpu::Buffer, u32),
         [x, y, w, h]: [u32; 4],
         wet: bool,
+        hull_windows: &[[u32; 4]],
     ) {
         if w == 0 || h == 0 || tiles.1 == 0 || batch.camera_uniform()._pad > 0.5 {
             return;
         }
-        let reflect = wet
-            && self.style.reflections > 0
-            && [color, depth]
-                .iter()
-                .all(|v| v.texture().usage().contains(Usage::TEXTURE_BINDING));
+        let reflect = wet && self.style.reflections > 0 && readable(color, depth);
         if !reflect && !self.passes.light && !self.passes.precipitation {
             return;
         }
-        let mut cached = self.mirror.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cached = self.mirror.cached.lock().unwrap_or_else(|e| e.into_inner());
         let bind = |pass: &mut wgpu::RenderPass<'_>| {
             pass.set_bind_group(0, batch.camera_bind_group(), &[]);
             pass.set_bind_group(1, atlas, &[]);
@@ -110,16 +205,8 @@ impl Landscape {
             pass.set_vertex_buffer(0, tiles.0.slice(..));
         };
         if reflect {
-            let scale = if self.style.reflections >= 50 { 2 } else { 4 };
-            let scene = color.texture();
-            let z = depth.texture();
-            if cached
-                .as_ref()
-                .is_none_or(|t| &t.color != scene || &t.depth != z || t.scale != scale)
-            {
-                *cached = Some(self.sheet(scene, z, scale));
-            }
-            let sheet = cached.as_ref().expect("constructed above");
+            let sheet = self.ensure_sheet(&mut cached, color, depth);
+            let scale = sheet.scale;
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Landscape reflection rays"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -144,6 +231,13 @@ impl Landscape {
             bind(&mut pass);
             pass.set_bind_group(3, &sheet.capture, &[]);
             pass.draw(0..3, 0..1);
+            if !hull_windows.is_empty()
+                && let Some(fleet) = &sheet.fleet
+            {
+                pass.set_pipeline(&self.pipeline.hull);
+                pass.set_bind_group(3, &fleet.composite, &[]);
+                fleet::draw(&mut pass, hull_windows);
+            }
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Landscape atmosphere and reflection"),

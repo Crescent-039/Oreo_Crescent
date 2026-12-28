@@ -13,6 +13,8 @@ pub(super) struct Pipelines {
     pub(super) precipitation: wgpu::RenderPipeline,
     pub(super) reflect: wgpu::RenderPipeline,
     pub(super) record: wgpu::RenderPipeline,
+    pub(super) plate: wgpu::RenderPipeline,
+    pub(super) hull: wgpu::RenderPipeline,
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     pub(super) mask: Option<wgpu::RenderPipeline>,
 }
@@ -65,6 +67,8 @@ fn terrain_and_water_validate_as_one_shader_module() {
         "fs_weather",
         "fs_reflection",
         "fs_mirror_record",
+        "fs_hull_plate",
+        "fs_hull_mirror",
     ] {
         assert!(
             module.entry_points.iter().any(|entry| entry.name == name),
@@ -159,23 +163,25 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
                     compilation_options: Default::default(),
                 }),
                 primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: (fragment != "fs_mirror_record").then_some(
-                    wgpu::DepthStencilState {
-                        format: wgpu::TextureFormat::Depth32Float,
-                        depth_write_enabled: Some(!water),
-                        depth_compare: Some(if fragment == "fs_crown" {
-                            wgpu::CompareFunction::LessEqual
-                        } else if vertex == "vs_sky" {
-                            wgpu::CompareFunction::Always
-                        } else if water {
-                            wgpu::CompareFunction::Equal
-                        } else {
-                            wgpu::CompareFunction::LessEqual
-                        }),
-                        stencil: wgpu::StencilState::default(),
-                        bias: wgpu::DepthBiasState::default(),
-                    },
-                ),
+                depth_stencil: (!matches!(
+                    fragment,
+                    "fs_mirror_record" | "fs_hull_plate" | "fs_hull_mirror"
+                ))
+                .then_some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(!water),
+                    depth_compare: Some(if fragment == "fs_crown" {
+                        wgpu::CompareFunction::LessEqual
+                    } else if vertex == "vs_sky" {
+                        wgpu::CompareFunction::Always
+                    } else if water {
+                        wgpu::CompareFunction::Equal
+                    } else {
+                        wgpu::CompareFunction::LessEqual
+                    }),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
@@ -225,15 +231,19 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
         true,
         Some(product),
     );
-    let mirror_layout = |record: bool| {
+    let mirror_layout = |second: Option<wgpu::TextureSampleType>| {
         let mut entries = vec![tex(1, wgpu::TextureViewDimension::D2)];
         entries[0].visibility = wgpu::ShaderStages::FRAGMENT;
-        if record {
+        if let Some(sample_type) = second {
             entries.push(wgpu::BindGroupLayoutEntry {
-                binding: 2,
+                binding: if sample_type == wgpu::TextureSampleType::Depth {
+                    2
+                } else {
+                    3
+                },
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Depth,
+                    sample_type,
                     view_dimension: wgpu::TextureViewDimension::D2,
                     multisampled: false,
                 },
@@ -255,9 +265,27 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
             immediate_size: 0,
         })
     };
+    let plate = make(
+        "Visible water before hulls",
+        &mirror_layout(None),
+        "vs_sky",
+        "fs_hull_plate",
+        wgpu::TextureFormat::Rgba8Unorm,
+        true,
+        None,
+    );
+    let hull = make(
+        "Reflect surface vessels",
+        &mirror_layout(Some(wgpu::TextureSampleType::Float { filterable: true })),
+        "vs_sky",
+        "fs_hull_mirror",
+        wgpu::TextureFormat::Rgba8Unorm,
+        true,
+        None,
+    );
     let record = make(
         "Record landscape reflections",
-        &mirror_layout(true),
+        &mirror_layout(Some(wgpu::TextureSampleType::Depth)),
         "vs_sky",
         "fs_mirror_record",
         wgpu::TextureFormat::Rgba8Unorm,
@@ -266,7 +294,7 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
     );
     let reflect = make(
         "Reflect at water depth",
-        &mirror_layout(false),
+        &mirror_layout(None),
         "vs_tide",
         "fs_reflection",
         batch.target_format(),
@@ -321,6 +349,8 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
         sky,
         precipitation,
         record,
+        plate,
+        hull,
         reflect,
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         mask,

@@ -58,6 +58,74 @@ fn fs_mirror_record(input:SkyVertex)->@location(0) vec4f{
     return vec4f(source*gain,gain);
 }
 
+// A surface ship can share native Z with the water. Compare linear
+// area samples taken before and after the body pass. Even a one-pixel
+// detail at the edge must stop the underlying warped reflection.
+@group(3) @binding(3) var hull_plate:texture_2d<f32>;
+
+fn hull_scene(p:vec2i)->vec3f{
+    let dims=vec2f(textureDimensions(mirror_color));
+    let scale=select(4.,2.,geo.sea.y>=0.5);
+    let uv=(vec2f(p)+0.5)/ceil(dims/scale);
+    if scale<3. {
+        return textureSampleLevel(mirror_color,geo_sampler,uv,0.).rgb;
+    }
+    let d=1./dims;
+    return 0.25*(textureSampleLevel(mirror_color,geo_sampler,uv+d,0.).rgb+
+                 textureSampleLevel(mirror_color,geo_sampler,uv-d,0.).rgb+
+                 textureSampleLevel(mirror_color,geo_sampler,uv+vec2f(d.x,-d.y),0.).rgb+
+                 textureSampleLevel(mirror_color,geo_sampler,uv+vec2f(-d.x,d.y),0.).rgb);
+}
+
+@fragment
+fn fs_hull_plate(input:SkyVertex)->@location(0) vec4f{
+    let center=floor(input.uv*vec2f(textureDimensions(mirror_color)))+0.5;
+    if tactical_a_raw_at(center)<127u || mirror_bank(mirror_world(center))>0.64 {
+        return vec4f(0.);
+    }
+    // The scene is linear in the GPU. Compand before quantizing the
+    // background so dark hull paint remains separable from dark water.
+    return vec4f(sqrt(hull_scene(vec2i(input.position.xy))),1.);
+}
+
+fn hull_sample(p:vec2i)->vec4f{
+    if p.y<0 {return vec4f(0.);}
+    let water=textureLoad(hull_plate,p,0);
+    if water.a<0.5 {return vec4f(0.);}
+    let body=hull_scene(p);
+    let d=abs(water.rgb-sqrt(body));
+    return vec4f(body,smoothstep(0.0024,0.017,max(d.r,max(d.g,d.b))));
+}
+
+@fragment
+fn fs_hull_mirror(input:SkyVertex)->@location(0) vec4f{
+    let p=vec2i(input.position.xy);
+    if textureLoad(hull_plate,p,0).a<0.5 {discard;}
+    if hull_sample(p).a>0.003 {return vec4f(0.);}
+    // Walk up to the nearest keel, using a local waterline per column.
+    // A gap in the visible water terminates the search.
+    let units=f32(textureDimensions(mirror_color).y)/
+        (f32(textureDimensions(hull_plate).y)*camera.zoom);
+    let dy=max(1,i32(round(1.45/units)));
+    var result=vec4f(0.);
+    for(var k=1;k<=38;k++){
+        let h=k*dy;
+        let distance=(f32(h)-0.5*f32(dy))*units;
+        if distance>=40. || h>p.y {break;}
+        let q=p-vec2i(0,h);
+        if textureLoad(hull_plate,q,0).a<0.5 {break;}
+        if hull_sample(q).a>0.18 {
+            let reflected=i32(round(f32(h)+distance*1.16/units))-1;
+            let ray=hull_sample(p-vec2i(0,reflected));
+            let gain=ray.a*0.74*(1.-smoothstep(1.,40.,distance));
+            result=vec4f(ray.rgb*gain,gain);
+            break;
+        }
+    }
+    if result.a<0.015 {discard;}
+    return result;
+}
+
 @fragment
 fn fs_reflection(input:VertexOutput)->FragOutput{
     let source=covered_color(input);
@@ -73,6 +141,10 @@ fn fs_reflection(input:VertexOutput)->FragOutput{
     let coord=input.position.xy+(g.rg-0.5)*vec2f(14.,5.)*(1.+geo.air.x)*camera.zoom;
     let uv=coord/camera.screen_size;
     if any(uv<=vec2f(0.001)) || any(uv>=vec2f(0.999)) {discard;}
+    // Keep warped reflections off the visible hull even when it shares Z.
+    let at=vec2i(input.position.xy/camera.screen_size*vec2f(textureDimensions(mirror_color)));
+    let center=textureLoad(mirror_color,at,0);
+    if center.a<0.005 {discard;}
     let color=textureSampleLevel(mirror_color,geo_sampler,uv,0.);
     if color.a<=0.008 {discard;}
     let tint=vec3f(0.63,0.82,0.87)*color.rgb/color.a;

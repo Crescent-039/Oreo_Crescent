@@ -330,7 +330,22 @@ impl Landscape {
         contacts: impl Iterator<Item = Contact>,
         homes: &[[f32; 2]; 8],
     ) {
+        // The visible fleet can change on a frozen tick when the camera pans.
+        // Refresh the mirror apertures without advancing trails or weather.
+        self.mirror.anchors.clear();
+        let contacts = contacts.take(8192).inspect(|contact| {
+            if self.style.reflections > 0
+                && let Contact::Wake(_, [x, y], z) = *contact
+            {
+                self.mirror
+                    .anchors
+                    .push(crate::util::lepton::absolute_leptons_to_screen(x, y, z));
+            }
+        });
         if self.last == Some(frame) {
+            if self.style.reflections > 0 {
+                contacts.for_each(drop);
+            }
             return;
         }
         self.sky.begin(frame, self.last);
@@ -338,7 +353,7 @@ impl Landscape {
         let w = climate(&self.style, frame);
         self.wakes.begin(frame);
         let contacts = contacts.inspect(|contact| match *contact {
-            Contact::Wake(id, pos) => self.wakes.add(id, pos, frame),
+            Contact::Wake(id, pos, _) => self.wakes.add(id, pos, frame),
             Contact::Splash(id, pos) => self.sky.impact(id, pos, frame),
             _ => {}
         });
@@ -350,7 +365,7 @@ impl Landscape {
             };
             self.marks.capture(frame, &self.style, wash, contacts);
         } else {
-            contacts.take(8192).for_each(drop);
+            contacts.for_each(drop);
         }
         let wake_resized = self.wakes.flush(&mut self.wake_atlas, queue, frame);
         let (uploaded, resized) = self.atlas.flush(&mut self.marks, queue, frame);

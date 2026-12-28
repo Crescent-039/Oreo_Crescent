@@ -848,9 +848,19 @@ pub(super) fn dispatch_draw_passes(
     // railing pass from its tables. Retail gate/resource regression:
     // map::theater::theater_tests::active_retail_tile_shadow_route_is_dormant.
 
-    if let Some(probe) = visual.as_deref_mut() {
+    let hull_windows = tidal.filter(|(_, _, tiles)| tiles.1 != 0)
+        .map(|(surface, _, _)| surface.hull_windows(&renderer.batch_renderer, view, &world_depth,
+            [tac_x, tac_y, tac_w, tac_h]))
+        .unwrap_or_default();
+    if visual.is_some() || !hull_windows.is_empty() {
         drop(pass);
-        probe.scene(renderer.gpu.device(), encoder, "ground", view.texture());
+        if let Some(probe) = visual.as_deref_mut() {
+            probe.scene(renderer.gpu.device(), encoder, "ground", view.texture());
+        }
+        if !hull_windows.is_empty() && let Some((surface, atlas, tiles)) = tidal {
+            surface.capture_hulls(encoder, view, &world_depth, &renderer.batch_renderer,
+                atlas, tiles, &hull_windows);
+        }
         pass = begin_main_load_pass(encoder, view, &world_depth);
         pass.set_scissor_rect(tac_x, tac_y, tac_w, tac_h);
     }
@@ -1327,7 +1337,7 @@ pub(super) fn dispatch_draw_passes(
         && let Some(tiles) = pool.get("terrain")
     {
         surface.finish_world(encoder, view, &world_depth, &renderer.batch_renderer,
-            &atlas.zdepth_bind_group, tiles, [tac_x, tac_y, tac_w, tac_h], water_in_view);
+            &atlas.zdepth_bind_group, tiles, [tac_x, tac_y, tac_w, tac_h], water_in_view, &hull_windows);
     }
     if let Some(probe) = visual.as_deref_mut() {
         probe.scene(renderer.gpu.device(), encoder, "lit", view.texture());

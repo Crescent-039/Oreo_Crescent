@@ -9,6 +9,7 @@ use crate::rules::terrain_rules::LandType;
 // Values are shared with landscape.wgsl. No "special" terrain is repainted
 // simply because its gameplay land type happens to be Clear.
 mod habitat;
+mod trails;
 const PRESERVE: u8 = 0;
 const GROUND: u8 = 1;
 const ROCK: u8 = 2;
@@ -411,6 +412,9 @@ pub(super) fn build(
         shape[i * 4..i * 4 + 4].copy_from_slice(&shape_at(&cells, &coast, w, i));
         surface[i * 4..i * 4 + 4].copy_from_slice(&[level, slope, c.rough, c.kind]);
         margins[i * 4..i * 4 + 4].copy_from_slice(&[coast[i], roads[i], c.vegetation, natural[i]]);
+    }
+    if style.wear > 0 {
+        trails::join_trails(&cells, w, shape, margins);
     }
     project(&mut data, &cells, w);
     if planes(style) == 4 {

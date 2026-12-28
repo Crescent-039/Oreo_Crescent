@@ -109,7 +109,7 @@ pub(super) fn update(
                 {
                     return None;
                 }
-                return Some(Contact::Wake(id, [x, y]));
+                return Some(Contact::Wake(id, [x, y], floor));
             }
             if !rolls(Some(kind)) {
                 return None;
