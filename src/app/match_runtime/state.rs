@@ -233,8 +233,10 @@ impl MatchState {
                 .tile_atlas
                 .as_mut()
                 .and_then(|a| a.landscape.as_mut())
-            && surface.cover.is_some()
+            && let Some(cover) = &mut surface.cover
         {
+            let now = super::frame_pacer::wall_clock_ms();
+            cover.advance_clock(self.scenario_elapsed_clock.active_millis(now));
             crate::app::presentation::render::observe_ground_cover(
                 surface,
                 &self.sim_runtime,

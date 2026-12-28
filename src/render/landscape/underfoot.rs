@@ -2,6 +2,7 @@
 //! moving sprite or to the simulation's cell occupation. Cleared roots win
 //! even if the tree has already fallen. Only the active falls need a tick.
 use crate::util::lookup_hash::{LookupMap, LookupSet};
+use std::collections::VecDeque;
 use std::ops::Range;
 
 type Pixel = [u8; 4];
@@ -9,6 +10,7 @@ const EMPTY: Pixel = [0; 4];
 const BARREN: Pixel = [0, 0, 0, 1];
 const CLEARED: Pixel = [0, 0, 0, 255];
 const STRIP: usize = 16;
+const DOWN_MS: u64 = 10_000;
 const FALL_STEP: u32 = 17; // 15 committed frames, including settling.
 const MAX_STEP: u32 = 384; // Same discontinuity threshold as unit motion.
 
@@ -17,6 +19,11 @@ pub(crate) struct GroundCover {
     height: usize,
     cells: Vec<Pixel>,
     falling: Vec<usize>,
+    // Deadlines in active match time. Only the queue head needs inspection
+    // while the fallen trees are motionless. No countdown texture updates.
+    removals: VecDeque<(u64, usize)>,
+    active_ms: u64,
+    last_clock: Option<u32>,
     dirty: Vec<Option<[Range<usize>; 2]>>,
     last: Option<u32>,
     vehicles: LookupMap<u64, (u32, [i32; 2])>,
@@ -43,6 +50,9 @@ impl GroundCover {
             height,
             cells,
             falling: Vec::new(),
+            removals: VecDeque::new(),
+            active_ms: 0,
+            last_clock: None,
             dirty: vec![None; height.div_ceil(STRIP)],
             last: None,
             vehicles: Default::default(),
@@ -52,31 +62,66 @@ impl GroundCover {
         // Only admit compact, finite values inside this map and on a habitat.
         for &[index, value] in saved.iter().take(width * height) {
             let i = index as usize;
-            let pixel = value.to_le_bytes();
+            let mut pixel = value.to_le_bytes();
             if this.cells.get(i) != Some(&EMPTY) {
                 continue;
             }
             if pixel != CLEARED {
-                if pixel[3] != 0 || pixel[0] == 0 || pixel[1] == 0 || pixel[..2] == [128, 128] {
+                if pixel[0] == 0 || pixel[1] == 0 || pixel[..2] == [128, 128] {
                     continue;
                 }
-                if pixel[2] < 255 {
+                // The saved upper word holds fall progress 0..254, then
+                // 255 + elapsed milliseconds on the ground. GPU stays RGBA8.
+                let state = u16::from_le_bytes([pixel[2], pixel[3]]);
+                if let Some(age) = state.checked_sub(255) {
+                    if u64::from(age) >= DOWN_MS {
+                        continue;
+                    }
+                    this.removals.push_back((DOWN_MS - u64::from(age), i));
+                    pixel[2] = 255;
+                    pixel[3] = 0;
+                } else {
                     this.falling.push(i);
                 }
             }
             this.write(i, pixel);
         }
+        this.removals.make_contiguous().sort_by_key(|&(due, _)| due);
         this
     }
 
     pub(super) fn snapshot(&self) -> Vec<[u32; 2]> {
-        self.cells
-            .iter()
-            .enumerate()
-            .filter_map(|(i, &p)| {
-                (p != EMPTY && p != BARREN).then_some([i as u32, u32::from_le_bytes(p)])
-            })
-            .collect()
+        let fixed = self.cells.iter().enumerate().filter_map(|(i, &p)| {
+            (p != EMPTY && p != BARREN && p[2] < 255).then_some([i as u32, u32::from_le_bytes(p)])
+        });
+        let down = self.removals.iter().filter_map(|&(due, i)| {
+            let mut p = self.cells[i];
+            if p == CLEARED {
+                return None;
+            }
+            let age = DOWN_MS - (due - self.active_ms);
+            p[2..].copy_from_slice(&(255 + age as u16).to_le_bytes());
+            Some([i as u32, u32::from_le_bytes(p)])
+        });
+        fixed.chain(down).collect()
+    }
+
+    /// Sample the pause-aware clock once per committed frame. A fresh
+    /// instance starts from saved remaining lifetimes, independent of the
+    /// machine's clock at load or graphics recovery.
+    pub(crate) fn advance_clock(&mut self, elapsed_ms: u32) {
+        if let Some(last) = self.last_clock.replace(elapsed_ms) {
+            self.active_ms += u64::from(elapsed_ms.wrapping_sub(last));
+        }
+        while let Some(&(due, i)) = self.removals.front() {
+            if due > self.active_ms {
+                break;
+            }
+            self.removals.pop_front();
+            if self.cells[i] != CLEARED {
+                self.write(i, CLEARED);
+            }
+        }
     }
 
     fn write(&mut self, i: usize, value: Pixel) {
@@ -138,6 +183,9 @@ impl GroundCover {
                 self.buildings.clear();
                 self.unseen_walls.clear();
                 self.falling.clear();
+                self.removals.clear();
+                self.last_clock = None;
+                self.active_ms = 0;
                 for i in 0..self.cells.len() {
                     if !matches!(self.cells[i], EMPTY | BARREN) {
                         self.write(i, EMPTY);
@@ -153,6 +201,9 @@ impl GroundCover {
                     }
                     p[2] = p[2].saturating_add(step);
                     self.write(i, p);
+                    if p[2] == 255 {
+                        self.removals.push_back((self.active_ms + DOWN_MS, i));
+                    }
                     p[2] < 255
                 });
                 self.falling = active;
@@ -414,6 +465,100 @@ mod tests {
     }
 
     #[test]
+    fn removal_is_ten_active_seconds_after_settling_with_no_redraw_or_rearming() {
+        let mut c = patch();
+        c.advance_clock(500);
+        move_to(&mut c, 1, [10, 10]);
+        move_to(&mut c, 2, [20, 10]);
+        // Even an unusually slow fall gets its full lifetime once settled.
+        c.advance_clock(15_500);
+        c.begin(16);
+        assert_eq!(c.cells[0][2], 238);
+        assert!(c.removals.is_empty());
+        c.advance_clock(16_000);
+        move_to(&mut c, 17, [25, 10]);
+        assert_eq!(c.cells[0][2], 255);
+        assert_eq!(c.removals.len(), 1);
+        c.dirty.fill(None);
+        let down = c.snapshot();
+        for _ in 0..30 {
+            c.advance_clock(16_000);
+            assert!(!c.begin(17));
+        }
+        assert_eq!(c.snapshot(), down);
+        c.advance_clock(25_999);
+        move_to(&mut c, 18, [40, 10]);
+        assert_eq!(c.removals.len(), 1);
+        assert_eq!(c.cells[0], [218, 218, 255, 0]);
+        assert!(c.dirty.iter().all(Option::is_none));
+        c.advance_clock(26_000);
+        move_to(&mut c, 19, [50, 10]);
+        assert_eq!(c.cells[0], CLEARED);
+        assert!(c.removals.is_empty());
+        assert_eq!(c.dirty[0].take(), Some([0..1, 0..1]));
+        c.advance_clock(100_000);
+        move_to(&mut c, 20, [60, 10]);
+        assert!(c.falling.is_empty());
+        assert!(c.dirty.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn recovery_keeps_staggered_deadlines_and_construction_wins_immediately() {
+        let mut c = patch();
+        c.advance_clock(16_000);
+        move_to(&mut c, 1, [1, 1]);
+        move_to(&mut c, 2, [2, 1]);
+        c.begin(17);
+        c.advance_clock(18_000);
+        move_to(&mut c, 18, [257, 1]);
+        move_to(&mut c, 19, [513, 1]);
+        c.begin(34);
+        c.advance_clock(22_000);
+        c.build(10, [2, 0], 1, [(0, 0)].into_iter());
+        let mut records = c.snapshot();
+        assert_eq!(records.len(), 3);
+        records.reverse();
+        let mut restored = GroundCover::new([6, 6], &[0, 4, 0, 0].repeat(36), &records);
+        assert_eq!(restored.removals.len(), 2);
+        assert_eq!(restored.cells[2], CLEARED);
+        restored.advance_clock(230_000);
+        restored.advance_clock(233_999);
+        assert_eq!(restored.cells[0][2], 255);
+        restored.advance_clock(234_000);
+        assert_eq!(restored.cells[0], CLEARED);
+        assert_eq!(restored.cells[1][2], 255);
+        restored.advance_clock(236_000);
+        assert!(restored.removals.is_empty());
+        assert_eq!(restored.cells[..3], [CLEARED; 3]);
+        // The queued expiration of a built-over cell cannot dirty it again.
+        c.dirty.fill(None);
+        c.advance_clock(28_000);
+        assert_eq!(c.dirty[0], Some([0..2, 0..1]));
+        assert_eq!(restored.snapshot(), c.snapshot());
+    }
+
+    #[test]
+    fn interval_survives_counter_wrap_and_frame_rewind_drops_old_deadlines() {
+        let mut c = patch();
+        c.advance_clock(u32::MAX - 999);
+        move_to(&mut c, 1, [10, 10]);
+        move_to(&mut c, 2, [20, 10]);
+        c.begin(17);
+        c.advance_clock(8_999);
+        assert_eq!(c.cells[0][2], 255);
+        c.advance_clock(9_000);
+        assert_eq!(c.cells[0], CLEARED);
+        move_to(&mut c, 18, [10, 257]);
+        move_to(&mut c, 19, [11, 257]);
+        c.begin(34);
+        assert_eq!(c.removals.len(), 1);
+        c.begin(1);
+        assert!(c.removals.is_empty());
+        c.advance_clock(60_000);
+        assert!(c.snapshot().is_empty());
+    }
+
+    #[test]
     fn real_walls_clear_only_once_seen_and_erased_hidden_segments_do_not_leak() {
         let mut c = patch();
         for x in 0..3 {
@@ -484,9 +629,15 @@ mod tests {
         c.flush(&gpu.queue, &field);
         assert_eq!(inspect(4, 1023, 1022), CLEARED);
         assert_eq!(inspect(4, 1023, 1023), [38, 218, 85, 0]);
+        c.advance_clock(500);
         c.begin(45);
         c.flush(&gpu.queue, &field);
         assert_eq!(inspect(4, 1023, 1023), [38, 218, 255, 0]);
+        c.advance_clock(10_499);
+        assert!(c.dirty.iter().all(Option::is_none));
+        c.advance_clock(10_500);
+        c.flush(&gpu.queue, &field);
+        assert_eq!(inspect(4, 1023, 1023), CLEARED);
         assert_eq!(inspect(3, 1023, 1023), flow);
         assert!(c.dirty.iter().all(Option::is_none));
     }
