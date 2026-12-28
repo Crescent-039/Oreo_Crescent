@@ -1,7 +1,8 @@
 //! Procedural botanical atlas. Build each crown in 3-D, project at the
 //! battlefield angle, keep bare branches separate from seasonal foliage.
 //! Red = incident light, green = leaf cohort, blue = snow retention.
-//! The wood plane reuses green for leafless broken timber.
+//! The wood plane reuses green for leafless broken timber. The last
+//! plane retains the two projected surfaces, independently of season.
 //! All attributes are stored with coverage, for filtered subpixel twigs.
 mod fracture;
 
@@ -9,6 +10,7 @@ use std::f32::consts::TAU;
 const SIDE: usize = 128;
 pub(super) const SIZE: u32 = 1024;
 const AREA: usize = SIDE * SIDE;
+const LAYERS: u32 = 3;
 const PLANE: usize = (SIZE * SIZE) as usize;
 
 struct Noise(u32);
@@ -264,6 +266,21 @@ impl Seedling {
         }
     }
 
+    /// The front sample is measured along the view ray, in atlas pixels.
+    /// Store each distance biased by 64 and scaled by 1/160 alongside
+    /// its own coverage. Empty texels and the *other* seasonal surface
+    /// must never pull the depth towards the back at a mip transition.
+    fn relief(&self, i: usize) -> [u8; 4] {
+        let surface = |index: usize| {
+            let a = self.pixels[index][3];
+            let value = ((self.depth[index] + 64.) / 160.).clamp(0., 1.);
+            [(value * f32::from(a)).round() as u8, a]
+        };
+        let [branch, wood] = surface(i);
+        let [leaf, cover] = surface(i + AREA);
+        [branch, wood, leaf, cover]
+    }
+
     fn grow(index: usize) -> Self {
         let mut v = Self::new(index as u32);
         match index / 8 {
@@ -279,9 +296,17 @@ impl Seedling {
 }
 
 pub(super) fn layers() -> Vec<u8> {
-    let mut atlas = vec![0u8; PLANE * 8];
+    let mut atlas = vec![0u8; PLANE * 4 * LAYERS as usize];
     for tile in 0..64 {
         let sapling = Seedling::grow(tile);
+        // The last three rows are tufts, which never occlude a body.
+        if tile < 40 {
+            let start = PLANE * 2 + tile / 8 * SIDE * SIZE as usize + tile % 8 * SIDE;
+            for i in 0..AREA {
+                let at = (start + i / SIDE * SIZE as usize + i % SIDE) * 4;
+                atlas[at..at + 4].copy_from_slice(&sapling.relief(i));
+            }
+        }
         for layer in 0..2 {
             for y in 0..SIDE {
                 let row = layer * AREA + y * SIDE;
@@ -304,11 +329,11 @@ pub(super) fn texture(
     let side = if active { SIZE } else { 1 };
     let levels = if active { 5 } else { 1 };
     let tex = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("Bare branches, seasonal leaves and broken timber"),
+        label: Some("Seasonal foliage, broken timber and projected depth"),
         size: wgpu::Extent3d {
             width: side,
             height: side,
-            depth_or_array_layers: 2,
+            depth_or_array_layers: if active { LAYERS } else { 2 },
         },
         mip_level_count: levels,
         sample_count: 1,
@@ -356,6 +381,25 @@ pub(super) fn texture(
 #[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::*;
+    #[test]
+    fn wood_and_leaves_retain_independent_filtered_depths() {
+        let mut tree = Seedling::new(0);
+        let at = 7 * SIDE + 5;
+        assert_eq!(tree.relief(at), [0; 4]);
+        tree.pixel(5, 7, -4., [1.; 3], 0.5, false);
+        tree.pixel(5, 7, 56., [1.; 3], 0.75, true);
+        tree.pixel(5, 7, 10., [1.; 3], 1., true);
+        let [b, ba, l, la] = tree.relief(at);
+        assert_eq!((ba, la), (128, 191));
+        let decode = |d: u8, a: u8| 160. * f32::from(d) / f32::from(a) - 64.;
+        assert!((decode(b, ba) + 4.).abs() < 1.);
+        assert!((decode(l, la) - 56.).abs() < 1.);
+        let mut cell = [tree.relief(at), [0; 4], [0; 4], [0; 4]].concat();
+        super::super::materials::minify(&mut cell, 2);
+        assert!((decode(cell[0], cell[1]) + 4.).abs() < 2.);
+        assert!((decode(cell[2], cell[3]) - 56.).abs() < 2.);
+    }
+
     #[test]
     fn bare_branches_and_seasonal_canopies_are_separate() {
         for k in [0, 8, 16, 24, 32, 40, 48] {

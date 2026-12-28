@@ -11,7 +11,7 @@ fn gale(p:vec2f)->f32{
     return (geo.plants.z*0.021+geo.plants.w*0.014+geo.air.x*zone*0.153)*(wave+0.46*gust);
 }
 
-fn planted(idx:u32,instance:Instance,shadow:bool)->VertexOutput{
+fn planted(idx:u32,instance:Instance,shadow:bool,solid:bool)->VertexOutput{
     let vertex=idx%6u;
     var v=tile_vertex(vertex,instance);
     v.position=vec4f(2.,2.,0.,1.);
@@ -29,7 +29,7 @@ fn planted(idx:u32,instance:Instance,shadow:bool)->VertexOutput{
     let adult=geo.plants.x>0. && n.x<forest*0.74 && !wet && slope==0u;
     let bush=!adult && !wet && k.x<(0.15+forest*0.32)*geo.plants.y;
     let weed=!adult && !bush;
-    if shadow && weed {return v;}
+    if (shadow || solid) && weed {return v;}
     let lod=smoothstep(0.30,0.70,camera.zoom);
     let tufts=select(select(0.54,0.46,fringe),0.09+0.96*mask.r,wet);
     if weed && (geo.plants.y==0. || lod==0. || n.z>geo.plants.y*tufts) {return v;}
@@ -70,6 +70,9 @@ fn planted(idx:u32,instance:Instance,shadow:bool)->VertexOutput{
         opacity=smoothstep(0.,geo.cover_clock.y,f32(left));
         age=1.;
     }
+    // Fallen limbs belong to the ground when the crown has broken up.
+    // Avoid even rasterising those instances in the occluding draw.
+    if solid && (age>=0.67 || geo.detail.x<0.5) {return v;}
     let shade=select(0.,1.,shadow);
     let motion=gale(p)*(0.71+0.45*k.z)*select(1.,0.83,stamp>=16. && stamp<32.)*(1.-smoothstep(0.,0.42,age));
     let at=instance.position-instance.diamond_offset+vec2f(30.,15.);
@@ -82,6 +85,7 @@ fn planted(idx:u32,instance:Instance,shadow:bool)->VertexOutput{
     var delta=vec2f((rel.x-0.5)*width,-rise*width);
     if shadow {delta=vec2f(delta.x*0.86+rise*width*0.52,rise*width*0.285);}
     var row=foot.y+elevation*15.+select(10.,18.,shadow);
+    var upright=1.;
     if down {
         // Tip a vertical trunk into the real ground plane about its root.
         // A small damped recoil follows the first contact. The shadow
@@ -92,6 +96,7 @@ fn planted(idx:u32,instance:Instance,shadow:bool)->VertexOutput{
         let lean=free*(0.35+0.65*free)-0.076*sin(3.14159265*bounce)*(1.-bounce);
         let angle=lean*1.570796327;
         let vertical=cos(angle);
+        upright=vertical;
         let ground=heading*vec2f(1.,0.5)*(sin(angle)/0.888);
         let height=select(vec2f(0.,-1.),vec2f(0.52,0.285),shadow);
         let axis=ground+height*vertical;
@@ -115,6 +120,9 @@ fn planted(idx:u32,instance:Instance,shadow:bool)->VertexOutput{
         stored_native_depth(32768+native_z_origin_row(camera.camera_pos.y+camera.native_z_origin_y,camera.native_z_pan)-i32(round(row))),1.);
     v.uv=rel;
     v.diamond=vec2f(30.,15.);
+    // Plant fragments need the stamp's world scale, not the cell index.
+    // Keep the root depth fixed in wind. Only UV and sampled relief move.
+    v.map_cell=vec2f(width/128.,upright);
     v.z_adjust=stamp;
     v.canvas_top=max(0.,log2(124./max(0.5,camera.zoom*width))-0.32);
     v.shore_corners=vec4f(motion,n.y,select(1.,lod,weed)*opacity,shade+age*0.25);
@@ -122,12 +130,15 @@ fn planted(idx:u32,instance:Instance,shadow:bool)->VertexOutput{
 }
 
 @vertex
-fn vs_crown(@builtin(vertex_index) idx:u32,instance:Instance)->VertexOutput{return planted(idx,instance,false);}
+fn vs_crown(@builtin(vertex_index) idx:u32,instance:Instance)->VertexOutput{return planted(idx,instance,false,false);}
 @vertex
-fn vs_branch_shadow(@builtin(vertex_index) idx:u32,instance:Instance)->VertexOutput{return planted(idx,instance,true);}
+fn vs_woodland(@builtin(vertex_index) idx:u32,instance:Instance)->VertexOutput{return planted(idx,instance,false,true);}
+@vertex
+fn vs_branch_shadow(@builtin(vertex_index) idx:u32,instance:Instance)->VertexOutput{return planted(idx,instance,true,false);}
 
-@fragment
-fn fs_crown(input:VertexOutput)->@location(0) vec4f{
+// Only occupied texels may stamp native Z. Filtered edges and low
+// cover still blend, but leave the depth for subsequent actors alone.
+fn plant_pixel(input:VertexOutput,solid:bool)->FragOutput{
     if tactical_a_raw_at(input.position.xy)<=5u {discard;}
     let id=input.z_adjust;
     let evergreen=id>=16. && id<32.;
@@ -183,7 +194,25 @@ fn fs_crown(input:VertexOutput)->@location(0) vec4f{
     let faded=select(1.,1.-smoothstep(0.22,0.93,frost),tuft);
     let visibility=faded*input.shore_corners.z*geo.detail.x*(1.-pressed*select(0.08,0.46,tuft));
     if shadow {
-        return vec4f(0.009,0.012,0.013,alpha*visibility*(0.47-0.14*geo.sky.x));
+        return FragOutput(vec4f(0.009,0.012,0.013,alpha*visibility*(0.47-0.14*geo.sky.x)),input.position.z);
+    }
+    let standing=!tuft && pressed<0.67;
+    let stamps=standing && alpha*visibility*(1.-split)>=0.5;
+    if stamps!=solid {discard;}
+    var depth=input.position.z;
+    if standing {
+        // Recover view-ray distance from the SAME wind-displaced footprint
+        // as the visible twigs. Seasonal holes expose the branch depth.
+        let relief=textureSampleLevel(plant_book,geo_sampler,uv,2,level);
+        let ray=vec2f(relief.x,relief.z)/max(vec2f(0.001),relief.yw)*160.-64.;
+        let d=mix(ray.x,ray.y,saturate(a/max(0.001,alpha)));
+        // Native Z is ordered by the elevation-free root row. One view-ray
+        // pixel advances ~half a row in the isometric ground projection.
+        // Replace the decorative bias (+10) with a small root allowance;
+        // the tilted stem already contributes its projected ground offset.
+        let advance=d*0.5*input.map_cell.x*input.map_cell.y;
+        let exposed=max(3.+advance,3.-h*128.*input.map_cell.x*input.map_cell.y);
+        depth=stored_native_depth(decoded_native_z(depth)+10-i32(round(exposed)));
     }
     let lum=needles.r;
     var green=mix(vec3f(0.19,0.34,0.085),vec3f(0.42,0.57,0.115),phase);
@@ -219,5 +248,11 @@ fn fs_crown(input:VertexOutput)->@location(0) vec4f{
     col=(grain*wood.a*(1.-a)+col*a)/alpha;
     // Fallen wood follows snow and ambient light, with no seasonal foliage.
     col=mix(col,col*vec3f(0.84,0.69,0.63)+vec3f(0.025,0.013,0.004),pressed*(1.-0.66*frost)*(1.-0.63*split));
-    return vec4f(lit_terrain(input,vec4f(saturate(col),1.)),alpha*visibility);
+    return FragOutput(vec4f(lit_terrain(input,vec4f(saturate(col),1.)),alpha*visibility),depth);
 }
+
+@fragment
+fn fs_crown(input:VertexOutput)->FragOutput{return plant_pixel(input,false);}
+
+@fragment
+fn fs_woodland(input:VertexOutput)->FragOutput{return plant_pixel(input,true);}

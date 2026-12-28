@@ -11,6 +11,8 @@ mod pipeline;
 mod underfoot;
 
 #[cfg(all(test, tests_render_a_r))]
+mod canopy_gpu_tests;
+#[cfg(all(test, tests_render_a_r))]
 mod ramp_tests;
 
 use crate::assets::asset_manager::AssetManager;
@@ -455,8 +457,9 @@ impl Landscape {
         Some((self.pipeline.mask.as_ref()?, &self.bindings))
     }
 
-    /// The moving layer is never retained in TerrainPicture. Both sweeps
-    /// use the same culled terrain stream; roots never own simulation Z.
+    /// The moving layer is never retained in TerrainPicture. The solid
+    /// sweep writes only current-frame world Z. The other sweeps blend
+    /// without blocking bodies, and all reuse the culled terrain stream.
     pub(crate) fn draw_vegetation<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
@@ -473,10 +476,7 @@ impl Landscape {
         pass.set_bind_group(1, atlas, &[]);
         pass.set_bind_group(2, &self.bindings, &[]);
         pass.set_vertex_buffer(0, tiles.0.slice(..));
-        for pipeline in [&self.pipeline.shade, &self.pipeline.crown] {
-            pass.set_pipeline(pipeline);
-            pass.draw(0..6, 0..tiles.1);
-        }
+        self.pipeline.vegetation(pass, tiles.1);
     }
 
     pub(crate) fn draw_water<'a>(
