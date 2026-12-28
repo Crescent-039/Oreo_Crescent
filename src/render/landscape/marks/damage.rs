@@ -10,11 +10,14 @@ use std::collections::{HashMap, VecDeque};
 
 const PIXELS: usize = (PAGE * PAGE) as usize;
 const MAX_PENDING: usize = 8192;
-const TEXELS_PER_DRAW: usize = 262144;
+// Three maximum-size nuclear stamps or hundreds of normal brush heads.
+// The cap includes cosmetic animation fallback, not just weapon events.
+const TEXELS_PER_DRAW: usize = 192 * 1024;
 const OVERRIDE_WINDOW: u32 = 96;
 pub(super) const FOREVER: u32 = u32::MAX;
 
 mod snapshot;
+mod stencil;
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ImpactStyle {
@@ -338,29 +341,21 @@ impl History {
         if deadline != 0 && deadline <= self.frame {
             return;
         }
-        let [x, y] = b.xy.map(|v| v as f32 * (RES as f32 / 256.));
-        // The smallest strike has sub-texel energy but cannot disappear
-        // through a four-way boundary between samples.
-        let r = (style.radius * RES as f32).max(0.92);
+        let stencil = stencil::Stencil::new(b);
+        let [x, y] = stencil.center();
         let span = (style.extent() * RES as f32).ceil().max(1.) as i32 + 1;
-        let mix = hash(
-            (b.id as u32) ^ (b.id >> 32) as u32 ^ (b.xy[0] as u32).rotate_left(7) ^ b.xy[1] as u32,
-        );
-        let angle = (mix & 1023) as f32 * (std::f32::consts::TAU / 1024.);
-        let (sn, cs) = angle.sin_cos();
-        let squeeze = 0.88 + (mix >> 20) as f32 * (0.19 / 4095.);
-        let nuclear = style.kind == ImpactKind::Nuclear;
+        let mut samples = [(0usize, Layer::default()); PAGE as usize];
 
         // Classify each physical cell only once, then reuse that row for
         // all eight sub-samples. Even the largest nuke spans < 36 cells.
-        let start = (x as i32 - span).max(0);
-        let end = (x as i32 + span).min(self.size[0] as i32 - 1);
+        let start = (x - span).max(0);
+        let end = (x + span).min(self.size[0] as i32 - 1);
         let first = start / RES as i32;
         let last = end / RES as i32;
         debug_assert!(last - first < 64);
         let mut row = -1;
         let mut mask = u64::MAX;
-        for j in (y as i32 - span).max(0)..=(y as i32 + span).min(self.size[1] as i32 - 1) {
+        for j in (y - span).max(0)..=(y + span).min(self.size[1] as i32 - 1) {
             let ry = j / RES as i32;
             if self.relief.is_some() && ry != row {
                 row = ry;
@@ -374,80 +369,31 @@ impl History {
             if mask == 0 {
                 continue;
             }
-            for i in start..=end {
-                if (mask >> (i / RES as i32 - first)) & 1 == 0 {
-                    continue;
-                }
-                let (a, c) = ((i as f32 + 0.5 - x) / r, (j as f32 + 0.5 - y) / r);
-                let (u, v) = (cs * a + sn * c, (cs * c - sn * a) * squeeze);
-                let d2 = u * u + v * v;
-                if d2 > 4.3 {
-                    continue;
-                }
-                let inv = 1. / d2.max(0.001).sqrt();
-                let (co, si) = (u * inv, v * inv);
-                let h = hash(mix ^ (i as u32).wrapping_mul(991) ^ (j as u32).wrapping_mul(3943));
-                let grain = (h & 255) as f32 / 255.;
-                let speck = (h >> 24) as f32 / 255.;
-                // Distort the rim coherently. Harmonics are polynomial in the
-                // unit radial vector, keeping the fan seamless at +/-pi.
-                let c3 = co * (4. * co * co - 3.);
-                let s3 = si * (3. - 4. * si * si);
-                let s6 = 2. * c3 * s3;
-                let ray = (1. - 2. * s6 * s6).abs().powi(5);
-                let warp = 1.
-                    + 0.057 * c3
-                    + 0.041 * s6
-                    + 0.046 * (s3 * co + c3 * si)
-                    + 0.026 * (c3 * si - s3 * co)
-                    + (grain - 0.5) * 0.18;
-                let d = if style.rubble {
-                    a.abs().max(c.abs()) * (1. + 0.18 * (grain - 0.5))
-                } else {
-                    d2.sqrt() * warp
-                };
-                let core = (1. - d * d * 1.49).clamp(0., 1.);
-                let wall = (1. - ((d - 0.89) * 4.2).powi(2)).max(0.);
-                let plume = (1. - (d - 0.75).max(0.) * 1.14).max(0.) * (0.35 + 0.65 * ray);
-                let soot = ((1.32 - d) * 1.21).clamp(0., 1.);
-                let shock = if nuclear {
-                    (1. - ((d - 1.49) * 4.1).abs()).max(0.)
-                } else {
-                    0.
-                };
-                let ash = style.soot * (0.89 + grain * 0.11) * (soot + plume * 0.23 + 0.54 * shock);
-                let pit = style.depth * core * (0.92 + grain * 0.08);
-                let rim = style.rim * wall * (0.60 + 0.6 * speck);
-                let scatter = if style.rubble {
-                    soot * (0.87 + grain * 0.37)
-                } else {
-                    plume * (0.33 + 0.75 * speck) + 0.38 * wall
-                };
-                let hot = style.heat * (0.18 + 0.82 * speck.powi(4)) * (core + wall * 0.33);
-                let ink = [0, byte(ash), byte(rim), byte(pit)];
-                let finish = [
-                    byte(style.debris * scatter),
-                    byte(hot),
-                    byte(style.glaze * core),
-                    byte(soot.max(shock)),
-                ];
-                if ink == [0; 4] && finish == [0; 4] {
-                    continue;
-                }
-                let mut paint = Layer {
-                    ink,
-                    film: finish,
-                    until: deadline,
-                };
-                if born < self.frame {
-                    let key = [i as u32 / PAGE, j as u32 / PAGE];
-                    let f = Fade::between(key, born, self.frame, wash, self.retention < 0);
-                    paint = paint.aged(&f);
-                    if paint.empty() {
+            let mut left = start;
+            while left <= end {
+                let key = [left as u32 / PAGE, j as u32 / PAGE];
+                let right = end.min(((key[0] + 1) * PAGE) as i32 - 1);
+                let fade = (born < self.frame)
+                    .then(|| Fade::between(key, born, self.frame, wash, self.retention < 0));
+                let mut count = 0;
+                let row_start = (j as u32 % PAGE) * PAGE;
+                for i in left..=right {
+                    if (mask >> (i / RES as i32 - first)) & 1 == 0 {
                         continue;
                     }
+                    let mut paint = stencil.sample(i, j, deadline);
+                    if let Some(f) = &fade {
+                        paint = paint.aged(f);
+                    }
+                    if !paint.empty() {
+                        samples[count] = ((row_start + i as u32 % PAGE) as usize, paint);
+                        count += 1;
+                    }
                 }
-                self.touch(i, j, paint.ink, paint.film, paint.until, false);
+                if count != 0 {
+                    self.deposit_strip(key, &samples[..count], false);
+                }
+                left = right + 1;
             }
         }
         self.counts[if style.kind == ImpactKind::Fire { 2 } else { 1 }] += 1;
@@ -467,57 +413,84 @@ impl History {
         }
         let [x, y] = [x as u32, y as u32];
         let k = [x / PAGE, y / PAGE];
+        let n = ((y % PAGE) * PAGE + x % PAGE) as usize;
+        self.deposit_strip(
+            k,
+            &[(
+                n,
+                Layer {
+                    ink,
+                    film: extra,
+                    until: expiry,
+                },
+            )],
+            tread,
+        );
+    }
+
+    // A row cut at page boundaries has one lifetime and one fade clock.
+    // Resolve the map entries and update the clock once, not per texel.
+    fn deposit_strip(&mut self, k: [u32; 2], samples: &[(usize, Layer)], tread: bool) {
         if self.pages.len() >= self.limit && !self.pages.contains_key(&k) {
             return;
         }
         let page = self.pages.entry(k).or_insert_with(Page::blank);
-        let n = ((y % PAGE) * PAGE + x % PAGE) as usize;
-        let off = n * 4;
-        let mut old = Layer {
-            ink: page.rgba(off),
-            film: self.finish.get(&k).map_or([0; 4], |p| p.rgba(off)),
-            until: 0,
+        let mut detail = if samples.iter().any(|(_, s)| s.film != [0; 4]) {
+            Some(self.finish.entry(k).or_insert_with(Page::blank))
+        } else {
+            self.finish.get_mut(&k)
         };
-        let add = Layer {
-            ink,
-            film: extra,
-            until: expiry,
+        let first = samples[0].1;
+        let natural = first.natural(self.retention < 0);
+        let thermal = samples
+            .iter()
+            .any(|(_, s)| s.film[1] != 0 || s.film[3] != 0);
+        let mut clock = if natural || first.until != 0 || thermal {
+            Some(self.clocks.entry(k).or_default())
+        } else {
+            self.clocks.get_mut(&k)
         };
-        let natural = add.natural(self.retention < 0);
-        let result = if natural
-            || expiry != 0
-            || extra[1] != 0
-            || extra[3] != 0
-            || self.clocks.contains_key(&k)
-        {
-            let age = self.clocks.entry(k).or_default();
-            old.until = age.deadlines.as_ref().map_or(0, |d| d[n]);
-            let value = strata::add(&mut age.piles, n as u16, old, add, tread);
-            age.natural |= natural;
-            age.thermal |= extra[1] != 0 || extra[3] != 0;
-            if add.timed() {
-                age.next = Some(age.next.map_or(expiry, |f| f.min(expiry)));
+        if let Some(age) = clock.as_deref_mut() {
+            // Natural tracks can sleep across two 15-frame heat boundaries.
+            // Starting a faster clock must not retroactively cool a new hit.
+            if thermal && !age.thermal {
+                age.last = Some(self.frame);
             }
-            if value.until != 0 || age.deadlines.is_some() {
-                age.deadlines.get_or_insert_with(|| Box::new([0; PIXELS]))[n] = value.until;
+            age.natural |= natural;
+            age.thermal |= thermal;
+            if first.timed() {
+                age.next = Some(age.next.map_or(first.until, |f| f.min(first.until)));
             }
             age.schedule(self.frame, k, &mut self.due);
-            value
-        } else {
-            let mut active = old;
-            active.deposit(add, tread);
-            active
-        };
-        if result.ink != old.ink || (old.empty() && !page.changed && result.ink == [0; 4]) {
-            page.write(off, result.ink, k, &mut self.dirty);
         }
-        if result.film != old.film {
-            self.finish.entry(k).or_insert_with(Page::blank).write(
-                off,
-                result.film,
-                k,
-                &mut self.film_dirty,
-            );
+        for &(n, add) in samples {
+            debug_assert_eq!(add.until, first.until);
+            let off = n * 4;
+            let mut old = Layer {
+                ink: page.rgba(off),
+                film: detail.as_ref().map_or([0; 4], |p| p.rgba(off)),
+                until: 0,
+            };
+            let result = if let Some(age) = clock.as_deref_mut() {
+                old.until = age.deadlines.as_ref().map_or(0, |d| d[n]);
+                let v = strata::add(&mut age.piles, n as u16, old, add, tread);
+                if v.until != old.until {
+                    age.deadlines.get_or_insert_with(|| Box::new([0; PIXELS]))[n] = v.until;
+                }
+                v
+            } else {
+                let mut active = old;
+                active.deposit(add, tread);
+                active
+            };
+            if result.ink != old.ink || (old.empty() && !page.changed && result.ink == [0; 4]) {
+                page.write(off, result.ink, k, &mut self.dirty);
+            }
+            if result.film != old.film
+                && let Some(p) = detail.as_deref_mut()
+            {
+                p.write(off, result.film, k, &mut self.film_dirty);
+            }
         }
     }
 
@@ -799,6 +772,27 @@ mod tests {
     }
 
     #[test]
+    fn mass_art_contacts_share_the_bounded_queue_with_authoritative_hits() {
+        use super::super::MAX_DRAWN;
+        let mut h = History::new([128; 2]);
+        let s = Surface {
+            scars: true,
+            ..Default::default()
+        };
+        h.queue(brush(ImpactKind::Artillery, 4112, Some(-1)), 20);
+        let animation = |id| Contact::Blast(id, [17 * 256, 17 * 256]);
+        h.capture(20, &s, 0, (0..MAX_DRAWN as u64).map(animation));
+        assert!(pixel(&h, 128, 128)[3] > 0);
+        assert!(!h.shells.pending.is_empty());
+        assert_eq!(h.counts[1] as usize + h.shells.pending.len(), MAX_PENDING);
+        for frame in 21..65 {
+            h.capture(frame, &s, 0, std::iter::empty());
+        }
+        assert_eq!(h.counts[1], MAX_PENDING as u64);
+        assert!(h.shells.pending.is_empty());
+    }
+
+    #[test]
     fn lower_mass_treads_are_lighter_and_crossings_deepen() {
         let sweep = |weight: f32, runs: u32| {
             let mut h = History::new([40; 2]);
@@ -883,6 +877,30 @@ mod tests {
         assert!(pixel(&h, 128, 128)[3] > 100);
         h.capture(25000, &s, 0, std::iter::empty());
         assert_eq!(pixel(&h, 128, 128), [0; 4]);
+    }
+
+    #[test]
+    fn fresh_heat_is_not_backdated_to_a_slow_natural_fade() {
+        let mut h = History::new([64; 2]);
+        let key = [0, 0];
+        let origin = 45 - Aging::phase(key);
+        let s = Surface {
+            retention: 0,
+            ..Default::default()
+        };
+        h.capture(origin, &s, 0, std::iter::empty());
+        h.touch(5, 5, [145, 0, 0, 0], [0; 4], 0, true);
+        // Tire tracks erode every 45 frames. A shot between the second
+        // and third heat boundaries must see only the third boundary.
+        h.capture(origin + 37, &s, 0, std::iter::empty());
+        let initial = pixel(&h, 5, 5)[0];
+        h.touch(1, 0, [0, 140, 0, 0], [0, 180, 0, 255], 0, false);
+        h.capture(origin + 38, &s, 0, std::iter::empty());
+        assert_eq!(h.finish[&key].rgba(4), [0, 180, 0, 255]);
+        assert_eq!(pixel(&h, 5, 5)[0], initial);
+        h.capture(origin + 45, &s, 0, std::iter::empty());
+        assert_eq!(h.finish[&key].rgba(4), [0, 158, 0, 252]);
+        assert_eq!(pixel(&h, 5, 5)[0], initial - 15);
     }
 
     #[test]

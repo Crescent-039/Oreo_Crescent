@@ -35,19 +35,24 @@ fn fs_basin(input:VertexOutput)->FragOutput {
     if wet<0.02 || tactical_a_raw_at(input.position.xy)<127u {discard;}
     if connected_water(input) || covered_color(input).a<0.999 {discard;}
     // The swash is already animated by the main water pass.
-    if shore_at(ocean_position(input)).x<0.28 {discard;}
-    let axis=vec2f(cell.x-cell.y,cell.x+cell.y);
+    let plane=ocean_position(input);
+    if shore_at(plane).x<0.28 {discard;}
+    // The bowl follows the underlying slope. Its free surface is level:
+    // changing a TMP ramp must not put a bend in a reflected streak.
+    let axis=vec2f(plane.x-plane.y,plane.x+plane.y);
     let t=geo.drift.z;
     let wind_speed=0.035+0.10*geo.plants.z+0.056*geo.air.x;
-    let line=vec2f(axis.x*0.047,axis.y*0.215)+geo.drift.xy;
-    let swell=sea_tex(line-vec2f(0.018,t*wind_speed),0.64);
-    let ripple=sea_tex(line*1.67+vec2f(-0.031,0.46)*t*wind_speed,0.92);
+    let cloud=sea_tex(axis*0.041+geo.drift.xy*0.53,1.26);
+    let line=axis*vec2f(0.075,0.197)+geo.drift.xy+(cloud.rg-0.5)*0.091;
+    let swell=sea_tex(line-vec2f(0.018,t*wind_speed),0.78);
+    let ripple=sea_tex(line*vec2f(2.03,1.51)+vec2f(-0.031,0.46)*t*wind_speed,1.06);
     let grad=(swell.rg-0.5)+0.53*(ripple.rg-0.5);
     let streak=dot(grad,vec2f(-0.66,1.12));
-    let glint=smoothstep(0.10,0.34,streak);
+    let glint=smoothstep(0.117,0.38,streak)*(0.46+0.54*cloud.b);
     let sky=smoothstep(0.20,0.88,0.74*swell.b+0.26*ripple.b);
-    let drops=rain_rings(cell,t)*(1.-geo.air.z);
-    let light=mix(vec3f(0.175,0.22,0.235),vec3f(0.49,0.595,0.625),sky);
+    let drops=rain_rings(plane,t)*(1.-geo.air.z);
+    let light=mix(vec3f(0.145,0.226,0.238),vec3f(0.43,0.56,0.59),sky)
+        *(0.72+0.49*cloud.b);
     let spec=saturate(glint*0.61+drops*0.76);
     let surface=mix(light,vec3f(0.91,0.935,0.91),spec);
     let weight=wet*(0.22+0.094*sky+0.43*spec)*geo.detail.x;

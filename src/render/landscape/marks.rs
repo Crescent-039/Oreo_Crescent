@@ -153,7 +153,6 @@ impl History {
         self.budget = MAX_STAMPS;
         self.begin_axles(frame);
         self.shells.trim(frame);
-        self.paint_pending(wash);
         for c in contacts.take(MAX_DRAWN) {
             match c {
                 Contact::Wheels(id, coord) if style.tracks => {
@@ -168,12 +167,14 @@ impl History {
                         // A matching flame can outlive the spatial grace period.
                         self.masked.insert(id);
                     } else if !self.effects.contains(&id) || (fire && frame % 45 == 0) {
-                        self.stamp(Brush::fallback(id, coord, fire), frame, wash);
+                        self.queue(Brush::fallback(id, coord, fire), frame);
                     }
                 }
                 _ => {}
             }
         }
+        // Also spread large groups of pure art contacts over draws.
+        self.paint_pending(wash);
         self.masked.retain(|id| self.next.contains(id));
         std::mem::swap(&mut self.effects, &mut self.next);
     }

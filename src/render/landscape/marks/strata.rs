@@ -131,7 +131,13 @@ pub(super) fn add(
         old.deposit(add, rolling);
         return old;
     }
-    let group = piles.entry(index).or_insert_with(|| vec![old]);
+    let group = piles.entry(index).or_insert_with(|| {
+        // A new pile starts with two different lifetimes. Avoid growing
+        // every one-element allocation during an overlapping barrage.
+        let mut pair = Vec::with_capacity(2);
+        pair.push(old);
+        pair
+    });
     let mut top = if let Some(i) = group.iter().position(same) {
         group.remove(i)
     } else {
