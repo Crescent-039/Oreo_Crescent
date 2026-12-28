@@ -3,7 +3,7 @@
 //! A transient hit must not clear a permanent scar or preserve an expiring one.
 use super::damage::{Aging, FOREVER};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Layer {
     pub ink: [u8; 4],
     pub film: [u8; 4],

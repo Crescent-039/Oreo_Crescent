@@ -9,6 +9,10 @@ use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD as BASE64};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+mod packed;
+
+const SURFACE_VERSION: u8 = 2;
+
 #[derive(Serialize, Deserialize)]
 struct Saved {
     v: u8,
@@ -28,8 +32,8 @@ struct Record {
     extra: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expires: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    mixed: Vec<(u16, Vec<Layer>)>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    mixed: String,
     last: Option<u32>,
 }
 
@@ -92,21 +96,14 @@ impl History {
                     extra: film.map(|q| encode(q.data.as_slice())),
                     expires,
                     last: clock.and_then(|c| c.last),
-                    mixed: clock
-                        .map(|a| {
-                            a.piles
-                                .iter()
-                                .map(|(&idx, group)| (idx, group.clone()))
-                                .collect()
-                        })
-                        .unwrap_or_default(),
+                    mixed: clock.map(|a| packed::pack(&a.piles)).unwrap_or_default(),
                 })
             })
             .collect();
         let mut noted: Vec<_> = self.shells.latest.iter().map(|(k, v)| (*k, *v)).collect();
         noted.sort_unstable_by_key(|&(p, f)| (f, p));
         let state = Saved {
-            v: 1,
+            v: SURFACE_VERSION,
             size: self.size,
             frame: self.frame,
             pages,
@@ -130,7 +127,7 @@ impl History {
     ) -> Result<()> {
         let src: Saved = serde_json::from_str(data)?;
         ensure!(
-            src.v == 1 && src.size == self.size,
+            src.v == SURFACE_VERSION && src.size == self.size,
             "wrong surface version or size"
         );
         let mut h = Self::new(cells);
@@ -158,6 +155,7 @@ impl History {
             let extra = r.extra.as_deref().map(picture).transpose()?;
             let mut age = Aging {
                 last: r.last.map(|t| t.min(h.frame)),
+                piles: packed::unpack(&r.mixed)?,
                 ..Default::default()
             };
             if let Some(text) = r.expires {
@@ -167,17 +165,6 @@ impl History {
                     *slot = u32::from_le_bytes(a.try_into().unwrap());
                 }
                 age.deadlines = Some(deadlines);
-            }
-            for (id, stack) in r.mixed {
-                ensure!(
-                    usize::from(id) < PIXELS
-                        && (2..=super::strata::MAX_LAYERS).contains(&stack.len())
-                        && !age.piles.contains_key(&id)
-                        && stack.iter().all(|v| !v.empty())
-                        && stack.iter().filter(|v| !v.timed()).count() <= 2,
-                    "invalid surface overlap"
-                );
-                age.piles.insert(id, stack);
             }
             let mut timers = Timers::default();
             for i in 0..PIXELS {
@@ -335,7 +322,10 @@ mod tests {
             film: [0; 4],
             until: 0,
         };
-        invalid.pages[0].mixed = vec![(0, vec![forged; super::super::strata::MAX_LAYERS])];
+        invalid.pages[0].mixed = packed::pack(&BTreeMap::from([(
+            0,
+            vec![forged; super::super::strata::MAX_LAYERS],
+        )]));
         assert!(
             bad.recover(&serde_json::to_string(&invalid).unwrap(), size, &disabled)
                 .is_err()
