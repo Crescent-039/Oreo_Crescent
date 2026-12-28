@@ -26,6 +26,33 @@ fn existing(image: &content::Image, choices: Value, mode: &str) -> Result<Produc
 }
 
 #[test]
+fn edits_in_the_extended_grid_are_bounded_by_the_individual_layer() -> Result<()> {
+    let s = json!({"version":1,"name":"Large","players":2,"size":[504,504],
+        "starts":[[491,513],[533,513]],"homeOre":false});
+    let (bytes, _) = generate(&s)?;
+    let image = image_with(bytes)?;
+    let mut q = json!({"region":[975,508,36,14],"changes":{
+        "objects":[{"kind":"tree","type":"TREE03","at":[986,514]}]}});
+    let patch = existing(&image, q.clone(), "patch")?;
+    let decoded = MapFile::from_bytes(&patch.bytes)?;
+    assert!(
+        decoded
+            .terrain_objects
+            .iter()
+            .any(|p| (p.rx, p.ry) == (986, 514))
+    );
+    q["changes"]["objects"][0]["at"] = json!([1002, 514]);
+    let err = existing(&image, q, "patch")
+        .err()
+        .context("accepted a tree that aliases another row")?;
+    assert!(format!("{err:#}").contains("cannot be encoded"), "{err:#}");
+    Region([990, 509, 34, 30]).validate()?;
+    assert!(Region([990, 509, 35, 30]).validate().is_err());
+    assert!(Region([16, 16, 300, 300]).validate().is_err());
+    Ok(())
+}
+
+#[test]
 fn regional_writer_keeps_raw_extensions_cross_links_and_crlf() -> Result<()> {
     let (bytes, _) = generate(&example())?;
     let mut bytes = String::from_utf8(bytes)?.replace("\n", "\r\n").into_bytes();

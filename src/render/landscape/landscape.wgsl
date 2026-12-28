@@ -2,7 +2,14 @@
 struct SurfaceParams {
     detail: vec4f, // contribution, reciprocal scale, variation, gravel
     climate: vec4f, // snow, moisture, biome, contact samples/cell
-    drift: vec4f,
+    drift: vec4f, // noise offset, committed seconds, position in year
+    plants:vec4f, // forest, understory, breeze, gust
+    air:vec4f, // storm front, precipitation, snowflakes, cloud
+    sky:vec4f, // night, horizon, autumn, winter
+    sea:vec4f, // current speed, reflection, aquatic life, erosion
+    options:vec4f, // spring, summer, splash count, seasonal palette
+    homes:array<vec4f,8>,
+    splashes:array<vec4f,24>,
 };
 @group(2) @binding(1) var geo_field: texture_2d_array<f32>;
 @group(2) @binding(2) var geo_material: texture_2d_array<f32>;
@@ -88,6 +95,16 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     let puddles=smoothstep(0.85,1.25,rain-0.56*slope+cloud*0.39+speck*0.29);
     albedo*=1.0-0.19*rain*rain;
     albedo=mix(albedo,vec3f(0.34,0.43,0.50)+0.18*soil.rgb,puddles*0.76);
+    if geo.sea.w>0. || geo.options.w>0. {
+        // The generated, walkable sand LAT is also a continuous dirt trail.
+        let trail=1.-smoothstep(0.13,0.43,edges.b+0.28*speck);
+        let exposed=saturate(trail*geo.sea.w*1.45)*(1.-beach);
+        let clay=mix(vec3f(0.64,0.48,0.295),soil.rgb,0.61)*(0.98+speck*0.47+0.23*cloud);
+        albedo=mix(albedo,clay*(1.-0.25*rain),exposed);
+        let change=(1.-soil_mask)*(1.-rock_mask)*(1.-exposed)*geo.options.w;
+        albedo*=mix(vec3f(1.),vec3f(1.24,0.935,0.79),change*geo.sky.z);
+        albedo*=mix(vec3f(1.),vec3f(0.91,1.12,1.07),change*geo.options.x);
+    }
     let snow_albedo=frost.rgb*(1.0+0.05*cloud+scattered*0.055);
     albedo=mix(albedo,snow_albedo,snow);
     if coast < 3.0 && tidal_kind(kind) {
@@ -132,7 +149,17 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     if kind==2u {
         let relief=clamp(0.37+luma*1.04,0.31,1.19);
         let cap=smoothstep(0.44,0.80,luma+speck*0.19)*saturate(climate.x*1.32);
-        let cliff=mix(stone.rgb*relief,snow_albedo*min(relief,1.0),cap);
+        let wall=vec2f(absolute.x-absolute.y,absolute.x+absolute.y);
+        let face=textureSampleLevel(geo_material,geo_sampler,
+            wall*vec2f(0.084,0.238)+seed+warp*0.031,2,lod+0.28);
+        let sediment=wall.y*2.75+wall.x*0.49+cloud*1.07+stone.a*0.39;
+        let ledge=fract(sediment);
+        let joint=1.-smoothstep(0.03,0.26,abs(ledge-0.18));
+        let lip=1.-smoothstep(0.02,0.24,abs(ledge-0.48));
+        let strata=mix(stone.rgb,face.rgb,0.49)*mix(vec3f(0.69,0.66,0.59),vec3f(1.12,1.075,1.07),face.a)
+                    *(1.-joint*0.22+lip*0.147);
+        let cliff=mix(mix(stone.rgb,strata,geo.sea.w)*relief,
+                      snow_albedo*min(relief,1.),saturate(cap+lip*geo.sea.w*snow*0.36));
         albedo=mix(mix(cliff,art,0.19),albedo,background);
     } else if kind==7u {
         let rut=select(0.0,1.0,art.r>art.g)-0.55*smoothstep(0.48,0.76,luma);
@@ -146,7 +173,10 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
         let edge=smoothstep(-1.30,0.15,signed.y+speck*0.85+cloud*0.47);
         let stripe=smoothstep(0.57,0.81,luma);
         let dust=snow*(0.05+0.32*edge*edge)*(1.0-0.8*stripe);
-        let paved=mix(art*(1.0-0.17*rain*rain),snow_albedo,dust);
+        let eroded=geo.sea.w*smoothstep(0.33,0.73,edge*0.51+speck*0.58+0.33*stone.a+0.28*scattered);
+        let chips=geo.sea.w*(1.-stripe)*smoothstep(0.41,0.69,speck*0.55+cloud*0.32+scattered*0.61+0.22);
+        let grit=mix(art,soil.rgb,saturate(0.66*eroded+chips*0.36));
+        let paved=mix(grit*(1.0-0.17*rain*rain),snow_albedo,dust);
         let terminal=smoothstep(0.045,0.361,shape.b*(1.0+speck*0.48+0.24*scattered));
         albedo=mix(paved,albedo,max(turf,terminal));
     } else if (input.fx_flags >> 24u)!=0u {

@@ -137,12 +137,26 @@ impl Lab {
         }
     }
 
-    fn open_base(&mut self, refinery: Option<Cell>) -> Result<(Cell, u64, Cell)> {
+    fn open_base(
+        &mut self,
+        power: Option<Cell>,
+        refinery: Option<Cell>,
+    ) -> Result<(Cell, u64, Cell)> {
         let home = self.deploy()?;
+        let near_home = |point: Cell| {
+            std::array::from_fn(|i| {
+                point[i].clamp(home[i].saturating_sub(9), home[i].saturating_add(9))
+            })
+        };
+        let (power, refinery) = if let Some(coast) = power {
+            (Some(near_home(coast)), refinery.map(near_home))
+        } else {
+            (power, refinery)
+        };
         self.stage = "power";
         self.build(
             self.side.power,
-            [home[0].saturating_sub(5), home[1].saturating_sub(3)],
+            power.unwrap_or([home[0].saturating_sub(5), home[1].saturating_sub(3)]),
         )?;
         self.stage = "refinery";
         let (id, at) = self.build(
@@ -183,7 +197,7 @@ impl Lab {
     pub(super) fn mine(&mut self, near: Option<Cell>, requested: Option<Cell>) -> Result<()> {
         let ty = self.side.miner.context("no truck for this side")?;
         let old = self.own(ty)?;
-        let (_, processor, origin) = self.open_base(near)?;
+        let (_, processor, origin) = self.open_base(None, near)?;
         self.stage = "miner";
         let id = loop {
             if let Some(n) = self.own(ty)?.into_iter().find(|n| !old.contains(n)) {
@@ -267,11 +281,98 @@ impl Lab {
             .is_some_and(|t| t.land_type == LandType::Water.as_index())
     }
 
-    pub(super) fn shipyard(&mut self, near: Option<Cell>, to: Cell, ship: &str) -> Result<()> {
+    /// Optional start from an unmodified skirmish map. Follow each held
+    /// factory identity onto the field, using no preplaced demolition units.
+    pub(super) fn mobilize(
+        &mut self,
+        build: &[String],
+        unit: &str,
+        start: Cell,
+        gun: &str,
+        gun_at: Cell,
+    ) -> Result<(u64, u64)> {
+        self.check_cell(start)?;
+        self.check_cell(gun_at)?;
+        let (home, _, _) = self.open_base(None, None)?;
+        self.stage = "prerequisites";
+        for name in build {
+            self.build(name, home)?;
+        }
+        let mut pair = [0; 2];
+        for (index, (name, to, label)) in [
+            (gun, gun_at, "gunApproach"),
+            (unit, start, "columnApproach"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            self.stage = "train";
+            let id = self.queue(name, ProductionCategory::Vehicle)?;
+            pair[index] = id;
+            while self.active(id).is_err() {
+                self.wait(1)?;
+            }
+            self.ground(id)?;
+            self.stage = label;
+            // An exiting vehicle first has to clear its own factory.
+            let factory_exit = cell(self.active(id)?);
+            for _ in 0..150 {
+                if square_distance(cell(self.active(id)?), factory_exit) >= 9 {
+                    break;
+                }
+                self.wait(1)?;
+            }
+            self.travel(id, to, label)?;
+        }
+        ensure!(
+            cell(self.active(pair[0])?) == gun_at,
+            "shooter left its firing position"
+        );
+        Ok((pair[1], pair[0]))
+    }
+
+    fn shore_survey(&mut self, survey: &Survey) -> Result<()> {
+        self.stage = "barracks";
+        self.check_cell(survey.to)?;
+        let base = self.actor(self.side.base, None)?;
+        let (facility, _) = self.build(&survey.facility, cell(self.active(base)?))?;
+        self.stage = "recruit";
+        let queued = self.room.frame;
+        let id = self.queue(&survey.unit, ProductionCategory::Infantry)?;
+        while self.active(id).is_err() {
+            self.wait(1)?;
+        }
+        self.ground(id)?;
+        self.wait(24)?;
+        let origin = cell(self.active(id)?);
+        self.evidence["recon"] = json!({"barracks":facility,"type":survey.unit,
+            "queuedFrame":queued,"id":id,"spawn":origin,"frame":self.room.frame});
+        self.stage = "survey";
+        if origin != survey.to {
+            self.travel(id, survey.to, "coast")?;
+        }
+        // Allow the normal sight update at the destination before planning the yard.
+        self.wait(3)?;
+        self.active(id)?;
+        Ok(())
+    }
+
+    pub(super) fn shipyard(
+        &mut self,
+        near: Option<Cell>,
+        to: Cell,
+        ship: &str,
+        survey: Option<&Survey>,
+    ) -> Result<()> {
         self.stage = "seaTarget";
         self.check_cell(to)?;
         ensure!(self.water(to), "the exit destination is not open water");
-        let (home, _, _) = self.open_base(None)?;
+        // Grow towards the selected shoreline, not always towards the same
+        // compass point. All sites still pass the player's visibility test.
+        let (home, _, _) = self.open_base(near, near)?;
+        if let Some(s) = survey {
+            self.shore_survey(s)?;
+        }
         if self.side.country == "Yuri" && ship.eq_ignore_ascii_case("BSUB") {
             self.stage = "radar";
             self.build("NAPSIS", [home[0], home[1].saturating_sub(5)])?;

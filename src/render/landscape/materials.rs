@@ -22,7 +22,7 @@ fn rand(x: i32, y: i32, seed: u32) -> f32 {
 }
 
 /// Tileable noise. All sampling cycles divide a texture side exactly.
-fn noise(x: u32, y: u32, step: u32, seed: u32) -> f32 {
+pub(super) fn noise(x: u32, y: u32, step: u32, seed: u32) -> f32 {
     let period = SIZE / step;
     let px = (x / step) % period;
     let py = (y / step) % period;
@@ -287,7 +287,7 @@ pub(super) fn sea(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureVi
     texture.create_view(&Default::default())
 }
 
-fn minify(data: &mut Vec<u8>, side: usize) {
+pub(super) fn minify(data: &mut Vec<u8>, side: usize) {
     let half = side / 2;
     for y in 0..half {
         for x in 0..half {

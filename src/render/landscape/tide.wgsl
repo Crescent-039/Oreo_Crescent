@@ -115,8 +115,11 @@ fn moving_water(p:vec2f, b:vec4f, cell:vec2f, sight:bool) -> vec3f {
     let swell=sea_tex(xy*vec2f(0.043,0.109)+geo.drift.xy+vec2f(t*0.009,t*0.043),0.0);
     let gust=sea_tex(xy*vec2f(0.087,0.187)-geo.drift.xy+vec2f(-t*0.032,t*0.063)+swell.bb*0.028,0.25);
     let crosswind=sea_tex(vec2f(xy.x*0.179+xy.y*0.041,xy.y*0.34-xy.x*0.056)+vec2f(t*0.081,-t*0.075),0.62);
-    let wind_speed=0.70+0.43*open+0.49*geo.climate.y;
-    let grad=((swell.rg-0.5)*0.62+(gust.rg-0.5)*0.47+(crosswind.rg-0.5)*0.31)*wind_speed;
+    let wind_speed=0.70+0.43*open+0.49*geo.climate.y+geo.plants.z*0.28+geo.air.x*0.61;
+    var current=vec4f(0.5);
+    if geo.sea.x!=0. {current=river_swirl(p,t);}
+    let grad=((swell.rg-0.5)*0.62+(gust.rg-0.5)*0.47+(crosswind.rg-0.5)*0.31
+        +(current.rg-0.5)*0.72*abs(geo.sea.x))*wind_speed;
     let sun=clamp(dot(grad,vec2f(-0.46,1.0)),-0.6,0.6);
     let rough=0.5+sun;
     let streaks=smoothstep(0.57,0.98,rough)*smoothstep(0.32,0.88,swell.b+gust.b*0.30);
@@ -147,24 +150,40 @@ fn moving_water(p:vec2f, b:vec4f, cell:vec2f, sight:bool) -> vec3f {
         let coral=mix(vec3f(0.09,0.22,0.19),vec3f(0.32,0.18,0.19),smoothstep(0.45,0.68,b.z)*open);
         let caps=smoothstep(0.46,0.70,reef.b+0.25*ridges.b-0.42*reef.a);
         floor_color=mix(floor_color,coral*(0.52+caps*0.97)+vec3f(0.31,0.36,0.32)*caps*reef.g,coverage_reef);
+        if geo.sea.z>0. {
+            let sway=vec2f(0.057*sin(t*1.64+p.y*5.),0.045*cos(t+p.x*7.));
+            let stem=sea_tex((bed+sway*0.46)*vec2f(1.5,0.41),0.61).a;
+            let grass=smoothstep(0.55,0.79,ridges.a*0.60+reef.b*0.39+stem*0.31);
+            floor_color=mix(floor_color,vec3f(0.10,0.32,0.18)*(0.38+stem),grass*geo.sea.z);
+        }
         let refracted=sea_tex(bed/7.44+grad*0.023+vec2f(t*0.005,t*0.012),0.5).a;
         let focus=1.0-smoothstep(0.00,0.12,abs(refracted+0.35*ridges.a-0.27));
         let shelf=1.0-smoothstep(0.0,0.97,deep);
         col=mix(col,floor_color,shelf*(0.41+0.19*shoal));
         col+=shelf*focus*(0.031+0.06*gust.b)*vec3f(0.76,1.0,0.85);
     }
+    if geo.sea.z>0. {
+        let fish=river_fish(p+grad*0.023,deep,geo.sea.z,t);
+        col=mix(col,vec3f(0.045,0.107,0.128),fish*0.58);
+    }
+    col+=vec3f(0.048,0.079,0.081)*(current.b-0.5)*abs(geo.sea.x);
     col+=vec3f(0.60,0.89,1.0)*(0.096*sun+(0.112*streaks+0.34*glint)*shafts);
     col+=vec3f(0.038,0.058,0.086)*(ripples.b-0.5)*(0.47+open*0.53);
     // Breaking fronts arrive from the channel, fragment and vanish at the
     // swash line, instead of tracing a constantly glowing parallel outline.
     let wash=saturate((0.024-b.x)*4.8)*(1.0-smoothstep(0.34,1.51,-b.x));
-    let phase=-b.x*6.32+t*2.63+(b.z-0.5)*2.14+1.68*gust.b+0.93*swell.b;
+    let phase=-b.x*6.32+t*2.63+sin(t*1.63)*geo.air.x+(b.z-0.5)*2.14+1.68*gust.b+0.93*swell.b;
     let crest=1.0-smoothstep(0.024,0.23,abs(fract(phase*0.159155)-0.5));
     let bubbles=clamp(0.18+1.18*crosswind.b-0.74*gust.a+0.83*sun,0.0,1.0);
     let broken=smoothstep(0.36,0.79,b.y*0.38+gust.b*0.38+crosswind.b*0.37);
-    let foam=wash*crest*crest*bubbles*broken*(0.48+open*1.32);
+    let foam=wash*crest*crest*bubbles*broken*(0.48+open*1.32+geo.air.x*1.34+0.61*abs(geo.sea.x));
     let white=mix(vec3f(0.79,0.89,0.78),vec3f(0.40,0.68,1.0),open);
     col=mix(col,white,saturate(foam));
+    if geo.air.y>0.0 {col+=rain_rings(p,t)*vec3f(0.21,0.28,0.33);}
+    if sight && geo.options.z>0. {
+        let impact=water_contact(cell,swell.b);
+        col=mix(col,vec3f(0.83,0.91,1.),saturate(impact));
+    }
     // Velocity-dependent V fronts travel independently from the present
     // hull. Turbulence disperses into the underlying water, never onto land.
     if sight && textureDimensions(geo_waves).x>1u {
@@ -175,7 +194,8 @@ fn moving_water(p:vec2f, b:vec4f, cell:vec2f, sight:bool) -> vec3f {
             let broken_front=smoothstep(0.14,0.88,spume.b*0.91+crosswind.b*0.49-0.78*spume.a+sun);
             let churn=smoothstep(0.32,0.78,spume.g*0.64+gust.b*0.64-0.46*crosswind.a+0.52*sun);
             col*=1.0-0.62*wake.g-0.21*wake.a;
-            let trail=wake.r*(0.21+0.96*broken_front)+wake.b*(0.28+0.73*churn);
+            let pileup=wash*min(1.,wake.r+wake.b)*bubbles*(0.75+crest*0.45);
+            let trail=wake.r*(0.21+0.96*broken_front)+wake.b*(0.28+0.73*churn)+pileup;
             let froth=mix(vec3f(0.29,0.58,0.80),vec3f(0.88,0.97,1.0),broken_front);
             col=mix(col,froth,saturate(trail));
         }

@@ -7,6 +7,12 @@ use crate::render::batch::{
 pub(super) struct Pipelines {
     pub(super) ground: wgpu::RenderPipeline,
     pub(super) water: wgpu::RenderPipeline,
+    pub(super) shade: wgpu::RenderPipeline,
+    pub(super) crown: wgpu::RenderPipeline,
+    pub(super) sky: wgpu::RenderPipeline,
+    pub(super) precipitation: wgpu::RenderPipeline,
+    pub(super) reflect: wgpu::RenderPipeline,
+    pub(super) record: wgpu::RenderPipeline,
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     pub(super) mask: Option<wgpu::RenderPipeline>,
 }
@@ -20,7 +26,15 @@ fn shader_source() -> String {
             "\n",
             include_str!("landscape.wgsl"),
             "\n",
-            include_str!("tide.wgsl")
+            include_str!("tide.wgsl"),
+            "\n",
+            include_str!("river.wgsl"),
+            "\n",
+            include_str!("atmosphere.wgsl"),
+            "\n",
+            include_str!("canopy.wgsl"),
+            "\n",
+            include_str!("mirror.wgsl")
         )
     );
     crate::render::tactical_shader::world_source(&text)
@@ -38,7 +52,20 @@ fn terrain_and_water_validate_as_one_shader_module() {
     )
     .validate(&module)
     .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
-    for name in ["vs_tide", "fs_tide", "fs_tide_mask", "fs_landscape"] {
+    for name in [
+        "vs_tide",
+        "fs_tide",
+        "fs_tide_mask",
+        "fs_landscape",
+        "vs_crown",
+        "vs_branch_shadow",
+        "fs_crown",
+        "vs_sky",
+        "fs_sky",
+        "fs_weather",
+        "fs_reflection",
+        "fs_mirror_record",
+    ] {
         assert!(
             module.entry_points.iter().any(|entry| entry.name == name),
             "{name}"
@@ -72,6 +99,7 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
             tex(7, wgpu::TextureViewDimension::D2),
             tex(8, wgpu::TextureViewDimension::D2),
             tex(9, wgpu::TextureViewDimension::D2),
+            tex(10, wgpu::TextureViewDimension::D2Array),
             wgpu::BindGroupLayoutEntry {
                 binding: 4,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -80,7 +108,7 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
             },
             wgpu::BindGroupLayoutEntry {
                 binding: 5,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -131,23 +159,120 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
                     compilation_options: Default::default(),
                 }),
                 primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(!water),
-                    depth_compare: Some(if water {
-                        wgpu::CompareFunction::Equal
-                    } else {
-                        wgpu::CompareFunction::LessEqual
-                    }),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
+                depth_stencil: (fragment != "fs_mirror_record").then_some(
+                    wgpu::DepthStencilState {
+                        format: wgpu::TextureFormat::Depth32Float,
+                        depth_write_enabled: Some(!water),
+                        depth_compare: Some(if fragment == "fs_crown" {
+                            wgpu::CompareFunction::LessEqual
+                        } else if vertex == "vs_sky" {
+                            wgpu::CompareFunction::Always
+                        } else if water {
+                            wgpu::CompareFunction::Equal
+                        } else {
+                            wgpu::CompareFunction::LessEqual
+                        }),
+                        stencil: wgpu::StencilState::default(),
+                        bias: wgpu::DepthBiasState::default(),
+                    },
+                ),
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
             })
         };
     let blend = Some(wgpu::BlendState::ALPHA_BLENDING);
+    let botanical = |label, vertex| {
+        make(
+            label,
+            &pipeline_layout,
+            vertex,
+            "fs_crown",
+            batch.target_format(),
+            true,
+            blend,
+        )
+    };
+    let crown = botanical("Seasonal canopy", "vs_crown");
+    let shade = botanical("Tree shadows", "vs_branch_shadow");
+    let precipitation = make(
+        "Rain and snow",
+        &pipeline_layout,
+        "vs_sky",
+        "fs_weather",
+        batch.target_format(),
+        true,
+        blend,
+    );
+    let product = wgpu::BlendState {
+        color: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Dst,
+            dst_factor: wgpu::BlendFactor::Zero,
+            operation: wgpu::BlendOperation::Add,
+        },
+        alpha: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Zero,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        },
+    };
+    let sky = make(
+        "Daylight and cloud shade",
+        &pipeline_layout,
+        "vs_sky",
+        "fs_sky",
+        batch.target_format(),
+        true,
+        Some(product),
+    );
+    let mirror_layout = |record: bool| {
+        let mut entries = vec![tex(1, wgpu::TextureViewDimension::D2)];
+        entries[0].visibility = wgpu::ShaderStages::FRAGMENT;
+        if record {
+            entries.push(wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            });
+        }
+        let sources = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Landscape mirror"),
+            entries: &entries,
+        });
+        device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Landscape mirror sources"),
+            bind_group_layouts: &[
+                Some(batch.camera_bind_group_layout()),
+                Some(batch.zdepth_texture_layout()),
+                Some(&layout),
+                Some(&sources),
+            ],
+            immediate_size: 0,
+        })
+    };
+    let record = make(
+        "Record landscape reflections",
+        &mirror_layout(true),
+        "vs_sky",
+        "fs_mirror_record",
+        wgpu::TextureFormat::Rgba8Unorm,
+        true,
+        None,
+    );
+    let reflect = make(
+        "Reflect at water depth",
+        &mirror_layout(false),
+        "vs_tide",
+        "fs_reflection",
+        batch.target_format(),
+        true,
+        blend,
+    );
     let ground = make(
         "Landscape terrain",
         &pipeline_layout,
@@ -191,6 +316,12 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
     Pipelines {
         ground,
         water,
+        shade,
+        crown,
+        sky,
+        precipitation,
+        record,
+        reflect,
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         mask,
     }
@@ -199,7 +330,7 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
 pub(super) fn bind(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
-    views: [&wgpu::TextureView; 8],
+    views: [&wgpu::TextureView; 9],
     uniform: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -226,6 +357,7 @@ pub(super) fn bind(
             entry(7, wgpu::BindingResource::TextureView(views[5])),
             entry(8, wgpu::BindingResource::TextureView(views[6])),
             entry(9, wgpu::BindingResource::TextureView(views[7])),
+            entry(10, wgpu::BindingResource::TextureView(views[8])),
         ],
     })
 }

@@ -22,6 +22,16 @@ struct Scout {
     to: Cell,
 }
 
+// Optional reconnaissance trained on-site, separate from moving an
+// existing map unit before deploying the construction yard.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Survey {
+    facility: String,
+    unit: String,
+    to: Cell,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum TrialKind {
@@ -39,6 +49,7 @@ enum TrialKind {
         to: Cell,
         ship: Option<String>,
         scout: Option<Scout>,
+        survey: Option<Survey>,
     },
     Bridge {
         unit: Option<String>,
@@ -48,6 +59,7 @@ enum TrialKind {
         gun: String,
         #[serde(rename = "gunAt")]
         gun_at: Option<Cell>,
+        mobilize: Option<Vec<String>>,
     },
 }
 
@@ -140,6 +152,33 @@ impl Case {
                     .all(|&n| n < 4096),
                 "invalid scout cells"
             );
+        }
+        if let TrialKind::Shipyard {
+            survey: Some(s), ..
+        } = &trial
+        {
+            content::ident(&s.facility)?;
+            content::ident(&s.unit)?;
+            ensure!(s.to.iter().all(|&n| n < 4096), "invalid survey cell");
+        }
+        if let TrialKind::Bridge {
+            mobilize: Some(build),
+            from,
+            gun_at,
+            unit,
+            ..
+        } = &trial
+        {
+            ensure!(
+                (1..=6).contains(&build.len())
+                    && from.is_some()
+                    && gun_at.is_some()
+                    && unit.is_some(),
+                "mobilize requires 1..6 prerequisite buildings and explicit unit, from and gunAt"
+            );
+            for id in build {
+                content::ident(id)?;
+            }
         }
         ensure!(
             !matches!(trial, TrialKind::Mine { .. }) || side.miner.is_some(),
@@ -299,6 +338,7 @@ impl Lab {
                 to,
                 ship,
                 scout,
+                survey,
             } => {
                 if let Some(s) = scout {
                     self.stage = "scout";
@@ -306,7 +346,12 @@ impl Lab {
                     self.ground(id)?;
                     self.travel(id, s.to, "scouting")?;
                 }
-                self.shipyard(*near, *to, ship.as_deref().unwrap_or(self.side.ship))
+                self.shipyard(
+                    *near,
+                    *to,
+                    ship.as_deref().unwrap_or(self.side.ship),
+                    survey.as_ref(),
+                )
             }
             TrialKind::Move { unit, from, to } => {
                 self.stage = "select";
@@ -323,11 +368,24 @@ impl Lab {
                 at,
                 gun,
                 gun_at,
+                mobilize,
             } => {
                 self.stage = "select";
-                let id = self.actor(unit.as_deref().unwrap_or(self.side.mcv), *from)?;
+                let (id, fire) = if let Some(build) = mobilize {
+                    self.mobilize(
+                        build,
+                        unit.as_deref().context("unit")?,
+                        from.context("from")?,
+                        gun,
+                        gun_at.context("gunAt")?,
+                    )?
+                } else {
+                    (
+                        self.actor(unit.as_deref().unwrap_or(self.side.mcv), *from)?,
+                        self.actor(gun, *gun_at)?,
+                    )
+                };
                 self.ground(id)?;
-                let fire = self.actor(gun, *gun_at)?;
                 ensure!(fire != id, "choose a separate shooter");
                 self.bridge(id, *to, *at, fire)
             }
@@ -454,14 +512,20 @@ mod tests {
         for bad in [
             json!({"kind":"mine","country":"Yuri"}),
             json!({"kind":"shipyard"}),
+            json!({"kind":"shipyard","to":[22,33],"survey":{"unit":"ADOG","facility":"GAPILE","to":[4096,12]}}),
+            json!({"kind":"shipyard","to":[22,33],"survey":{"unit":"ADOG","facility":"../other","to":[33,12]}}),
             json!({"kind":"move","to":[45,12],"frames":15001}),
             json!({"kind":"bridge","at":[55,12],"to":[75,12]}),
+            json!({"kind":"bridge","at":[55,12],"to":[75,12],"gun":"HTNK","mobilize":["NAWEAP"]}),
             json!({"kind":"move","to":[45,12],"skipFog":true}),
             json!({"kind":"move","to":[5000,12]}),
             json!({"kind":"move","to":[45,12],"unit":"../other"}),
         ] {
             assert!(Case::parse(&bad).is_err(), "{bad}");
         }
+        Case::parse(
+            &json!({"kind":"shipyard","to":[22,33],"survey":{"unit":"ADOG","facility":"GAPILE","to":[33,12]}}),
+        )?;
         assert_eq!(
             Case::parse(&json!({"kind":"mine","country":"Russia"}))?
                 .side

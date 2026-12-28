@@ -26,6 +26,12 @@ impl Slots {
         }
     }
 
+    fn location(&self, [x, y]: Key) -> Key {
+        let [u, v, active, _] = self.entries[(y * self.width + x) as usize];
+        debug_assert_ne!(active, 0);
+        [u.into(), v.into()]
+    }
+
     fn assign(&mut self, [x, y]: Key, active: bool) -> Option<Key> {
         let entry = &mut self.entries[(y * self.width + x) as usize];
         let [a, b, present, _] = *entry;
@@ -139,6 +145,7 @@ pub(in crate::render::landscape) struct Atlas {
     ink: wgpu::Texture,
     slots: Slots,
     budget: Budget,
+    band: Vec<u8>,
 }
 
 impl Atlas {
@@ -154,6 +161,7 @@ impl Atlas {
             ink: dummy,
             slots: Slots::new([0, 0], 0),
             budget: Budget::default(),
+            band: Vec::new(),
         }
     }
 
@@ -216,20 +224,54 @@ impl Atlas {
                 self.bytes()
             );
         }
+        // Group adjacent *physical* pages, independent of world distance.
+        // Long wakes typically refresh every tile in a slot row. One write
+        // per run avoids many small driver calls without touching a clean gap.
+        for &key in &history.dirty {
+            self.slots.assign(key, true);
+        }
+        let location = |key: &Key| self.slots.location(*key);
+        history.dirty.sort_unstable_by_key(|key| {
+            let [x, y] = location(key);
+            (y, x)
+        });
         let mut writes = 0;
-        for key in history.dirty.drain(..) {
-            let physical = self.slots.assign(key, true).unwrap();
-            let page = history.pages.get_mut(&key).unwrap();
+        const ROW: usize = PAGE as usize * 4;
+        for group in history.dirty.chunk_by(|a, b| {
+            let [x, y] = location(a);
+            [x + 1, y] == location(b)
+        }) {
+            let origin = location(&group[0]).map(|v| v * PAGE);
+            let pixels = if group.len() == 1 {
+                let page = history.pages.get_mut(&group[0]).unwrap();
+                page.changed = false;
+                page.data.as_slice()
+            } else {
+                let pitch = ROW * group.len();
+                self.band.resize(pitch * PAGE as usize, 0);
+                for (i, key) in group.iter().enumerate() {
+                    let page = history.pages.get_mut(key).unwrap();
+                    page.changed = false;
+                    for (src, dst) in page
+                        .data
+                        .chunks_exact(ROW)
+                        .zip(self.band.chunks_exact_mut(pitch))
+                    {
+                        dst[i * ROW..(i + 1) * ROW].copy_from_slice(src);
+                    }
+                }
+                self.band.as_slice()
+            };
             upload(
                 queue,
                 &self.ink,
-                physical.map(|v| v * PAGE),
-                [PAGE, PAGE],
-                page.data.as_slice(),
+                origin,
+                [PAGE * group.len() as u32, PAGE],
+                pixels,
             );
-            page.changed = false;
             writes += 1;
         }
+        history.dirty.clear();
         let rows = &mut self.slots.rows;
         if rows.start < rows.end {
             let w = self.slots.width;

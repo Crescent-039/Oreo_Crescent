@@ -558,7 +558,8 @@ pub(super) fn dispatch_draw_passes(
             renderer.batch_renderer.camera_uniform()._pad <= 0.5
                 && data.terrain.iter().any(|t| t.draw_state.fx_flags & (FX_TERRAIN_WATER | FX_TERRAIN_WATER_EDGES) != 0)
         });
-    let ground_only = ground_only || tidal.is_some();
+    let water_in_view = tidal.is_some();
+    let ground_only = ground_only || water_in_view;
     let ground = GroundFrame {
         terrain: data.terrain,
         smudge: data.smudge,
@@ -774,6 +775,13 @@ pub(super) fn dispatch_draw_passes(
             .keep(renderer.gpu.device(), encoder);
         pass = begin_main_load_pass(encoder, view, &world_depth);
         pass.set_scissor_rect(tac_x, tac_y, tac_w, tac_h);
+    }
+
+    if let Some(atlas) = match_state.match_presentation.tile_atlas.as_ref()
+        && let Some(surface) = &atlas.landscape
+        && let Some(tiles) = pool.get("terrain")
+    {
+        surface.draw_vegetation(&mut pass, &renderer.batch_renderer, &atlas.zdepth_bind_group, tiles);
     }
 
     let bracket_tex = match_state
@@ -1314,6 +1322,13 @@ pub(super) fn dispatch_draw_passes(
         }
     }
 
+    if let Some(atlas) = match_state.match_presentation.tile_atlas.as_ref()
+        && let Some(surface) = &atlas.landscape
+        && let Some(tiles) = pool.get("terrain")
+    {
+        surface.finish_world(encoder, view, &world_depth, &renderer.batch_renderer,
+            &atlas.zdepth_bind_group, tiles, [tac_x, tac_y, tac_w, tac_h], water_in_view);
+    }
     if let Some(probe) = visual.as_deref_mut() {
         probe.scene(renderer.gpu.device(), encoder, "lit", view.texture());
     }

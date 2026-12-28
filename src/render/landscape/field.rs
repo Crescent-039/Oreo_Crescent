@@ -8,6 +8,7 @@ use crate::rules::terrain_rules::LandType;
 
 // Values are shared with landscape.wgsl. No "special" terrain is repainted
 // simply because its gameplay land type happens to be Clear.
+mod habitat;
 const PRESERVE: u8 = 0;
 const GROUND: u8 = 1;
 const ROCK: u8 = 2;
@@ -25,6 +26,8 @@ struct GroundSample {
     rough: u8,
     vegetation: u8,
     mapped: bool,
+    blocked: bool,
+    bridge: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -116,6 +119,13 @@ fn classify(c: &ResolvedTerrainCell, ids: &TileIds, water: WaterTiles, name: &st
         rough,
         vegetation,
         mapped: true,
+        // A low deck keeps the original water or sand tile underneath.
+        // Save a separate exclusion, without cutting the flow field in half.
+        bridge: c.has_bridge_deck || c.bridge_layer.is_some() || c.is_wood_bridge_repair_tile,
+        blocked: c.terrain_object_occupation.is_some()
+            || c.overlay_blocks
+            || is(LandType::Tiberium)
+            || is(LandType::Wall),
     }
 }
 
@@ -339,7 +349,20 @@ fn project(data: &mut [u8], cells: &[GroundSample], w: usize) {
     }
 }
 
-pub(super) fn build(terrain: &ResolvedTerrainGrid, theater: &TheaterData) -> Vec<u8> {
+/// The fourth plane is only sampled by opted-in flow and plants.
+pub(super) fn planes(style: &super::Surface) -> u32 {
+    if style.current == 0 && style.forest == 0 && style.understory == 0 {
+        3
+    } else {
+        4
+    }
+}
+
+pub(super) fn build(
+    terrain: &ResolvedTerrainGrid,
+    theater: &TheaterData,
+    style: &super::Surface,
+) -> Vec<u8> {
     let ids = TileIds::resolve(theater);
     let water = WaterTiles {
         open: theater.water_surface_tiles(),
@@ -390,6 +413,9 @@ pub(super) fn build(terrain: &ResolvedTerrainGrid, theater: &TheaterData) -> Vec
         margins[i * 4..i * 4 + 4].copy_from_slice(&[coast[i], roads[i], c.vegetation, natural[i]]);
     }
     project(&mut data, &cells, w);
+    if planes(style) == 4 {
+        habitat::extend(&mut data, &cells, &coast, &roads, w, style);
+    }
     log::info!(
         "Landscape map {w}x{h} [protected,ground,rock,road,shore,water,paved,dirt] {counts:?}"
     );

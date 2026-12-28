@@ -25,6 +25,8 @@ pub enum Weather {
     #[default]
     Clear,
     Rain,
+    Storm,
+    Blizzard,
     Snow,
     Seasons,
 }
@@ -62,6 +64,19 @@ pub struct Surface {
     pub tracks: bool,
     pub scars: bool,
     pub layers: Layers,
+    // Rendering only. Leave legacy authored terrain byte-identical when zero.
+    pub forest: u8,
+    pub understory: u8,
+    pub wind: u8,
+    pub gusts: u8,
+    pub clouds: u8,
+    pub reflections: u8,
+    pub life: u8,
+    pub wear: u8,
+    pub precipitation: u8,
+    pub current: i8,
+    pub day_cycle: u32,
+    pub season_offset: u8,
 }
 
 impl Default for Surface {
@@ -80,6 +95,18 @@ impl Default for Surface {
             tracks: true,
             scars: true,
             layers: Layers::default(),
+            forest: 0,
+            understory: 0,
+            wind: 0,
+            gusts: 0,
+            clouds: 0,
+            reflections: 0,
+            life: 0,
+            wear: 0,
+            precipitation: 0,
+            current: 0,
+            day_cycle: 0,
+            season_offset: 0,
         }
     }
 }
@@ -94,11 +121,26 @@ impl Surface {
             self.gravel,
             self.moisture,
             self.snow.unwrap_or(0),
+            self.forest,
+            self.understory,
+            self.wind,
+            self.gusts,
+            self.clouds,
+            self.reflections,
+            self.life,
+            self.wear,
+            self.precipitation,
         ]
         .into_iter()
         .any(|v| v > 100)
         {
-            return Err("strength, variation, gravel, snow and moisture must be within 0..100");
+            return Err("terrain percentages must be within 0..100");
+        }
+        if !(-100..=100).contains(&self.current) || self.season_offset > 3 {
+            return Err("current must be -100..100 and seasonOffset must be 0..3");
+        }
+        if self.day_cycle != 0 && !(240..=216000).contains(&self.day_cycle) {
+            return Err("dayCycle must be zero or 240..216000 simulation frames");
         }
         if !(20..=400).contains(&self.scale) {
             return Err("scale must be within 20..400 percent");
@@ -161,6 +203,8 @@ impl Surface {
             v.weather = match name.to_ascii_lowercase().as_str() {
                 "clear" => Weather::Clear,
                 "rain" => Weather::Rain,
+                "storm" => Weather::Storm,
+                "blizzard" => Weather::Blizzard,
                 "snow" => Weather::Snow,
                 "seasons" => Weather::Seasons,
                 _ => return Err("unknown terrain weather"),
@@ -180,6 +224,18 @@ impl Surface {
         number!("Gravel", v.gravel);
         number!("Moisture", v.moisture);
         number!("Period", v.period);
+        number!("Forest", v.forest);
+        number!("Understory", v.understory);
+        number!("Wind", v.wind);
+        number!("Gusts", v.gusts);
+        number!("Clouds", v.clouds);
+        number!("Reflections", v.reflections);
+        number!("Life", v.life);
+        number!("Wear", v.wear);
+        number!("Precipitation", v.precipitation);
+        number!("Current", v.current);
+        number!("DayCycle", v.day_cycle);
+        number!("SeasonOffset", v.season_offset);
         if let Some(n) = string("Snow") {
             v.snow = Some(n.parse().map_err(|_| "invalid terrain Snow")?);
         }
@@ -207,6 +263,24 @@ impl Surface {
         );
         if let Some(n) = self.snow {
             let _ = writeln!(s, "Snow={n}");
+        }
+        for (key, value) in [
+            ("Forest", i64::from(self.forest)),
+            ("Understory", i64::from(self.understory)),
+            ("Wind", i64::from(self.wind)),
+            ("Gusts", i64::from(self.gusts)),
+            ("Clouds", i64::from(self.clouds)),
+            ("Reflections", i64::from(self.reflections)),
+            ("Life", i64::from(self.life)),
+            ("Wear", i64::from(self.wear)),
+            ("Precipitation", i64::from(self.precipitation)),
+            ("Current", i64::from(self.current)),
+            ("DayCycle", i64::from(self.day_cycle)),
+            ("SeasonOffset", i64::from(self.season_offset)),
+        ] {
+            if value != 0 {
+                let _ = writeln!(s, "{key}={value}");
+            }
         }
         for (k, name) in DDS_KEYS.into_iter().zip(self.layers.ordered()) {
             if let Some(name) = name {
@@ -238,6 +312,12 @@ mod tests {
                 ..Surface::default()
             };
             s.layers.snow = Some("Snow_1.dds".into());
+            s.wind = 70;
+            s.forest = 30;
+            s.gusts = 98;
+            s.season_offset = 1;
+            s.current = -75;
+            s.day_cycle = 2400;
             let text = s.section().unwrap();
             assert_eq!(
                 Surface::parse(&IniFile::from_str(&text)).unwrap(),
@@ -260,6 +340,12 @@ mod tests {
             "Snow=101",
             "Period=0",
             "Weather=typo",
+            "Gusts=101",
+            "Forest=256",
+            "Current=-101",
+            "DayCycle=31",
+            "SeasonOffset=4",
+            "Wind=-3",
             "BaseDDS=../bad.dds",
             "SoilDDS=D:/outside.dds",
             "RockDDS=é.dds",

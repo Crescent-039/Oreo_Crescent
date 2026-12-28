@@ -213,7 +213,7 @@ impl<'a> Source<'a> {
                 continue;
             }
             let key = number_key(parts(line)?.0)?;
-            ensure!(key < 1_000_000, "unsupported [Terrain] coordinate");
+            ensure!(key < 1_024_000, "unsupported [Terrain] coordinate");
             let p = [(key % 1000) as u16, (key / 1000) as u16];
             if let Some(change) = edit.remove(&p) {
                 if let Some(name) = change {
@@ -227,6 +227,10 @@ impl<'a> Source<'a> {
             }
         }
         for ([x, y], name) in edit {
+            ensure!(
+                x < 1000 && y < 1024,
+                "unencodable [Terrain] coordinate {x},{y}"
+            );
             let name = name.context("missing [Terrain] row to remove")?;
             self.line(
                 &mut out,
@@ -322,6 +326,18 @@ impl<'a> Source<'a> {
                         | "soildds"
                         | "rockdds"
                         | "snowdds"
+                        | "forest"
+                        | "understory"
+                        | "wind"
+                        | "gusts"
+                        | "clouds"
+                        | "reflections"
+                        | "life"
+                        | "wear"
+                        | "precipitation"
+                        | "current"
+                        | "daycycle"
+                        | "seasonoffset"
                 ),
                 "cannot safely replace unknown [{SECTION}] key {key}"
             );
@@ -429,7 +445,7 @@ fn encode_cells(map: &MapFile) -> Vec<u8> {
     buf
 }
 
-pub(super) fn admit(bytes: &[u8], map: &MapFile, surface_only: bool) -> Result<()> {
+pub(super) fn admit(bytes: &[u8], map: &MapFile) -> Result<()> {
     Source::parse(bytes)?;
     ensure!(
         map.basic.new_ini_format == Some(4)
@@ -439,19 +455,16 @@ pub(super) fn admit(bytes: &[u8], map: &MapFile, surface_only: bool) -> Result<(
                 .read_bool("MultiplayerOnly", false),
         "local edits require an unwrapped NewINIFormat=4 multiplayer map"
     );
-    // Surface edits never rewrite any radix-1000 object coordinates.
-    let side = if surface_only {
-        vera20k_core::map::landscape::MAX_GRID_SIDE
-    } else {
-        999
-    };
+    // Tile and entity coordinates are separate. Limit the only new radix-1000
+    // writes (trees) at their encoder, rather than rejecting the entire map.
+    let side = vera20k_core::map::landscape::MAX_GRID_SIDE;
     ensure!(
         u64::from(map.header.width) + u64::from(map.header.height) <= u64::from(side)
             && map.cells.len() == map.iso_map_pack_lookups.len(),
         "unsupported grid width or non-canonical tile coordinate"
     );
     ensure!(
-        map.cells.len() <= if surface_only { 524_288 } else { 262_144 }
+        map.cells.len() <= 524_288
             && map.overlays.len() <= 262_144
             && map.terrain_objects.len() <= 65536
             && map.entities.len() <= 32768,

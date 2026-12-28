@@ -134,4 +134,24 @@ fn exact_page_seams_growth_reuse_and_reclamation() {
     assert!(atlas.flush(&mut h, &queue, 24140).1);
     assert_eq!(atlas.bytes(), 4);
     assert_eq!(sample(&atlas, &probes), [zero; 6]);
+    // One row-sized batch per group of eight, plus a page table write.
+    let mut row = Vec::new();
+    for i in 0..64 {
+        let x = i * 64 + 6;
+        h.pixel(x, 7, [i as u8 + 1, 0, 0, 255]);
+        row.push([x as f32 + 0.5, 7.5, 0., 0.]);
+    }
+    assert_eq!(atlas.flush(&mut h, &queue, 24200), (9, true));
+    let sampled = sample(&atlas, &row);
+    for (i, value) in sampled.iter().enumerate() {
+        assert!((value[0] * 255. - (i + 1) as f32).abs() < 0.001);
+    }
+    // A clean page between two dirty ones is never overwritten.
+    for i in [2, 4] {
+        h.pixel(i * 64 + 6, 7, [0, 255, 0, 0]);
+    }
+    assert_eq!(atlas.flush(&mut h, &queue, 24201), (2, false));
+    let edited = sample(&atlas, &row);
+    assert_eq!(edited[3], sampled[3]);
+    assert_eq!(edited[4][1], 1.);
 }

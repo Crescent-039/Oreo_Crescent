@@ -567,6 +567,41 @@ impl Grid {
             .all(|row| (row - 1..=row + 1).all(&test))
     }
 
+    /// Predict local building room on this physical terrain. Recompile and
+    /// remeasure before accepting: starts affect clearings and ore deposits.
+    pub(super) fn more_space(&self, at: Point, limit: u16) -> Option<Point> {
+        let [x, y] = at;
+        let mut choices = Vec::new();
+        for step in 1..=limit {
+            for [dx, dy] in [[1i16, 0], [-1, 0], [0, 1], [0, -1]] {
+                let p = [
+                    x.saturating_add_signed(dx * step as i16),
+                    y.saturating_add_signed(dy * step as i16),
+                ];
+                let Ok(k) = self.index(p) else { continue };
+                let site = self.cells[k];
+                if !(site.build
+                    && site.walk
+                    && self.room(k, |j| self.cells[j].build && self.cells[j].z == site.z))
+                {
+                    continue;
+                }
+                let mut room = 0;
+                for b in p[1].saturating_sub(9)..=p[1] + 9 {
+                    for a in p[0].saturating_sub(9)..=p[0] + 9 {
+                        if usize::from(a) >= self.side || usize::from(b) >= self.side {
+                            continue;
+                        }
+                        let c = self.cells[usize::from(b) * self.side + usize::from(a)];
+                        room += usize::from(c.build && c.z == site.z);
+                    }
+                }
+                choices.push((room, std::cmp::Reverse(step), p));
+            }
+        }
+        choices.into_iter().max().map(|(_, _, p)| p)
+    }
+
     pub(super) fn report(&self, starts: &[Point], limits: &Limits) -> Result<Value> {
         let mut issues = Vec::new();
         let mut slots = Vec::new();

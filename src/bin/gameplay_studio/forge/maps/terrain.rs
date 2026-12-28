@@ -3,6 +3,7 @@
 use super::*;
 use vera20k_core::map::lat::{LatConfig, SlopeFixupConfig, apply_load_recalc_sweeps};
 
+mod features;
 mod landform;
 mod relief;
 pub(super) use landform::Landform;
@@ -89,8 +90,13 @@ fn paint_all(
         op: 0,
         decks: BTreeSet::new(),
     };
+    let features = features::Features::build(
+        board.map,
+        procedural.map_or(&[], |(_, f)| f.features.as_slice()),
+        seed,
+    )?;
     if let Some((s, form)) = procedural {
-        board.channel(s, form)?;
+        board.channel(s, form, &features)?;
     }
     for (i, patch) in terrain.iter().enumerate() {
         board.op += 1;
@@ -103,7 +109,7 @@ fn paint_all(
         board.road(road).with_context(|| format!("roads[{i}]"))?;
     }
     if let Some((s, form)) = procedural {
-        board.highlands(s, form)?;
+        board.highlands(s, form, &features)?;
     }
     // Match the authored-map loader, including slope smoothing. Every
     // painted tile was validated above. The emitted cells are checked again.

@@ -432,6 +432,40 @@ fn physical_landscape_roundtrips_and_connects() -> Result<()> {
 }
 
 #[test]
+#[ignore = "needs stock digital game data via OREO_FORGE_TEST_DATA"]
+fn emerald_preserves_gameplay_and_positions_across_seasons() -> Result<()> {
+    let dir = std::path::PathBuf::from(std::env::var("OREO_FORGE_TEST_DATA")?);
+    let mut spec = describe()["examples"]["emerald"].clone();
+    let (original, r) = generate_with_data(&spec, Some(&dir))?;
+    assert_eq!(r["starts"].as_array().unwrap().len(), 6);
+    assert_eq!(r["routes"].as_array().unwrap().len(), 15);
+    assert_eq!(r["economy"]["oreSpread"], 0);
+    assert!(
+        r["paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v["bridgeCells"].as_u64().unwrap_or(0) > 0)
+            .count()
+            == 3
+    );
+    assert_eq!(r["surface"]["forest"], 30);
+    spec["surface"] = json!({"weather":"blizzard","gusts":100,"wind":80,"current":-75,"forest":55});
+    let (weather, next) = generate_with_data(&spec, Some(&dir))?;
+    for key in ["terrain", "starts", "routes", "paths", "economy", "items"] {
+        assert_eq!(r[key], next[key], "{key}");
+    }
+    assert_ne!(original, weather);
+    let prefix = |map: &[u8]| map.windows(13).position(|w| w == b"[OreoTerrain]").unwrap();
+    assert_eq!(original[..prefix(&original)], weather[..prefix(&weather)]);
+    assert_eq!(
+        analyze_with_data(&weather, Some(&dir))?["surface"],
+        next["surface"]
+    );
+    Ok(())
+}
+
+#[test]
 fn studio_accepts_interior_up_to_the_extended_diamond() {
     let mut spec = describe()["examples"]["watershed"].clone();
     for n in [224, 300, 504, 505, 1024] {

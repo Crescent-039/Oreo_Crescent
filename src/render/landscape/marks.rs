@@ -20,6 +20,7 @@ pub(crate) enum Contact {
     Wheels(u64, [i32; 2]),
     Wake(u64, [i32; 2]),
     Blast(u64, [i32; 2]),
+    Splash(u64, [i32; 2]),
     Fire(u64, [i32; 2]),
 }
 

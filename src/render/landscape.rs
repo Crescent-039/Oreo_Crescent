@@ -1,9 +1,12 @@
 //! Optional world-space surface composition, before palette lighting and shroud.
 //! Ground classes stay fixed to the authored geography. Live TMP coverage,
 //! elevation, Z, bridges, damage decals and water remain authoritative.
+mod atmosphere;
+mod canopy;
 mod field;
 mod marks;
 mod materials;
+mod mirror;
 mod pipeline;
 
 #[cfg(all(test, tests_render_a_r))]
@@ -69,14 +72,14 @@ fn climate(s: &Surface, frame: u32) -> WeatherState {
     let rise = |v: f32| v * v * (3.0 - 2.0 * v);
     let (snow, wet) = match s.weather {
         Weather::Clear => (snow, wet),
-        Weather::Snow => (snow + (100.0 - snow) * rise(p.min(1.0)), wet * 0.8),
-        Weather::Rain => {
+        Weather::Snow | Weather::Blizzard => (snow + (100.0 - snow) * rise(p.min(1.0)), wet * 0.8),
+        Weather::Rain | Weather::Storm => {
             let v = rise(p.min(1.0));
             (snow * (1.0 - v), wet + (100.0 - wet) * v)
         }
         Weather::Seasons => {
             // Late summer, wet autumn, snow cover, spring thaw.
-            let phase = (frame % s.period) as f32 * 4.0 / s.period as f32;
+            let phase = atmosphere::phase(s, frame);
             let seasons = [
                 (snow * 0.15, wet * 0.45),
                 (snow * 0.25, wet.max(84.0)),
@@ -128,7 +131,9 @@ pub(crate) struct Landscape {
     constants: wgpu::Buffer,
     weather: WeatherState,
     device: wgpu::Device,
-    base_views: [wgpu::TextureView; 4],
+    base_views: [wgpu::TextureView; 5],
+    sky: atmosphere::WeatherFrame,
+    mirror: mirror::Mirror,
     atlas: marks::Atlas,
     wake_atlas: marks::Atlas,
     wakes: marks::Wakes,
@@ -158,10 +163,13 @@ impl Landscape {
         let style = profile.recipe;
         let size = [terrain.width() as u32, terrain.height() as u32];
 
+        let vegetation = style.forest != 0 || style.understory != 0;
+        let planes = field::planes(&style);
         if size.contains(&0)
             || size.into_iter().max().unwrap_or(0) > u32::from(crate::map::landscape::MAX_GRID_SIDE)
             || size[0].max(size[1]).max(materials::SIZE) > device.limits().max_texture_dimension_2d
-            || device.limits().max_texture_array_layers < 4
+            || (vegetation && device.limits().max_texture_dimension_2d < canopy::SIZE)
+            || device.limits().max_texture_array_layers < planes
         {
             log::warn!("OreoTerrain skipped: projected field {size:?} outside device limits");
             return None;
@@ -181,10 +189,15 @@ impl Landscape {
         let field_size = wgpu::Extent3d {
             width: size[0],
             height: size[1],
-            depth_or_array_layers: 3,
+            depth_or_array_layers: planes,
         };
         let map = texture("Landscape heights and signed distances", field_size);
-        let data = field::build(terrain, theater);
+        let data = field::build(terrain, theater, &style);
+        log::info!(
+            "Landscape controls: {} planes, {} bytes, canopy={vegetation}",
+            planes,
+            data.len()
+        );
         queue.write_texture(
             map.as_image_copy(),
             &data,
@@ -195,6 +208,7 @@ impl Landscape {
             },
             field_size,
         );
+        drop(data);
         let mut marks = marks::History::new(size);
         let atlas = marks::Atlas::new(device, &mut marks);
         let mut wakes = marks::Wakes::new(size);
@@ -203,7 +217,7 @@ impl Landscape {
         let weather = climate(&style, 0);
         let constants = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Landscape weather"),
-            size: 48,
+            size: (atmosphere::FLOATS * 4) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -227,6 +241,7 @@ impl Landscape {
             map.create_view(&Default::default()),
             material,
             materials::sea(device, queue),
+            canopy::texture(device, queue, vegetation),
         ];
         let bindings = Self::bind(
             device,
@@ -246,6 +261,8 @@ impl Landscape {
         );
         Some(Self {
             style,
+            sky: Default::default(),
+            mirror: Default::default(),
             pipeline,
             bindings,
             constants,
@@ -265,7 +282,7 @@ impl Landscape {
     fn bind(
         device: &wgpu::Device,
         pipeline: &pipeline::Pipelines,
-        views: &[wgpu::TextureView; 4],
+        views: &[wgpu::TextureView; 5],
         atlas: &marks::Atlas,
         wake_atlas: &marks::Atlas,
         constants: &wgpu::Buffer,
@@ -276,7 +293,7 @@ impl Landscape {
             device,
             &pipeline.ground.get_bind_group_layout(2),
             [
-                &views[0], &views[1], &views[2], &ink, &table, &foam, &waves, &views[3],
+                &views[0], &views[1], &views[2], &ink, &table, &foam, &waves, &views[3], &views[4],
             ],
             constants,
         )
@@ -299,17 +316,19 @@ impl Landscape {
         queue: &wgpu::Queue,
         frame: u32,
         contacts: impl Iterator<Item = Contact>,
+        homes: &[[f32; 2]; 8],
     ) {
         if self.last == Some(frame) {
             return;
         }
+        self.sky.begin(frame, self.last);
         self.last = Some(frame);
         let w = climate(&self.style, frame);
         self.wakes.begin(frame);
-        let contacts = contacts.inspect(|contact| {
-            if let Contact::Wake(id, pos) = *contact {
-                self.wakes.add(id, pos, frame);
-            }
+        let contacts = contacts.inspect(|contact| match *contact {
+            Contact::Wake(id, pos) => self.wakes.add(id, pos, frame),
+            Contact::Splash(id, pos) => self.sky.impact(id, pos, frame),
+            _ => {}
         });
         if self.style.tracks || self.style.scars {
             let wash = if matches!(self.style.weather, Weather::Clear) {
@@ -337,19 +356,15 @@ impl Landscape {
             self.uploads += u64::from(uploaded);
             self.epoch = self.epoch.wrapping_add(1);
             if self.weather != w {
-                queue.write_buffer(
-                    &self.constants,
-                    0,
-                    bytemuck::cast_slice(&uniforms(&self.style, w)),
-                );
                 self.weather = w;
             }
         }
-        // Time and wake motion affect only the water overlay. They must
-        // never evict the static land, including its colored beach, from
-        // TerrainPicture. Freeze waves with the simulation.
-        let seconds = frame as f32 / 30.0;
-        queue.write_buffer(&self.constants, 40, bytemuck::bytes_of(&seconds));
+        // Animate above the terrain cache. Only changes to ground or
+        // accumulated wetness and snow should invalidate TerrainPicture.
+        let mut u = [0.; atmosphere::FLOATS];
+        u[..12].copy_from_slice(&uniforms(&self.style, w));
+        self.sky.write(&mut u, &self.style, frame, homes);
+        queue.write_buffer(&self.constants, 0, bytemuck::cast_slice(&u));
         if frame % 30 == 0 && log::log_enabled!(log::Level::Debug) {
             log::debug!(
                 "Landscape frame {frame}: marks {:?}, pages {}, snow {}, wet {}, mark bytes {}, wake bytes {}",
@@ -366,6 +381,30 @@ impl Landscape {
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     pub(super) fn mask(&self) -> Option<(&wgpu::RenderPipeline, &wgpu::BindGroup)> {
         Some((self.pipeline.mask.as_ref()?, &self.bindings))
+    }
+
+    /// The moving layer is never retained in TerrainPicture. Both sweeps
+    /// use the same culled terrain stream; roots never own simulation Z.
+    pub(crate) fn draw_vegetation<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        batch: &'a BatchRenderer,
+        atlas: &'a wgpu::BindGroup,
+        tiles: (&'a wgpu::Buffer, u32),
+    ) {
+        if (self.style.forest == 0 && self.style.understory == 0)
+            || batch.camera_uniform()._pad > 0.5
+        {
+            return;
+        }
+        pass.set_bind_group(0, batch.camera_bind_group(), &[]);
+        pass.set_bind_group(1, atlas, &[]);
+        pass.set_bind_group(2, &self.bindings, &[]);
+        pass.set_vertex_buffer(0, tiles.0.slice(..));
+        for pipeline in [&self.pipeline.shade, &self.pipeline.crown] {
+            pass.set_pipeline(pipeline);
+            pass.draw(0..6, 0..tiles.1);
+        }
     }
 
     pub(crate) fn draw_water<'a>(

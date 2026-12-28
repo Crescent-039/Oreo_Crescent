@@ -23,8 +23,8 @@ impl Region {
                 && y > 0
                 && w > 0
                 && h > 0
-                && u32::from(x) + u32::from(w) <= 1000
-                && u32::from(y) + u32::from(h) <= 1000
+                && u32::from(x) + u32::from(w) <= 1024
+                && u32::from(y) + u32::from(h) <= 1024
                 && u32::from(w) * u32::from(h) <= 65_536,
             "invalid region {:?}, use a non-empty [x,y,width,height] of at most 65536 cells",
             self.0
@@ -250,7 +250,7 @@ fn reserved(map: &MapFile, starts: &[Point]) -> Result<BTreeSet<Point>> {
             let n = key
                 .parse::<u32>()
                 .context("ambiguous CellTags coordinate")?;
-            ensure!(n < 1_000_000, "unsupported CellTags coordinate");
+            ensure!(n < 1_024_000, "unsupported CellTags coordinate");
             cells.insert([(n % 1000) as u16, (n / 1000) as u16]);
         }
     }
@@ -382,7 +382,7 @@ fn produce(
         "conflict: source map changed"
     );
     let original = MapFile::from_bytes(&bytes).context("read map")?;
-    physical::admit(&bytes, &original, mode == "surface")?;
+    physical::admit(&bytes, &original)?;
     let cap = skirmish_player_capacity(&original.ini);
     ensure!((2..=30).contains(&cap), "expected 2..30 starts");
     let starts = start_list(&original, cap as u8)?;
@@ -506,7 +506,7 @@ fn produce(
         &changes,
         stock,
     )?;
-    physical::admit(&output, &decoded, false)?;
+    physical::admit(&output, &decoded)?;
     revised.check_tiles(&decoded)?;
     layout::check_placements(&next, &decoded)?;
     ensure!(
@@ -566,8 +566,8 @@ pub(super) fn describe() -> Value {
             "limits":"1..16 trials, 1..15000 frames each (default 6000), total 96000",
             "common":"kind,country? America/Russia/Yuri,start? 0..29,frames?",
             "move":"to,unit? (default current MCV),from?","mine":"near? refinery, ore? requested cell. America/Russia.",
-            "shipyard":"near? yard, to, ship? Float naval type, scout? {unit,from?,to}",
-            "bridge":"unit?,from?,to,at (center lane),gun,gunAt? low bridges only"},
+            "shipyard":"near? coastal construction target, to, ship? Float naval type, scout? {unit,from?,to} pre-deployment, survey? {facility,unit,to} train infantry and walk to shore",
+            "bridge":"unit?,from?,to,at (center lane),gun,gunAt? low bridges only. mobilize? [1..6 building types] builds prerequisites after power and refinery, trains gun and unit then stages them at gunAt and from"},
         "examples":{
             "patch":{"map":"project/Harbor.map","region":[50,76,17,17],"changes":{"deposits":[{"at":[59,84],"radius":2,"density":6}]}},
             "decorate":{"map":"project/Harbor.map","region":[50,76,17,17],"style":"grove","count":14,"seed":321},

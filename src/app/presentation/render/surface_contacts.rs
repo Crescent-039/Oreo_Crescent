@@ -97,8 +97,11 @@ pub(super) fn update(
         }
         let floor =
             crate::util::lepton::ground_height_leptons(cell.level, cell.slope_type, x, y).ok()?;
+        let water = cell.land_type == crate::rules::terrain_rules::LandType::Water.as_index();
+        if water && matches!(contact, Contact::Blast(..)) {
+            return touches_ground(z, floor).then_some(Contact::Splash(id, [x, y]));
+        }
         if let Some((entity, kind)) = mover {
-            let water = cell.land_type == crate::rules::terrain_rules::LandType::Water.as_index();
             if water {
                 let rules = &rt.resources.rules;
                 let object = sim.interner().object_type(entity.type_ref(), rules)?;
@@ -114,7 +117,11 @@ pub(super) fn update(
         }
         touches_ground(z, floor).then_some(contact)
     });
-    surface.update(queue, sim.session().binary_frame(), contacts);
+    let homes = std::array::from_fn(|i| {
+        let (x, y) = sim.session().waypoint_cell(i as i32).unwrap_or((0, 0));
+        [f32::from(x), f32::from(y)]
+    });
+    surface.update(queue, sim.session().binary_frame(), contacts, &homes);
     // Leave the animation in the simulation and replace only the stock
     // moving-ship rings where a visible churn trail is actually present.
     // Keep custom wakes, underwater effects and separate impact splashes.

@@ -9,11 +9,13 @@ const BIOMES: [(&str, &str, &str); 5] = [
     ("badlands", "风蚀荒原", "干燥黄土与红褐色碎石"),
     ("volcanic", "熔岩山地", "冷却玄武岩和不规则的熔岩裂隙"),
 ];
-const WEATHER: [(&str, &str); 4] = [
+const WEATHER: [(&str, &str); 6] = [
     ("clear", "晴朗"),
     ("rain", "渐雨"),
     ("snow", "积雪"),
     ("seasons", "四季循环"),
+    ("storm", "暴风雨"),
+    ("blizzard", "暴风雪"),
 ];
 
 #[derive(Default)]
@@ -30,6 +32,7 @@ pub(in super::super) struct Composer {
     custom_rocks: Option<u64>,
     paused_surface: Option<Value>,
     paused_river: Option<Value>,
+    other_layout: Option<Box<Composer>>,
 }
 
 struct OptionRow {
@@ -40,7 +43,62 @@ struct OptionRow {
     limits: Option<(u64, u64)>,
 }
 
+impl OptionRow {
+    fn range(&self) -> Option<String> {
+        self.limits.map(|(lo, hi)| {
+            if self.key == "/surface/current" {
+                format!("−{hi} 至 {hi}")
+            } else {
+                format!("{lo} 至 {hi}")
+            }
+        })
+    }
+}
+
 impl Composer {
+    fn authored(&self) -> bool {
+        !self.existing() && self.draft["starts"].is_array()
+    }
+
+    /// Keep both drafts while switching. An authored layout has absolute
+    /// shores, start markers and route predicates that should move together.
+    fn switch_layout(d: &mut Desk) -> Result<()> {
+        ensure!(!d.composer.existing(), "已有地图仅支持更换地表。");
+        let mut next = if let Some(previous) = d.composer.other_layout.take() {
+            *previous
+        } else {
+            let draft: Value =
+                serde_json::from_str(include_str!("../../../../examples/forge/maps/emerald.json"))?;
+            let maps = arr(&d.index()["maps"]);
+            let name = (0..=maps.len())
+                .map(|n| {
+                    if n == 0 {
+                        "EmeraldValley".to_owned()
+                    } else {
+                        format!("EmeraldValley{n:02}")
+                    }
+                })
+                .find(|name| {
+                    !maps
+                        .iter()
+                        .any(|m| s(m).eq_ignore_ascii_case(&format!("{name}.map")))
+                })
+                .context("请指定新文件名。")?;
+            Self {
+                custom_trees: draft["landform"]["trees"].as_u64(),
+                custom_rocks: draft["landform"]["rocks"].as_u64(),
+                attempts: 1,
+                draft,
+                name,
+                base: d.base().into(),
+                ..Self::default()
+            }
+        };
+        next.other_layout = Some(Box::new(std::mem::take(&mut d.composer)));
+        d.composer = next;
+        Ok(())
+    }
+
     fn create(d: &Desk, existing: bool) -> Result<Self> {
         ensure!(!d.base().is_empty(), "等待项目索引完成后再试。");
         let mut draft: Value = serde_json::from_str(include_str!(
@@ -110,7 +168,9 @@ impl Composer {
             );
         }
         let mut spec = self.draft.clone();
-        spec["name"] = json!(self.name);
+        if !self.authored() {
+            spec["name"] = json!(self.name);
+        }
         spec["constraints"]["minRoutes"] =
             json!(if int(&spec["landform"]["river"]["bridges"]) == 1 {
                 1
@@ -261,10 +321,10 @@ impl Composer {
                 ),
                 (
                     "/landform/trees",
-                    "树木上限",
+                    "实体树木上限",
                     0,
                     512,
-                    "避开起点、矿区、道路和预留路径。",
+                    "会影响游戏通行。程序化林地由地表的森林覆盖控制。",
                 ),
                 (
                     "/landform/spacing",
@@ -312,7 +372,14 @@ impl Composer {
                     "河流弯幅",
                     river["bend"].to_string(),
                     "控制中心线最大偏移，以格为单位。",
-                    Some((0, 12)),
+                    Some((0, 36)),
+                );
+                add(
+                    "/landform/river/approach",
+                    "引道长度",
+                    river["approach"].as_u64().unwrap_or(11).to_string(),
+                    "从目标岸线延伸至陆地的铺装道路长度，单位为格。",
+                    Some((6, 96)),
                 );
             }
         }
@@ -325,7 +392,7 @@ impl Composer {
                 "weather",
                 "天气",
                 w.into(),
-                "点击依次切换晴朗、降雨、积雪和四季。",
+                "依次切换晴朗、降雨、积雪、四季、暴风雨与暴风雪。极端天气会增强树木摆动。",
                 None,
             );
             for (k, label, min, max, default, tip) in [
@@ -385,10 +452,105 @@ impl Composer {
                     if self.style() == "tundra" { 74 } else { 0 },
                     "起始积雪量，地形坡度会影响局部覆盖。",
                 ),
+                (
+                    "/surface/seasonOffset",
+                    "起始季节",
+                    0,
+                    3,
+                    0,
+                    "0 夏、1 秋、2 冬、3 春。配合四季循环设置起始季节。",
+                ),
+                (
+                    "/surface/forest",
+                    "林地比例",
+                    0,
+                    100,
+                    0,
+                    "可生长区域中林地的目标百分比。树木只参与绘制，启动区自动留空。",
+                ),
+                (
+                    "/surface/understory",
+                    "草灌密度",
+                    0,
+                    100,
+                    0,
+                    "控制灌木、草丛、花朵与岸边芦苇的数量，拉远镜头后简化细节。",
+                ),
+                (
+                    "/surface/wind",
+                    "常态风力",
+                    0,
+                    100,
+                    0,
+                    "持续风力会带动枝梢、波纹和云层。",
+                ),
+                (
+                    "/surface/gusts",
+                    "阵风峰值",
+                    0,
+                    100,
+                    0,
+                    "阵风沿林带移动。暴风雨和暴风雪会自动增强风力。",
+                ),
+                (
+                    "/surface/precipitation",
+                    "雨雪强度",
+                    0,
+                    100,
+                    0,
+                    "季节性降水及渐雨、积雪时的可见雨丝和雪花，极端天气下自动增强。",
+                ),
+                (
+                    "/surface/clouds",
+                    "云影浓度",
+                    0,
+                    100,
+                    0,
+                    "控制随风移动的云影。0 为关闭，极端天气保留云层。",
+                ),
+                (
+                    "/surface/dayCycle",
+                    "昼夜周期",
+                    0,
+                    216000,
+                    0,
+                    "一昼夜的模拟帧数，240 至 216000。0 关闭。与已有滤镜可叠加。",
+                ),
+                (
+                    "/surface/wear",
+                    "道路磨损",
+                    0,
+                    100,
+                    0,
+                    "加强裸石、路肩碎砾和道路的破损，保留可通行区和标线。",
+                ),
+                (
+                    "/surface/reflections",
+                    "水面倒影",
+                    0,
+                    100,
+                    0,
+                    "0 关闭，1 至 49 为四分之一边长，50 以上为半分辨率，数值越大倒影越明显。",
+                ),
+                (
+                    "/surface/life",
+                    "水下生态",
+                    0,
+                    100,
+                    0,
+                    "增加水草、鱼群和大型水生生物掠影。",
+                ),
             ] {
                 let v = spec.pointer(k).and_then(Value::as_u64).unwrap_or(default);
                 add(k, label, v.to_string(), tip, Some((min, max)));
             }
+            add(
+                "/surface/current",
+                "水流方向与速度",
+                spec["surface"]["current"].as_i64().unwrap_or(0).to_string(),
+                "取值 -100 至 100。正数顺流，负数逆流，0 仅保留风浪。",
+                Some((0, 100)),
+            );
             for (k, label, tip) in [
                 (
                     "/surface/tracks",
@@ -415,6 +577,9 @@ impl Composer {
                 );
             }
         }
+        if self.authored() {
+            rows.retain(|r| !matches!(r.key, "/players" | "/size/0" | "/size/1" | "bridges"));
+        }
         rows
     }
     fn update(&mut self, key: &str, input: &str) -> Result<()> {
@@ -424,13 +589,24 @@ impl Composer {
             .find(|v| v.key == key)
             .context("参数已失效。")?;
         let input = input.trim();
-        if let Some((lo, hi)) = row.limits {
+        if key == "/surface/current" {
+            let n = input
+                .parse::<i32>()
+                .ok()
+                .filter(|v| (-100..=100).contains(v))
+                .context("水流需要 -100 至 100 的整数。")?;
+            self.draft["surface"]["current"] = json!(n);
+        } else if let Some((lo, hi)) = row.limits {
             let n = input
                 .parse::<u64>()
                 .ok()
                 .filter(|n| (lo..=hi).contains(n))
                 .with_context(|| format!("{}需要 {lo} 到 {hi} 的整数。", row.label))?;
             match key {
+                "/surface/dayCycle" => {
+                    ensure!(n == 0 || n >= 240, "昼夜周期至少 240 帧，设为 0 可关闭。");
+                    self.draft["surface"]["dayCycle"] = json!(n);
+                }
                 "attempts" => self.attempts = n,
                 "/landform/trees" => {
                     self.custom_trees = Some(n);
@@ -532,11 +708,24 @@ impl Desk {
             "切换风格列表与可点击的参数。",
             c.params,
         );
+        if !existing {
+            p.button(
+                "land/layout",
+                if c.authored() {
+                    "返回自由布局"
+                } else {
+                    "翡翠河谷"
+                },
+                "map",
+                "切换 300 × 300 的六人地图。两条支流、三座可破坏桥梁与四季林地。两个草稿分别保留。",
+                c.authored(),
+            );
+        }
         if c.params {
             p.list("点击参数调整", "无可用参数", "请先选一种地表。");
             for v in c.rows() {
-                let desc = if let Some((min, max)) = v.limits {
-                    format!("{min} – {max}    ·    {}", v.tip)
+                let desc = if let Some(range) = v.range() {
+                    format!("{range}    ·    {}", v.tip)
                 } else {
                     v.tip.to_string()
                 };
@@ -659,12 +848,20 @@ impl Desk {
                 &c.name,
                 "点击输入新的文件名，不包含扩展名。",
             );
-            p.fact_action(
-                "land/edit//players",
-                "玩家",
-                &int(&c.draft["players"]).to_string(),
-                "点击设置玩家数量。",
-            );
+            if c.authored() {
+                p.fact(
+                    "翡翠河谷",
+                    "6 人 · 300 × 300",
+                    "起点、三座桥和港口位置与路线检查绑定。自由布局可自定义尺寸。",
+                );
+            } else {
+                p.fact_action(
+                    "land/edit//players",
+                    "玩家",
+                    &int(&c.draft["players"]).to_string(),
+                    "点击设置玩家数量。",
+                );
+            }
             p.fact_action(
                 "land/edit/attempts",
                 "候选数",
@@ -759,6 +956,12 @@ impl Studio {
                 d.composer.params = !d.composer.params;
                 w.invoke_desk_first();
             }
+            "layout" => {
+                Composer::switch_layout(d)?;
+                d.mark_dirty(w);
+                w.invoke_desk_first();
+                d.preview_terrain(w)?;
+            }
             "preview" => d.preview_terrain(w)?,
             "edit" => {
                 let row = d
@@ -770,8 +973,8 @@ impl Studio {
                 if row.limits.is_some() || arg == "name" {
                     d.composer.editing = arg.into();
                     let range = row
-                        .limits
-                        .map_or_else(String::new, |(lo, hi)| format!("\n\n范围    {lo} – {hi}"));
+                        .range()
+                        .map_or_else(String::new, |range| format!("\n\n范围    {range}"));
                     self.modal(
                         w,
                         "text",
@@ -835,6 +1038,39 @@ mod tests {
             c.request("rev1").unwrap()["spec"]["constraints"]["minRoutes"],
             1
         );
+    }
+
+    #[test]
+    fn emerald_is_an_editable_copy_with_fixed_geography() {
+        let mut d = maps();
+        d.composer = Composer::create(&d, false).unwrap();
+        d.composer.update("/players", "5").unwrap();
+        Composer::switch_layout(&mut d).unwrap();
+        let c = &mut d.composer;
+        let args = c.request("rev1").unwrap();
+        let spec: Value =
+            serde_json::from_str(include_str!("../../../../examples/forge/maps/emerald.json"))
+                .unwrap();
+        assert_eq!(args["name"], "EmeraldValley");
+        assert_eq!(args["attempts"], 1);
+        assert_eq!(args["spec"], spec);
+        for key in ["/players", "/size/1", "bridges"] {
+            assert!(c.update(key, "2").is_err());
+        }
+        c.update("/surface/current", "-65").unwrap();
+        c.update("/surface/forest", "40").unwrap();
+        assert!(c.update("/surface/current", "-101").is_err());
+        assert!(c.update("/surface/dayCycle", "29").is_err());
+        c.choose("meadow").unwrap();
+        c.update("weather", "").unwrap();
+        Composer::switch_layout(&mut d).unwrap();
+        assert_eq!(d.composer.draft["players"], 5);
+        Composer::switch_layout(&mut d).unwrap();
+        let spec = &d.composer.draft;
+        assert_eq!(spec["surface"]["weather"], "storm");
+        assert_eq!(spec["surface"]["current"], -65);
+        assert_eq!(spec["surface"]["forest"], 40);
+        assert_eq!(spec["landform"]["trees"], 0);
     }
 
     #[test]

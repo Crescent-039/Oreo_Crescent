@@ -1,0 +1,184 @@
+//! Time is always the committed simulation frame. Match pause, camera
+//! scroll, GPU refresh rate and Studio screenshot cadence are independent.
+use super::{Surface, Weather};
+use std::collections::{HashSet, VecDeque};
+const RINGS: usize = 24;
+const LIFETIME: u32 = 76;
+
+pub(super) const FLOATS: usize = 64 + RINGS * 4;
+
+pub(super) fn phase(s: &Surface, frame: u32) -> f32 {
+    let speed = if s.weather == Weather::Seasons {
+        (frame % s.period) as f32 * 4. / s.period as f32
+    } else {
+        0.
+    };
+    (speed + s.season_offset as f32) % 4.
+}
+
+fn blend(a: f32) -> f32 {
+    let p = a.clamp(0., 1.);
+    p * p * (3. - 2. * p)
+}
+
+fn year(pos: f32) -> [f32; 4] {
+    std::array::from_fn(|k| {
+        let a = (pos - k as f32).abs();
+        1. - blend(a.min(4. - a))
+    })
+}
+
+pub(super) fn active(s: &Surface) -> bool {
+    s.clouds > 0
+        || s.precipitation > 0
+        || s.day_cycle > 0
+        || matches!(s.weather, Weather::Storm | Weather::Blizzard)
+}
+
+#[derive(Default)]
+pub(super) struct WeatherFrame {
+    sources: HashSet<u64>,
+    seen: HashSet<u64>,
+    rings: VecDeque<([i32; 2], u32)>,
+}
+impl WeatherFrame {
+    pub(super) fn begin(&mut self, frame: u32, previous: Option<u32>) {
+        if previous.is_some_and(|p| frame < p || frame - p > 5) {
+            self.rings.clear();
+            self.seen.clear();
+        }
+        std::mem::swap(&mut self.seen, &mut self.sources);
+        self.seen.clear();
+        self.rings
+            .retain(|&(_, t)| frame.saturating_sub(t) < LIFETIME);
+    }
+
+    pub(super) fn impact(&mut self, id: u64, pos: [i32; 2], frame: u32) {
+        if !self.seen.insert(id) || self.sources.contains(&id) {
+            return;
+        }
+        if self.rings.len() >= RINGS {
+            self.rings.pop_front();
+        }
+        self.rings.push_back((pos, frame));
+    }
+
+    pub(super) fn write(
+        &self,
+        output: &mut [f32; FLOATS],
+        s: &Surface,
+        frame: u32,
+        homes: &[[f32; 2]; 8],
+    ) {
+        let season = phase(s, frame);
+        let [summer, autumn, winter, spring] = year(season);
+        let time = frame as f32 / 30.;
+        let pct = |v: u8| f32::from(v) / 100.;
+        let extreme = matches!(s.weather, Weather::Storm | Weather::Blizzard);
+        let gust = if extreme { 1.0 } else { pct(s.gusts) };
+        let breeze = pct(s.wind);
+        let front = 0.5 + 0.32 * (time * 0.172).sin() + 0.18 * (time * 0.333 + 1.72).sin();
+        let strength = if extreme {
+            0.95
+        } else {
+            gust * blend((front - 0.32) * 1.96)
+                * (0.30 * summer + autumn + 0.96 * winter + 0.64 * spring)
+        };
+        let snowfall = match s.weather {
+            Weather::Blizzard => 1.,
+            Weather::Snow => pct(s.precipitation),
+            Weather::Seasons => pct(s.precipitation) * winter * (0.28 + 0.72 * front),
+            _ => 0.,
+        };
+        let rain = match s.weather {
+            Weather::Storm => 1.,
+            Weather::Rain => pct(s.precipitation),
+            Weather::Seasons => {
+                pct(s.precipitation)
+                    * (spring * 0.69 + autumn + summer * 0.13)
+                    * blend((front - 0.19) * 1.8)
+            }
+            _ => 0.,
+        };
+        let sun = if s.day_cycle > 0 {
+            ((frame % s.day_cycle) as f32 * std::f32::consts::TAU / s.day_cycle as f32).cos()
+        } else {
+            1.
+        };
+        let night = blend((0.31 - sun) / 1.09);
+        let horizon = blend(1. - sun.abs() * 2.1);
+        output[10..32].copy_from_slice(&[
+            time,
+            season,
+            pct(s.forest),
+            pct(s.understory),
+            breeze,
+            gust,
+            strength,
+            rain,
+            snowfall,
+            pct(s.clouds).max(if extreme { 0.73 } else { 0.0 }),
+            night,
+            horizon,
+            autumn,
+            winter,
+            s.current as f32 / 100.,
+            pct(s.reflections),
+            pct(s.life),
+            pct(s.wear),
+            spring,
+            summer,
+            self.rings.len() as f32,
+            if s.weather == Weather::Seasons || s.season_offset != 0 {
+                1.
+            } else {
+                0.
+            },
+        ]);
+        for (i, &[x, y]) in homes.iter().enumerate() {
+            output[32 + i * 4] = x;
+            output[33 + i * 4] = y;
+        }
+        for (i, &([x, y], born)) in self.rings.iter().enumerate() {
+            let age = frame.saturating_sub(born) as f32 / LIFETIME as f32;
+            output[64 + i * 4..68 + i * 4].copy_from_slice(&[
+                x as f32 / 256.,
+                y as f32 / 256.,
+                age,
+                1. - age,
+            ]);
+        }
+    }
+}
+
+#[cfg(all(test, tests_render_a_r))]
+mod tests {
+    use super::*;
+    #[test]
+    fn seasons_loop_and_cohorts_crossfade() {
+        let s = Surface {
+            weather: Weather::Seasons,
+            period: 480,
+            ..Default::default()
+        };
+        for f in 0..480 {
+            let a = year(phase(&s, f));
+            assert!((a.iter().sum::<f32>() - 1.).abs() < 0.0001);
+            assert_eq!(a, year(phase(&s, f + 480)));
+        }
+        assert_eq!(year(phase(&s, 240)), [0., 0., 1., 0.]);
+    }
+    #[test]
+    fn splash_is_bounded_and_never_teleports() {
+        let mut w = WeatherFrame::default();
+        for id in 0..80 {
+            w.impact(id, [0, 7], 20);
+        }
+        assert_eq!(w.rings.len(), RINGS);
+        w.begin(21, Some(20));
+        w.impact(79, [4, 5], 21);
+        assert!(w.rings.iter().all(|(p, _)| *p == [0, 7]));
+        w.begin(0, Some(21));
+        assert!(w.rings.is_empty());
+    }
+}

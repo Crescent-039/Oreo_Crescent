@@ -38,6 +38,7 @@ use terrain::{Patch, Road};
 
 type Point = [u16; 2];
 const MAX_BYTES: usize = 8 << 20;
+const EMERALD: &str = include_str!("../../../../examples/forge/maps/emerald.json");
 const WATERSHED: &str = include_str!("../../../../examples/forge/maps/watershed.json");
 const RANGE: &str = include_str!("../../../../examples/forge/maps/range.json");
 const RANDOM: &str = include_str!("../../../../examples/forge/maps/random.json");
@@ -261,6 +262,23 @@ fn compile(spec: &Value, data: Option<&Path>) -> Result<(Vec<u8>, Value)> {
 }
 
 fn compile_with_stock(s: Recipe, stock: Option<&Catalog>) -> Result<(Vec<u8>, Value)> {
+    let (bytes, report) = measure_with_stock(s, stock)?;
+    require_playable(&report)?;
+    Ok((bytes, report))
+}
+
+fn require_playable(report: &Value) -> Result<()> {
+    ensure!(
+        report["ok"] == true,
+        "map constraints failed: {}",
+        report["issues"]
+    );
+    Ok(())
+}
+
+// Keep the invalid survey private. A bounded search may use it to propose
+// new starts, but export and transactions must pass the original constraints.
+fn measure_with_stock(s: Recipe, stock: Option<&Catalog>) -> Result<(Vec<u8>, Value)> {
     let mut map = initial(&s, stock)?;
     layout::populate(&mut map, &s, stock)?;
     let scenery = if let Some(form) = &s.landform {
@@ -329,11 +347,6 @@ fn compile_with_stock(s: Recipe, stock: Option<&Catalog>) -> Result<(Vec<u8>, Va
     layout::check_placements(&map, &decoded)?;
     base.check_tiles(&decoded)?;
     let mut report = inspect(&decoded, stock, &s.constraints, &bytes)?;
-    ensure!(
-        report["ok"] == true,
-        "map constraints failed: {}",
-        report["issues"]
-    );
     report["seed"] = json!(s.seed);
     report["transfers"] = json!(transfers);
     report["generator"] = json!(if s.random.is_some() {
@@ -447,10 +460,12 @@ pub(super) fn describe() -> Value {
         "random":{"mapType":"0..4","size":"0..3","hills":"0..100","water":"0..100","vegetation":"0..100","resources":"0..3","fair":"bool, optional","limits":"2..8 players. Requires --data. Excludes size, terrain, roads, starts and homeOre."},
         "landform":{"requires":"--data, 2..8 players, size 64..504, excludes random",
             "height":"0..8","erosion":"0..24 passes","wavelength":"12..80 cells","baseRadius":"8..16",
-            "river":{"size":"96..504 on both axes","width":"5..16","bend":"0..12","bridges":"1..3"},
+            "river":{"size":"96..504 on both axes","width":"5..16","bend":"0..36","bridges":"1..3","approach":"6..96"},
+            "features":{"kind":["tributary","lake","island","ridge","ravine","trail"],"path":"1..64 [rx,ry] control points. Up to 64 features","radius":"tributary 3..24, lake/island 5..64, ridge/ravine 4..72, trail 1..5"},
             "cliffs":"0..8 plateaus with opposite ramps","trees":"0..512","rocks":"0..256 TEMPERATE","spacing":"1..8"},
-        "surface":{"biome":["meadow","tundra","badlands","volcanic","coast"],"weather":["clear","rain","snow","seasons"],
-            "percent":["strength","variation","gravel","snow","moisture"],"seed":"u16, inherits map seed","scale":"20..400 percent",
+        "surface":{"biome":["meadow","tundra","badlands","volcanic","coast"],"weather":["clear","rain","snow","storm","blizzard","seasons"],
+            "dayCycle":"0 or 240..216000 frames","current":"-100..100","seasonOffset":"0 summer, 1 autumn, 2 winter, 3 spring",
+            "percent":["strength","variation","gravel","snow","moisture","forest","understory","wind","gusts","clouds","reflections","life","wear","precipitation"],"seed":"u16, inherits map seed","scale":"20..400 percent",
             "period":"240..216000 frames","tracks":"bool","scars":"bool","layers":"base, soil, rock, snow. Each is a mod-local DDS name."},
         "terrain":{"limit":128,"requires":"--data","rect":["water","pave","green","sand","rough","hill","plateau"],
             "hill":"levels 1..4","plateau":"ramps: one or more of N,E,S,W",
@@ -466,7 +481,9 @@ pub(super) fn describe() -> Value {
             "paths":"up to 32. from and to game cells. Optional sea:true for ships, maxSteps for a route budget"},
         "diagnostic":"Static planning only. Verify the actual map in simulations with the target mod and players.",
         "cartography":revision::describe(),
-        "examples":{"watershed":serde_json::from_str::<Value>(WATERSHED).unwrap_or(Value::Null),
+        "search":{"adjustStarts":"0 (fixed) or 1..12 cells. For explicit starts short of minBaseCells, try one local adjustment and rerun the original checks. Inspect attempts[].adjustments before applying."},
+        "examples":{"emerald":serde_json::from_str::<Value>(EMERALD).unwrap_or(Value::Null),
+            "watershed":serde_json::from_str::<Value>(WATERSHED).unwrap_or(Value::Null),
                     "range":serde_json::from_str::<Value>(RANGE).unwrap_or(Value::Null),
                     "harbor":serde_json::from_str::<Value>(HARBOR).unwrap_or(Value::Null),
                     "random":serde_json::from_str::<Value>(RANDOM).unwrap_or(Value::Null),
