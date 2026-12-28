@@ -2,7 +2,7 @@
 //! can create several animations (or none). A short spatial history prevents
 //! those pictures from overwriting an authored brush, including a disabled one.
 use super::{
-    History, PAGE, Page, RES,
+    History, PAGE, Page, RES, Relief,
     strata::{self, Fade, Layer, Timers},
 };
 use crate::rules::terrain_impact::{ImpactKind, TerrainImpact};
@@ -153,6 +153,32 @@ impl ImpactStyle {
         }
     }
 
+    fn expiry(self, born: u32, retention: i32) -> u32 {
+        let n = self.lifetime.unwrap_or(retention);
+        match n {
+            -1 => {
+                if retention < 0 {
+                    0
+                } else {
+                    FOREVER
+                }
+            }
+            0 => {
+                if retention < 0 {
+                    FOREVER - 1
+                } else {
+                    0
+                }
+            }
+            _ => born.saturating_add(n as u32).min(FOREVER - 2),
+        }
+    }
+
+    fn expired(self, born: u32, now: u32, retention: i32) -> bool {
+        let deadline = self.expiry(born, retention);
+        deadline != 0 && deadline <= now
+    }
+
     pub(crate) fn extent(&self) -> f32 {
         self.radius
             * if self.rubble {
@@ -194,6 +220,7 @@ pub(super) struct Shells {
     latest: HashMap<[i32; 2], u32>,
     expiry: VecDeque<([i32; 2], u32)>,
     pending: VecDeque<(Brush, u32)>,
+    last_sweep: Option<u32>,
 }
 
 impl Shells {
@@ -296,48 +323,42 @@ impl History {
     }
 
     pub(in crate::render::landscape) fn queue(&mut self, brush: Brush, frame: u32) {
-        if self.shells.pending.len() < MAX_PENDING {
-            self.shells.pending.push_back((brush, frame));
+        let s = &mut self.shells;
+        // A stationary overload can admit thousands of events on one tick.
+        // One stable compaction suffices, even if every new hit is rejected.
+        if s.pending.len() >= MAX_PENDING && s.last_sweep != Some(frame) {
+            let retention = self.retention;
+            s.pending
+                .retain(|(b, born)| !b.style.expired(*born, frame, retention));
+            s.last_sweep = Some(frame);
+        }
+        if s.pending.len() < MAX_PENDING {
+            s.pending.push_back((brush, frame));
         }
     }
 
-    pub(super) fn paint_pending(&mut self, wash: u32) {
+    pub(super) fn paint_pending(&mut self, wash: u32, terrain: Option<Relief<'_>>) {
         let mut left = TEXELS_PER_DRAW;
         while let Some(&(b, born)) = self.shells.pending.front() {
+            // A stale entry never allocates, consumes a stamp budget or
+            // delays a later stamp which may have only one frame to live.
+            if b.style.expired(born, self.frame, self.retention) {
+                self.shells.pending.pop_front();
+                continue;
+            }
             let cost = (2 * (b.style.extent() * RES as f32).ceil() as usize + 3).pow(2);
             if cost > left && left != TEXELS_PER_DRAW {
                 break;
             }
             self.shells.pending.pop_front();
-            self.stamp(b, born, wash);
+            self.stamp(b, born, wash, terrain);
             left = left.saturating_sub(cost);
         }
     }
 
-    fn expiry(&self, style: ImpactStyle, born: u32) -> u32 {
-        let n = style.lifetime.unwrap_or(self.retention);
-        match n {
-            -1 => {
-                if self.retention < 0 {
-                    0
-                } else {
-                    FOREVER
-                }
-            }
-            0 => {
-                if self.retention < 0 {
-                    FOREVER - 1
-                } else {
-                    0
-                }
-            }
-            _ => born.saturating_add(n as u32).min(FOREVER - 2),
-        }
-    }
-
-    pub(super) fn stamp(&mut self, b: Brush, born: u32, wash: u32) {
+    pub(super) fn stamp(&mut self, b: Brush, born: u32, wash: u32, terrain: Option<Relief<'_>>) {
         let style = b.style;
-        let deadline = self.expiry(style, born);
+        let deadline = style.expiry(born, self.retention);
         if deadline != 0 && deadline <= self.frame {
             return;
         }
@@ -357,11 +378,13 @@ impl History {
         let mut mask = u64::MAX;
         for j in (y - span).max(0)..=(y + span).min(self.size[1] as i32 - 1) {
             let ry = j / RES as i32;
-            if self.relief.is_some() && ry != row {
+            if let Some(grid) = terrain
+                && ry != row
+            {
                 row = ry;
                 mask = 0;
                 for rx in first..=last {
-                    if self.reached(b.xy, rx as u16, ry as u16) {
+                    if grid.reached(b.xy, rx as u16, ry as u16) {
                         mask |= 1u64 << (rx - first);
                     }
                 }
@@ -435,11 +458,8 @@ impl History {
             return;
         }
         let page = self.pages.entry(k).or_insert_with(Page::blank);
-        let mut detail = if samples.iter().any(|(_, s)| s.film != [0; 4]) {
-            Some(self.finish.entry(k).or_insert_with(Page::blank))
-        } else {
-            self.finish.get_mut(&k)
-        };
+        let mut detail = self.finish.get_mut(&k);
+        let mut added = None;
         let first = samples[0].1;
         let natural = first.natural(self.retention < 0);
         let thermal = samples
@@ -486,11 +506,17 @@ impl History {
             if result.ink != old.ink || (old.empty() && !page.changed && result.ink == [0; 4]) {
                 page.write(off, result.ink, k, &mut self.dirty);
             }
-            if result.film != old.film
-                && let Some(p) = detail.as_deref_mut()
-            {
+            // A short-lived contribution may lose to the twelve active
+            // layers. Only allocate a detail page for a surviving change.
+            if result.film != old.film {
+                let p = detail
+                    .as_deref_mut()
+                    .unwrap_or_else(|| added.get_or_insert_with(Page::blank));
                 p.write(off, result.film, k, &mut self.film_dirty);
             }
+        }
+        if let Some(p) = added {
+            self.finish.insert(k, p);
         }
     }
 
@@ -654,7 +680,7 @@ mod tests {
         h.capture(9, &s, 0, std::iter::empty());
         assert!(pixel(&h, 128, 128)[3] > centre[3]);
         let mut h = History::new([40; 2]);
-        h.stamp(brush(ImpactKind::Fire, 4112, None), 0, 0);
+        h.stamp(brush(ImpactKind::Fire, 4112, None), 0, 0, None);
         assert!(
             h.pages
                 .values()
@@ -754,6 +780,50 @@ mod tests {
     }
 
     #[test]
+    fn foundation_has_one_world_space_burn_across_pages_and_keeps_its_open_court() {
+        let mut h = History::new([16; 2]);
+        let building = |x: i32, y: i32| Brush {
+            id: 527,
+            xy: [256 * x + 128, 256 * y + 128],
+            style: ImpactStyle::wreck(true),
+        };
+        // A ring straddling two page boundaries. The centre is empty.
+        for y in 3..=5 {
+            for x in 3..=5 {
+                if (x, y) != (4, 4) {
+                    h.stamp(building(x, y), 5, 0, None);
+                }
+            }
+        }
+        let mut coal = std::collections::BTreeSet::new();
+        for j in 24..48 {
+            for i in 24..48 {
+                let key = [i / PAGE, j / PAGE];
+                let offset = (((j % PAGE) * PAGE + i % PAGE) * 4) as usize;
+                let ink = h.pages[&key].rgba(offset);
+                let film = h.finish[&key].rgba(offset);
+                if (i / RES, j / RES) == (4, 4) {
+                    if (34..38).contains(&i) && (34..38).contains(&j) {
+                        assert_eq!((ink, film), ([0; 4], [0; 4]));
+                    }
+                    continue;
+                }
+                // Re-centre a tile on this sample. Interior coverage and
+                // material must not depend on which tile contributed it.
+                let reference = stencil::Stencil::new(Brush {
+                    xy: [i, j].map(|v| v as i32 * 32 + 16),
+                    ..building(3, 3)
+                })
+                .sample(i as i32, j as i32, 0);
+                assert_eq!((ink, film), (reference.ink, reference.film));
+                assert!(ink[1] > 90 && ink[2..] == [0, 0] && film[0] > 110 && film[2] == 0);
+                coal.insert(ink[1]);
+            }
+        }
+        assert!(coal.len() > 32);
+    }
+
+    #[test]
     fn large_barrage_is_split_over_draws_and_bounded_on_the_map_edge() {
         let mut h = History::new([1024; 2]);
         let s = Surface::default();
@@ -790,6 +860,41 @@ mod tests {
         }
         assert_eq!(h.counts[1], MAX_PENDING as u64);
         assert!(h.shells.pending.is_empty());
+    }
+
+    #[test]
+    fn expired_stamps_do_not_spend_a_draw_or_keep_a_full_queue_blocked() {
+        let s = Surface {
+            retention: 1,
+            ..Default::default()
+        };
+        let mut heavy = brush(ImpactKind::Nuclear, 4112, None);
+        heavy.style.radius = 8.;
+        let mut h = History::new([48; 2]);
+        h.retention(1);
+        for _ in 0..12 {
+            h.queue(heavy, 1);
+        }
+        h.capture(1, &s, 0, std::iter::empty());
+        assert_eq!(h.counts[1], 3);
+        heavy.style.lifetime = Some(2);
+        h.queue(heavy, 2);
+        h.capture(2, &s, 0, std::iter::empty());
+        assert!(h.shells.pending.is_empty());
+        assert_eq!(h.counts[1], 4);
+        assert!(pixel(&h, 128, 128)[3] > 120);
+
+        let permanent = brush(ImpactKind::Artillery, 4112, Some(-1));
+        let mut h = History::new([48; 2]);
+        h.retention(-1);
+        h.queue(permanent, 1);
+        for _ in 1..MAX_PENDING {
+            h.queue(heavy, 1);
+        }
+        h.queue(brush(ImpactKind::Laser, 4212, Some(1)), 3);
+        assert_eq!(h.shells.pending.len(), 2);
+        assert_eq!(h.shells.pending[0].0.style.kind, ImpactKind::Artillery);
+        assert_eq!(h.shells.pending[1].0.style.kind, ImpactKind::Laser);
     }
 
     #[test]
@@ -955,6 +1060,57 @@ mod tests {
         assert!(h.masked.is_empty());
         h.capture(228, &s, 0, std::iter::once(Contact::Fire(2, [4096, 4096])));
         assert!(pixel(&h, 128, 128)[1] > 0);
+    }
+
+    #[test]
+    fn hidden_animation_does_not_repaint_or_lose_an_explicit_disable() {
+        let mut h = History::new([40; 2]);
+        let s = Surface::default();
+        h.note_shot([4096, 4096], 1);
+        let burst = [
+            Contact::Fire(41, [4096, 4096]),
+            Contact::Blast(18, [6050, 6010]),
+        ];
+        h.capture_live(1, &s, 0, burst.into_iter(), None, |_| true);
+        assert_eq!(h.counts, [0, 1, 0]);
+        for tick in [2, 45, 95, 133] {
+            h.capture_live(tick, &s, 0, std::iter::empty(), None, |id| {
+                matches!(id, 41 | 18)
+            });
+        }
+        assert!(h.shells.latest.is_empty());
+        assert_eq!(h.masked.len(), 1);
+        for tick in [135, 180] {
+            h.capture_live(tick, &s, 0, burst.into_iter(), None, |_| true);
+        }
+        assert_eq!(h.counts, [0, 1, 0]);
+        assert_eq!(pixel(&h, 128, 128), [0; 4]);
+        h.capture_live(181, &s, 0, std::iter::empty(), None, |_| false);
+        assert!(h.masked.is_empty() && h.effects.is_empty());
+        h.capture(182, &s, 0, std::iter::once(Contact::Fire(42, [4096, 4096])));
+        assert_eq!(h.counts, [0, 1, 1]);
+    }
+
+    #[test]
+    fn an_expired_tread_cannot_be_refreshed_before_a_skipped_draw() {
+        fn stroke(skip: bool) -> u8 {
+            let mut h = History::new([32; 2]);
+            let s = Surface {
+                retention: 1,
+                ..Default::default()
+            };
+            h.advance_tracks(1, &s);
+            h.touch(4, 4, [200, 0, 0, 0], [0; 4], 2, true);
+            if !skip {
+                h.capture(2, &s, 0, std::iter::empty());
+            }
+            h.advance_tracks(3, &s);
+            h.touch(4, 4, [20, 0, 0, 0], [0; 4], 4, true);
+            h.capture(3, &s, 0, std::iter::empty());
+            pixel(&h, 4, 4)[0]
+        }
+        assert_eq!(stroke(false), 22);
+        assert_eq!(stroke(true), stroke(false));
     }
 
     #[test]

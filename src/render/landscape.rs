@@ -39,6 +39,7 @@ pub(crate) struct LandscapeProfile {
     recipe: Surface,
     cover: Vec<[u32; 2]>,
     battlefield: Option<std::sync::Arc<str>>,
+    admit_initial_decals: bool,
 }
 
 impl LandscapeProfile {
@@ -60,6 +61,7 @@ pub(crate) fn restored(
     (recipe.strength != 0).then(|| LandscapeProfile {
         recipe: recipe.clone(),
         battlefield: battlefield.map(std::sync::Arc::from),
+        admit_initial_decals: false,
         cover: cover
             .iter()
             .take(usize::from(crate::map::landscape::MAX_GRID_SIDE).pow(2))
@@ -76,6 +78,7 @@ pub(crate) fn settings(ini: &IniFile) -> Option<LandscapeProfile> {
                 recipe,
                 cover: Vec::new(),
                 battlefield: None,
+                admit_initial_decals: true,
             }),
         Err(error) => {
             log::warn!("OreoTerrain disabled: {error}");
@@ -130,6 +133,14 @@ fn climate(s: &Surface, frame: u32) -> WeatherState {
         palette: [autumn, spring].map(|v| (v * 100.).round() as u8),
         snow: snow.round() as u8,
         wet: wet.round() as u8,
+    }
+}
+
+fn weathering_step(s: &Surface, w: WeatherState) -> u32 {
+    if matches!(s.weather, Weather::Clear) {
+        0
+    } else {
+        (u32::from(w.wet.max(w.snow)) * u32::from(s.weathering) + 600) / 1200
     }
 }
 
@@ -208,6 +219,7 @@ impl Landscape {
             recipe: self.style.clone(),
             cover: Vec::new(),
             battlefield: None,
+            admit_initial_decals: true,
         }
     }
 
@@ -230,6 +242,7 @@ impl Landscape {
             recipe: self.style.clone(),
             cover: self.saved_cover(),
             battlefield: self.saved_marks().map(std::sync::Arc::from),
+            admit_initial_decals: false,
         }
     }
 
@@ -318,9 +331,10 @@ impl Landscape {
             } else {
                 log::info!("Restored {} terrain mark pages", marks.page_count());
             }
-        }
-        if style.scars {
-            marks.map_relief(terrain);
+        } else if !profile.admit_initial_decals {
+            // When local history is unavailable the current simulation
+            // smudges cannot be distinguished from authored map decoration.
+            decals.get_or_init(Default::default);
         }
         let revisions = marks::Revisions::new(&marks);
         let mut wakes = marks::Wakes::new(size);
@@ -442,6 +456,8 @@ impl Landscape {
         frame: u32,
         contacts: impl Iterator<Item = Contact>,
         homes: &[[f32; 2]; 8],
+        terrain: &crate::map::resolved_terrain::ResolvedTerrainGrid,
+        animation_alive: impl Fn(u64) -> bool,
     ) {
         if let Some(cover) = &mut self.cover {
             cover.flush(queue, self.base_views[1].texture());
@@ -474,12 +490,15 @@ impl Landscape {
             _ => {}
         });
         if self.style.tracks || self.style.scars {
-            let wash = if matches!(self.style.weather, Weather::Clear) {
-                0
-            } else {
-                (u32::from(w.wet.max(w.snow)) * u32::from(self.style.weathering) + 600) / 1200
-            };
-            self.marks.capture(frame, &self.style, wash, contacts);
+            let wash = weathering_step(&self.style, w);
+            self.marks.capture_live(
+                frame,
+                &self.style,
+                wash,
+                contacts,
+                Some(marks::Relief(terrain)),
+                animation_alive,
+            );
         } else {
             contacts.for_each(drop);
         }

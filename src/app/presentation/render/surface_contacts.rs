@@ -294,7 +294,14 @@ pub(super) fn update(
         let (x, y) = sim.session().waypoint_cell(i as i32).unwrap_or((0, 0));
         [f32::from(x), f32::from(y)]
     });
-    surface.update(queue, sim.session().binary_frame(), contacts, &homes);
+    surface.update(
+        queue,
+        sim.session().binary_frame(),
+        contacts,
+        &homes,
+        terrain,
+        |id| sim.anim(id).is_some(),
+    );
     // Leave the animation in the simulation and replace only the stock
     // moving-ship rings where a visible churn trail is actually present.
     // Keep custom wakes, underwater effects and separate impact splashes.

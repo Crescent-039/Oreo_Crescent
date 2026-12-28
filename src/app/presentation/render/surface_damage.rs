@@ -124,6 +124,7 @@ pub(crate) fn observe_impacts(
                         style: ImpactStyle::wreck(true),
                     },
                     frame,
+                    terrain,
                     dry,
                 );
                 left -= 1;
@@ -181,6 +182,7 @@ pub(crate) fn observe_impacts(
                 style,
             },
             frame,
+            terrain,
             dry,
         );
         left -= 1;

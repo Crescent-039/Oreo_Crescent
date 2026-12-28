@@ -180,4 +180,22 @@ fn exact_page_seams_growth_reuse_and_reclamation() {
     assert_eq!(atlas.detail.budget.capacity, 0);
     assert_eq!(sample_layer(&atlas, &extra, true), [zero; 2]);
     assert_eq!(sample(&atlas, &extra)[1], sampled[1]);
+
+    // A rejected thirteenth coat cannot pin an empty detail page or
+    // prevent the original plane from returning all its slots.
+    let mut h = History::new([32, 32]);
+    let mut atlas = Atlas::new(&device, &mut h);
+    for t in 50..62 {
+        h.touch(3, 5, [0, 88, 0, 0], [0; 4], t, false);
+    }
+    atlas.flush(&mut h, &queue, 1);
+    assert!(h.finish.is_empty());
+    h.touch(3, 5, [0, 99, 0, 0], [12, 230, 0, 0], 5, false);
+    assert!(h.finish.is_empty() && h.film_dirty.is_empty());
+    atlas.flush(&mut h, &queue, 2);
+    h.decay(63, 0);
+    atlas.flush(&mut h, &queue, 63);
+    assert!(h.pages.is_empty() && h.finish.is_empty());
+    atlas.flush(&mut h, &queue, 249);
+    assert_eq!(atlas.bytes(), 4);
 }

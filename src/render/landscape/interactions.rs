@@ -20,7 +20,13 @@ impl Landscape {
         }
     }
 
-    pub(crate) fn blast(&mut self, b: Brush, frame: u32, dry: impl Fn(u16, u16) -> bool) {
+    pub(crate) fn blast(
+        &mut self,
+        b: Brush,
+        frame: u32,
+        terrain: &crate::map::resolved_terrain::ResolvedTerrainGrid,
+        dry: impl Fn(u16, u16) -> bool,
+    ) {
         if !self.style.scars {
             return;
         }
@@ -29,7 +35,7 @@ impl Landscape {
             && let Some(cover) = &mut self.cover
         {
             cover.blast(b.xy, b.style.radius, b.style.force, |x, y| {
-                dry(x, y) && self.marks.reached(b.xy, x, y)
+                dry(x, y) && super::marks::Relief(terrain).reached(b.xy, x, y)
             });
         }
     }
@@ -38,8 +44,7 @@ impl Landscape {
         if !self.style.tracks || self.marks.last_visit() == Some(frame) {
             return false;
         }
-        self.marks.retention(self.style.retention);
-        self.marks.begin_axles(frame);
+        self.marks.advance_tracks(frame, &self.style);
         true
     }
 

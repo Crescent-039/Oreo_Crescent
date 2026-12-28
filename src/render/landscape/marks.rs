@@ -11,6 +11,7 @@ mod atlas;
 mod damage;
 mod footprints;
 mod relief;
+pub(super) use relief::Relief;
 mod revision;
 mod strata;
 use damage::{Aging, Shells};
@@ -68,7 +69,6 @@ pub(super) struct History {
     due: std::collections::BTreeSet<(u32, [u32; 2])>,
     frame: u32,
     retention: i32,
-    relief: Option<relief::Relief>,
     // Only damaged pages need these. Water and bare tire tracks share the
     // smaller base atlas. Debris has independent allocations and dirty runs.
     finish: BTreeMap<[u32; 2], Page>,
@@ -91,16 +91,17 @@ pub(super) struct History {
 }
 
 impl History {
-    pub(super) fn map_relief(
-        &mut self,
-        terrain: &crate::map::resolved_terrain::ResolvedTerrainGrid,
-    ) {
-        self.relief = Some(relief::Relief::new(terrain));
-    }
-    pub(super) fn reached(&self, at: [i32; 2], x: u16, y: u16) -> bool {
-        self.relief.as_ref().is_none_or(|grid| {
-            grid.reaches(at.map(|n| n.div_euclid(256)), [i32::from(x), i32::from(y)])
-        })
+    // Committed axle positions can arrive before the next draw. Settle
+    // due deposits first, so rolling cannot revive an expired tread.
+    pub(super) fn advance_tracks(&mut self, frame: u32, style: &Surface) {
+        self.retention = style.retention;
+        if self.due.first().is_some_and(|(at, _)| *at <= frame) {
+            self.decay(
+                frame,
+                super::weathering_step(style, super::climate(style, frame)),
+            );
+        }
+        self.begin_axles(frame);
     }
     pub(super) fn page_count(&self) -> usize {
         self.pages.len()
@@ -139,12 +140,25 @@ impl History {
         }
     }
 
+    #[cfg(all(test, tests_render_a_r))]
     pub(super) fn capture(
         &mut self,
         frame: u32,
         style: &Surface,
         wash: u32,
         contacts: impl Iterator<Item = Contact>,
+    ) {
+        self.capture_live(frame, style, wash, contacts, None, |_| false);
+    }
+
+    pub(super) fn capture_live(
+        &mut self,
+        frame: u32,
+        style: &Surface,
+        wash: u32,
+        contacts: impl Iterator<Item = Contact>,
+        terrain: Option<Relief<'_>>,
+        alive: impl Fn(u64) -> bool,
     ) {
         self.retention = style.retention;
         self.decay(frame, wash);
@@ -174,7 +188,18 @@ impl History {
             }
         }
         // Also spread large groups of pure art contacts over draws.
-        self.paint_pending(wash);
+        self.paint_pending(wash, terrain);
+        // A camera pan, invisibility or fog can hide a still-running
+        // animation. Keep only identities already admitted to this view.
+        // Hidden positions, types and commands are never consulted.
+        for &id in &self.effects {
+            if self.next.len() >= MAX_DRAWN {
+                break;
+            }
+            if !self.next.contains(&id) && alive(id) {
+                self.next.insert(id);
+            }
+        }
         self.masked.retain(|id| self.next.contains(id));
         std::mem::swap(&mut self.effects, &mut self.next);
     }

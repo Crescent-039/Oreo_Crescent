@@ -203,10 +203,20 @@ fn weathered_ground(base:vec3f,s:Survey,soil:vec3f,stone:vec3f,snow_col:vec3f,ki
     let rubble=smoothstep(0.56,0.84,film.r)*(1.-smoothstep(0.005,0.08,t.a+t.b+film.b))
         *smoothstep(0.22,0.52,t.g)*crust;
     if rubble>0.01 {
-        let broken=mix(vec3f(0.56,0.49,0.39),vec3f(0.36,0.39,0.43),grit);
+        // Sample the stationary ridge distance on both sides of a break.
+        // The upper lip catches the same oblique key as the chips. Stay
+        // in world coordinates so neighbouring cells share each slab.
+        let q=(p+geo.drift.xy)*0.31;
+        let stonework=sea_tex(q,0.23);
+        let joint=smoothstep(0.035,0.325,stonework.a);
+        let bevel=joint-smoothstep(0.035,0.325,sea_tex(q+vec2f(0.009,0.0035),0.23).a);
+        let concrete=mix(vec3f(0.23,0.21,0.19),vec3f(0.39,0.38,0.36),stonework.b);
+        let slab=concrete*(0.71+0.48*grit+0.132*grain2)*(1.-0.39*humidity);
+        let dusty=smoothstep(0.32,0.86,stonework.b+0.21*grain-0.18*ash.r);
+        col=mix(col,slab,joint*rubble*(0.14+0.57*dusty));
+        col*=1.+rubble*(0.55*contrast*bevel-0.58*(1.-joint));
+        let broken=mix(vec3f(0.55,0.48,0.36),vec3f(0.39,0.39,0.42),grit);
         col=chips(col,p*0.47+vec2f(1.27,-4.31),rubble,broken,true);
-        let fissure=sea_tex((p+geo.drift.xy)*0.28,0.23).a;
-        col*=1.-(1.-smoothstep(0.03,0.29,fissure))*rubble*0.55;
     }
     // New impact or tread cuts into snow. Fresh snowfall gradually fills a
     // cold crater before it can obscure the much steeper illuminated rim.

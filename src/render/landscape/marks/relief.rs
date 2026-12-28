@@ -26,42 +26,37 @@ impl Grade {
     }
 }
 
-pub(super) struct Relief {
-    width: usize,
-    cells: Box<[Grade]>,
-}
+// Read the committed eight-byte ground projection. Copying the initial
+// field here would leave collapsed cliffs and thawed ice out of date.
+#[derive(Clone, Copy)]
+pub(in crate::render::landscape) struct Relief<'a>(
+    pub(in crate::render::landscape) &'a ResolvedTerrainGrid,
+);
 
-impl Relief {
-    pub(super) fn new(terrain: &ResolvedTerrainGrid) -> Self {
-        let width = usize::from(terrain.width());
-        let mut cells = vec![BLOCKED; width * usize::from(terrain.height())];
-        for c in terrain.iter() {
-            if c.land_type != LandType::Water.as_index() {
-                let at = usize::from(c.ry) * width + usize::from(c.rx);
-                cells[at] = Grade {
-                    floor: c.level as i8,
-                    rise: match c.slope_type {
-                        0 => 0,
-                        13..=16 => 2,
-                        _ => 1,
-                    },
-                };
-            }
+impl Relief<'_> {
+    fn grade(&self, [x, y]: [i32; 2]) -> Grade {
+        let (Ok(x), Ok(y)) = (u16::try_from(x), u16::try_from(y)) else {
+            return BLOCKED;
+        };
+        let Some(index) = self.0.index(x, y) else {
+            return BLOCKED;
+        };
+        let c = self.0.hot_cell(index);
+        if c.land_type == LandType::Water.as_index() {
+            return BLOCKED;
         }
-        Self {
-            width,
-            cells: cells.into_boxed_slice(),
+        Grade {
+            floor: c.level as i8,
+            rise: match c.slope_type {
+                0 => 0,
+                13..=16 => 2,
+                _ => 1,
+            },
         }
     }
 
-    fn grade(&self, [x, y]: [i32; 2]) -> Grade {
-        if x < 0 || y < 0 || x as usize >= self.width {
-            return BLOCKED;
-        }
-        self.cells
-            .get(y as usize * self.width + x as usize)
-            .copied()
-            .unwrap_or(BLOCKED)
+    pub(in crate::render::landscape) fn reached(self, at: [i32; 2], x: u16, y: u16) -> bool {
+        self.reaches(at.map(|v| v.div_euclid(256)), [i32::from(x), i32::from(y)])
     }
 
     // A small straight segment in map cells. Diagonal transitions require
@@ -105,47 +100,50 @@ mod tests {
 
     #[test]
     fn brush_stops_at_cliff_and_channel_but_follows_a_two_level_ramp() {
-        let ground = Grade { floor: -1, rise: 0 };
-        let upper = Grade { floor: 1, rise: 0 };
-        let ramp = Grade { floor: -1, rise: 2 };
-        let mut cliff = Relief {
-            width: 7,
-            cells: vec![ground; 49].into_boxed_slice(),
-        };
-        for row in cliff.cells.chunks_exact_mut(7) {
-            row[4..].fill(upper);
+        let mut terrain = crate::map::resolved_terrain::test_flat_ground_grid(7);
+        for y in 0..7 {
+            for x in 0..7 {
+                let cell = terrain.cell_mut_for_test(x, y).unwrap();
+                cell.level = if x < 4 { u8::MAX } else { 1 };
+            }
         }
-        cliff.cells[7 * 5 + 3] = ramp;
-        cliff.cells[7 * 3 + 1] = BLOCKED;
+        terrain.cell_mut_for_test(3, 5).unwrap().slope_type = 13;
+        terrain.cell_mut_for_test(1, 3).unwrap().land_type = LandType::Water.as_index();
+        terrain.cell_mut_for_test(2, 4).unwrap().land_type = LandType::Water.as_index();
+        terrain.refresh_hot_cells();
+        let cliff = Relief(&terrain);
         assert!(cliff.reaches([2, 5], [6, 5]));
         assert!(!cliff.reaches([3, 2], [4, 2]));
         assert!(!cliff.reaches([2, 3], [0, 3]));
         assert!(cliff.reaches([2, 2], [0, 2]));
-        cliff.cells[7 * 4 + 2] = BLOCKED;
         assert!(!cliff.reaches([2, 3], [1, 4]));
         let mut h = History::new([7, 7]);
-        h.relief = Some(cliff);
         let mut style =
             ImpactStyle::for_weapon(ImpactKind::Bomb, 200, 1., Default::default()).unwrap();
         style.radius = 4.;
-        h.stamp(
-            Brush {
-                id: 1,
-                xy: [640, 896],
-                style,
-            },
-            0,
-            0,
-        );
-        let depth = |x: u32, y: u32| {
+        let hit = Brush {
+            id: 1,
+            xy: [640, 896],
+            style,
+        };
+        h.stamp(hit, 0, 0, Some(cliff));
+        let depth = |h: &History, x: u32, y: u32| {
             let ix = x * 8 + 4;
             let iy = y * 8 + 4;
             h.pages.get(&[ix / 32, iy / 32]).map_or(0, |page| {
                 page.rgba(((iy % 32) * 32 + ix % 32) as usize * 4)[3]
             })
         };
-        assert!(depth(2, 3) > 0 && depth(2, 2) > 0);
-        assert_eq!(depth(4, 3), 0);
-        assert_eq!(depth(0, 3), 0);
+        assert!(depth(&h, 2, 3) > 0 && depth(&h, 2, 2) > 0);
+        assert_eq!(depth(&h, 4, 3), 0);
+        assert_eq!(depth(&h, 0, 3), 0);
+        // Collapse an intervening shoulder, without rebuilding the history.
+        terrain.cell_mut_for_test(3, 3).unwrap().slope_type = 15;
+        terrain.refresh_hot_cells();
+        let open = Relief(&terrain);
+        assert!(open.reached(hit.xy, 4, 3));
+        h.stamp(hit, 1, 0, Some(open));
+        assert!(depth(&h, 4, 3) > 0);
+        assert_eq!(depth(&h, 0, 3), 0);
     }
 }
