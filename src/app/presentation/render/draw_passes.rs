@@ -607,7 +607,7 @@ pub(super) fn dispatch_draw_passes(
                     .map_or(0, |atlas| atlas.hd_generation()),
                 overlay_atlas.map_or(0, |atlas| atlas.hd_generation()),
                 presentation.tile_atlas.as_ref().and_then(|a| a.landscape.as_ref())
-                    .map_or(0, |surface| surface.revision()),
+                    .map_or(0, |surface| surface.revision(batch.camera_uniform())),
             ],
             targets: [view.texture().clone(), world_depth.texture().clone()],
         };

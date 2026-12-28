@@ -1,7 +1,10 @@
 //! A stamp is specified in map cells, not sprite pixels. One committed shot
 //! can create several animations (or none). A short spatial history prevents
 //! those pictures from overwriting an authored brush, including a disabled one.
-use super::{BYTES, History, PAGE, Page, RES};
+use super::{
+    History, PAGE, Page, RES,
+    strata::{self, Fade, Layer, Timers},
+};
 use crate::rules::terrain_impact::{ImpactKind, TerrainImpact};
 use std::collections::{HashMap, VecDeque};
 
@@ -9,9 +12,11 @@ const PIXELS: usize = (PAGE * PAGE) as usize;
 const MAX_PENDING: usize = 8192;
 const TEXELS_PER_DRAW: usize = 262144;
 const OVERRIDE_WINDOW: u32 = 96;
-const FOREVER: u32 = u32::MAX;
+pub(super) const FOREVER: u32 = u32::MAX;
 
-#[derive(Clone, Copy, Debug)]
+mod snapshot;
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ImpactStyle {
     pub radius: f32,
     pub depth: f32,
@@ -50,7 +55,7 @@ impl ImpactStyle {
         };
         // Radius includes the raised lip. Loose soil and ejecta reach farther.
         let [r, depth, rim, soot, debris, force, heat, glaze] = match kind {
-            Bullet => [0.10, 0.18, 0.04, 0.42, 0.09, 0., 0.06, 0.],
+            Bullet => [0.10, 0.21, 0.06, 0.59, 0.09, 0., 0.06, 0.],
             Explosive | Auto => [
                 (0.24 + energy * 0.22 + spread * 0.05).min(0.72),
                 0.49,
@@ -157,7 +162,7 @@ impl ImpactStyle {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Brush {
     pub id: u64,
     pub xy: [i32; 2],
@@ -206,17 +211,18 @@ pub(super) struct Aging {
     // Store deadlines only on pages with explicit overrides. 0 is natural
     // decay, MAX is permanent, MAX-1 is natural on a permanent map.
     deadlines: Option<Box<[u32; PIXELS]>>,
+    piles: strata::Piles,
     next: Option<u32>,
     pub(super) thermal: bool,
     pub(super) natural: bool,
     last: Option<u32>,
-    scheduled: Option<u32>,
+    pub(super) scheduled: Option<u32>,
 }
 
 impl Aging {
     // Neighbouring pages share a phase so that most impacts cool as one.
     // Independent areas amortize their fading over different pictures.
-    fn phase([x, y]: [u32; 2]) -> u32 {
+    pub(super) fn phase([x, y]: [u32; 2]) -> u32 {
         hash((x >> 2) ^ ((y >> 2) << 16)) % 45
     }
 
@@ -226,7 +232,16 @@ impl Aging {
         key: [u32; 2],
         queue: &mut std::collections::BTreeSet<(u32, [u32; 2])>,
     ) {
-        let last = *self.last.get_or_insert(now);
+        // An exact deadline can sleep for thousands of frames between
+        // two hits. It must not advance a newly reactivated heat clock.
+        if !self.thermal && !self.natural {
+            self.last = None;
+        }
+        let last = if self.thermal || self.natural {
+            *self.last.get_or_insert(now)
+        } else {
+            now
+        };
         let mut at = self.next;
         if self.thermal || self.natural {
             let step = if self.thermal { 15 } else { 45 };
@@ -283,7 +298,7 @@ impl History {
         }
     }
 
-    pub(super) fn paint_pending(&mut self) {
+    pub(super) fn paint_pending(&mut self, wash: u32) {
         let mut left = TEXELS_PER_DRAW;
         while let Some(&(b, born)) = self.shells.pending.front() {
             let cost = (2 * (b.style.extent() * RES as f32).ceil() as usize + 3).pow(2);
@@ -291,7 +306,7 @@ impl History {
                 break;
             }
             self.shells.pending.pop_front();
-            self.stamp(b, born);
+            self.stamp(b, born, wash);
             left = left.saturating_sub(cost);
         }
     }
@@ -317,7 +332,7 @@ impl History {
         }
     }
 
-    pub(super) fn stamp(&mut self, b: Brush, born: u32) {
+    pub(super) fn stamp(&mut self, b: Brush, born: u32, wash: u32) {
         let style = b.style;
         let deadline = self.expiry(style, born);
         if deadline != 0 && deadline <= self.frame {
@@ -335,7 +350,7 @@ impl History {
         let (sn, cs) = angle.sin_cos();
         let squeeze = 0.88 + (mix >> 20) as f32 * (0.19 / 4095.);
         let nuclear = style.kind == ImpactKind::Nuclear;
-        let cooling = self.frame.saturating_sub(born) as f32 / 200.;
+
         for j in (y as i32 - span).max(0)..=(y as i32 + span).min(self.size[1] as i32 - 1) {
             for i in (x as i32 - span).max(0)..=(x as i32 + span).min(self.size[0] as i32 - 1) {
                 let (a, c) = ((i as f32 + 0.5 - x) / r, (j as f32 + 0.5 - y) / r);
@@ -355,7 +370,12 @@ impl History {
                 let s3 = si * (3. - 4. * si * si);
                 let s6 = 2. * c3 * s3;
                 let ray = (1. - 2. * s6 * s6).abs().powi(5);
-                let warp = 1. + 0.088 * c3 + 0.048 * s6 + (grain - 0.5) * 0.15;
+                let warp = 1.
+                    + 0.057 * c3
+                    + 0.041 * s6
+                    + 0.046 * (s3 * co + c3 * si)
+                    + 0.026 * (c3 * si - s3 * co)
+                    + (grain - 0.5) * 0.18;
                 let d = if style.rubble {
                     a.abs().max(c.abs()) * (1. + 0.18 * (grain - 0.5))
                 } else {
@@ -374,13 +394,11 @@ impl History {
                 let pit = style.depth * core * (0.92 + grain * 0.08);
                 let rim = style.rim * wall * (0.60 + 0.6 * speck);
                 let scatter = if style.rubble {
-                    soot * (0.67 + grain * 0.45)
+                    soot * (0.87 + grain * 0.37)
                 } else {
-                    plume * (0.42 + 0.63 * speck) + 0.38 * wall
+                    plume * (0.33 + 0.75 * speck) + 0.38 * wall
                 };
-                let hot = (style.heat * (0.18 + 0.82 * speck.powi(4)) * (core + wall * 0.33)
-                    - cooling)
-                    .max(0.);
+                let hot = style.heat * (0.18 + 0.82 * speck.powi(4)) * (core + wall * 0.33);
                 let ink = [0, byte(ash), byte(rim), byte(pit)];
                 let finish = [
                     byte(style.debris * scatter),
@@ -391,7 +409,20 @@ impl History {
                 if ink == [0; 4] && finish == [0; 4] {
                     continue;
                 }
-                self.touch(i, j, ink, finish, deadline, false);
+                let mut paint = Layer {
+                    ink,
+                    film: finish,
+                    until: deadline,
+                };
+                if born < self.frame {
+                    let key = [i as u32 / PAGE, j as u32 / PAGE];
+                    let f = Fade::between(key, born, self.frame, wash, self.retention < 0);
+                    paint = paint.aged(&f);
+                    if paint.empty() {
+                        continue;
+                    }
+                }
+                self.touch(i, j, paint.ink, paint.film, paint.until, false);
             }
         }
         self.counts[if style.kind == ImpactKind::Fire { 2 } else { 1 }] += 1;
@@ -414,61 +445,54 @@ impl History {
         if self.pages.len() >= self.limit && !self.pages.contains_key(&k) {
             return;
         }
-        let page = self.pages.entry(k).or_insert_with(|| Page {
-            data: Box::new([0; BYTES]),
-            changed: false,
-        });
+        let page = self.pages.entry(k).or_insert_with(Page::blank);
         let n = ((y % PAGE) * PAGE + x % PAGE) as usize;
         let off = n * 4;
-        let data = &mut page.data[off..off + 4];
-        let old = [data[0], data[1], data[2], data[3]];
-        if tread {
-            // A well travelled route widens to the underlying soil. Smooth
-            // increments instead of repeatedly drawing a maximum mask.
-            let a = ink[0] as u16;
-            data[0] = data[0]
-                .max(ink[0])
-                .saturating_add(((255 - u16::from(data[0])) * a / 2048) as u8);
-        } else {
-            let interior = ink[3] as u16;
-            data[0] = data[0].saturating_sub(ink[3]);
-            data[1] = data[1].max(ink[1]);
-            data[3] = data[3]
-                .max(ink[3])
-                .saturating_add((interior * u16::from(data[3]) / 1860) as u8);
-            // A newer bowl excavates the intervening rim instead of stacking
-            // several complete bright target rings on top of one another.
-            data[2] = ((u16::from(data[2].max(ink[2])) * (255 - u16::from(data[3]))) / 255) as u8;
-        }
-        let mut changed = old != data;
-        if extra != [0; 4] {
-            let layer = self.finish.entry(k).or_insert_with(|| Box::new([0; BYTES]));
-            for (p, v) in layer[off..off + 4].iter_mut().zip(extra) {
-                changed |= v > *p;
-                *p = (*p).max(v);
-            }
-        }
-        if !page.changed && changed {
-            page.changed = true;
-            self.dirty.push(k);
-        }
-        let natural = expiry == FOREVER - 1 || (expiry == 0 && self.retention >= 0);
-        if natural || expiry != 0 || extra[1] != 0 || extra[3] != 0 || self.clocks.contains_key(&k)
+        let mut old = Layer {
+            ink: page.rgba(off),
+            film: self.finish.get(&k).map_or([0; 4], |p| p.rgba(off)),
+            until: 0,
+        };
+        let add = Layer {
+            ink,
+            film: extra,
+            until: expiry,
+        };
+        let natural = add.natural(self.retention < 0);
+        let result = if natural
+            || expiry != 0
+            || extra[1] != 0
+            || extra[3] != 0
+            || self.clocks.contains_key(&k)
         {
             let age = self.clocks.entry(k).or_default();
-            age.thermal |= extra[1] != 0 || extra[3] != 0;
+            old.until = age.deadlines.as_ref().map_or(0, |d| d[n]);
+            let value = strata::add(&mut age.piles, n as u16, old, add, tread);
             age.natural |= natural;
-            if expiry != 0 || age.deadlines.is_some() {
-                let deadlines = age.deadlines.get_or_insert_with(|| Box::new([0; PIXELS]));
-                // Do not let a wheel erase an existing permanent crater.
-                if !tread || old[1..] == [0; 3] {
-                    deadlines[n] = expiry;
-                    if (1..FOREVER - 1).contains(&expiry) {
-                        age.next = Some(age.next.map_or(expiry, |f| f.min(expiry)));
-                    }
-                }
+            age.thermal |= extra[1] != 0 || extra[3] != 0;
+            if add.timed() {
+                age.next = Some(age.next.map_or(expiry, |f| f.min(expiry)));
+            }
+            if value.until != 0 || age.deadlines.is_some() {
+                age.deadlines.get_or_insert_with(|| Box::new([0; PIXELS]))[n] = value.until;
             }
             age.schedule(self.frame, k, &mut self.due);
+            value
+        } else {
+            let mut active = old;
+            active.deposit(add, tread);
+            active
+        };
+        if result.ink != old.ink || (old.empty() && !page.changed && result.ink == [0; 4]) {
+            page.write(off, result.ink, k, &mut self.dirty);
+        }
+        if result.film != old.film {
+            self.finish.entry(k).or_insert_with(Page::blank).write(
+                off,
+                result.film,
+                k,
+                &mut self.film_dirty,
+            );
         }
     }
 
@@ -492,81 +516,45 @@ impl History {
                 continue;
             };
             let last = clock.last.replace(frame).unwrap_or(frame);
-            let shift = u64::from(Aging::phase(key));
-            let since = |p: u64| {
-                ((u64::from(frame) + shift) / p)
-                    .saturating_sub((u64::from(last) + shift) / p)
-                    .min(256) as u32
-            };
-            let steps = since(15);
-            let cycles = since(45);
-            let fade = [15, 3, 3, 2].map(|v| ((v + wash) * cycles).min(255) as u8);
-            let hot = ((22 + 2 * wash) * steps).min(255) as u8;
-            let exposed = ((3 + wash) * steps).min(255) as u8;
-            let mut natural = false;
-            let mut overrides = false;
+            let fade = Fade::between(key, last, frame, wash, self.retention < 0);
+            let mut timers = Timers::default();
             let mut effects = self.finish.get_mut(&key);
-            let mut changed = false;
-            let mut next = FOREVER;
-            let mut active = false;
-            let mut deadlines = clock.deadlines.as_mut();
-            for (idx, texel) in page.data.chunks_exact_mut(4).enumerate() {
-                let due = deadlines.as_ref().map_or(0, |d| d[idx]);
-                let off = 4 * idx;
-                let finish = effects.as_mut().map(|p| &mut p[off..off + 4]);
-                if due != 0 && due < FOREVER - 1 {
-                    if due <= frame {
-                        texel.fill(0);
-                        if let Some(q) = finish {
-                            q.fill(0);
-                        }
-                        if let Some(a) = deadlines.as_mut() {
-                            a[idx] = 0;
-                        }
-                        changed = true;
-                        continue;
-                    }
-                    next = next.min(due);
+            for index in 0..PIXELS {
+                let off = index * 4;
+                let old = Layer {
+                    until: clock.deadlines.as_ref().map_or(0, |d| d[index]),
+                    ink: page.rgba(off),
+                    film: effects.as_ref().map_or([0; 4], |p| p.rgba(off)),
+                };
+                if old.empty() {
+                    continue;
                 }
-                let can_fade = due == 0 && self.retention >= 0 || due == FOREVER - 1;
-                let fades = cycles != 0 && can_fade;
-                overrides |= due != 0;
-                if fades {
-                    for (p, f) in texel.iter_mut().zip(fade) {
-                        changed |= *p != 0;
-                        *p = p.saturating_sub(f);
-                    }
+                let value = timers.update(&mut clock.piles, index as u16, old, &fade);
+                if old.until != value.until {
+                    clock.deadlines.get_or_insert_with(|| Box::new([0; PIXELS]))[index] =
+                        value.until;
                 }
-                natural |= can_fade && *texel != [0; 4];
-                if let Some(q) = finish {
-                    let old = [q[0], q[1], q[2], q[3]];
-                    if fades {
-                        q[0] = q[0].saturating_sub(fade[1]);
-                        q[2] = q[2].saturating_sub(fade[2]);
-                    }
-                    q[1] = q[1].saturating_sub(hot);
-                    q[3] = q[3].saturating_sub(exposed);
-                    active |= q[1] != 0 || q[3] != 0;
-                    natural |= can_fade && (q[0] != 0 || q[2] != 0);
-                    changed |= old != q;
+                if old.ink != value.ink {
+                    page.write(off, value.ink, key, &mut self.dirty);
+                }
+                if old.film != value.film
+                    && let Some(p) = effects.as_mut()
+                {
+                    p.write(off, value.film, key, &mut self.film_dirty);
                 }
             }
-            clock.natural = natural;
-            clock.thermal = active;
-            clock.next = (next != FOREVER).then_some(next);
-            if !overrides {
+            clock.natural = timers.natural;
+            clock.thermal = timers.heat;
+            clock.next = timers.next;
+            if !timers.override_used {
                 clock.deadlines = None;
             }
             clock.schedule(frame, key, &mut self.due);
             if clock.scheduled.is_none() {
                 clock.last = None;
-                if !overrides {
+                if !timers.override_used && clock.piles.is_empty() {
                     self.clocks.remove(&key);
                 }
-            }
-            if changed && !page.changed {
-                page.changed = true;
-                self.dirty.push(key);
             }
         }
     }
@@ -627,7 +615,7 @@ mod tests {
         assert!(
             h.finish
                 .values()
-                .any(|p| p.chunks_exact(4).any(|v| v[2] > 110))
+                .any(|p| p.data.chunks_exact(4).any(|v| v[2] > 110))
         );
         assert!(
             ImpactStyle::for_weapon(
@@ -661,14 +649,14 @@ mod tests {
         assert!(
             h.finish
                 .values()
-                .any(|p| p.chunks_exact(4).any(|v| v[0] > 100))
+                .any(|p| p.data.chunks_exact(4).any(|v| v[0] > 100))
         );
         assert_eq!(h.pages.len(), 4);
         h.queue(b, 9);
         h.capture(9, &s, 0, std::iter::empty());
         assert!(pixel(&h, 128, 128)[3] > centre[3]);
         let mut h = History::new([40; 2]);
-        h.stamp(brush(ImpactKind::Fire, 4112, None), 0);
+        h.stamp(brush(ImpactKind::Fire, 4112, None), 0, 0);
         assert!(
             h.pages
                 .values()
@@ -699,7 +687,7 @@ mod tests {
         assert!(
             h.finish
                 .values()
-                .all(|p| p.chunks_exact(4).all(|v| v[1] == 0 && v[3] == 0))
+                .all(|p| p.data.chunks_exact(4).all(|v| v[1] == 0 && v[3] == 0))
         );
         assert!(h.pages.len() <= 4);
     }
@@ -801,5 +789,145 @@ mod tests {
         };
         assert!(sweep(0.5, 1) < sweep(1.8, 1));
         assert!(sweep(1.8, 1) < sweep(1.8, 6));
+    }
+    #[test]
+    fn fading_and_expiring_overlaps_restore_only_the_surviving_layer() {
+        let at = 4112;
+        for retention in [-1, 0, 90] {
+            for reverse in [false, true] {
+                for (long, short) in [
+                    (ImpactKind::Artillery, ImpactKind::Bullet),
+                    (ImpactKind::Bullet, ImpactKind::Bomb),
+                ] {
+                    let mut h = History::new([40; 2]);
+                    let s = Surface {
+                        retention,
+                        ..Default::default()
+                    };
+                    let keep = brush(long, at, Some(-1));
+                    let temporary = brush(short, at, Some(9));
+                    let mut expected = History::new([40; 2]);
+                    expected.queue(keep, 3);
+                    let order = if reverse {
+                        [temporary, keep]
+                    } else {
+                        [keep, temporary]
+                    };
+                    for event in order {
+                        h.queue(event, 3);
+                    }
+                    for tick in [3, 11, 12, 6000] {
+                        for surface in [&mut h, &mut expected] {
+                            surface.capture(tick, &s, 3, std::iter::empty());
+                        }
+                        if tick == 3 {
+                            assert!(h.clocks.values().any(|a| !a.piles.is_empty()));
+                        }
+                        if tick >= 12 {
+                            assert_eq!(pixel(&h, 128, 128), pixel(&expected, 128, 128));
+                            assert!(h.clocks.values().all(|a| a.piles.is_empty()));
+                            for (key, page) in &expected.pages {
+                                assert_eq!(page.data, h.pages[key].data, "ink at {key:?}");
+                            }
+                            for (key, page) in &expected.finish {
+                                assert_eq!(page.data, h.finish[key].data, "finish at {key:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn new_heat_does_not_inherit_a_sleeping_tracks_clock() {
+        let mut h = History::new([64; 2]);
+        let s = Surface {
+            retention: 20000,
+            ..Default::default()
+        };
+        h.capture(1, &s, 0, std::iter::empty());
+        h.touch(132, 130, [171, 0, 0, 0], [0; 4], 20001, true);
+        assert_eq!(h.due.first().unwrap().0, 20001);
+        h.queue(brush(ImpactKind::Artillery, 4112, None), 5000);
+        h.capture(5000, &s, 0, std::iter::empty());
+        h.capture(5001, &s, 0, std::iter::empty());
+        assert!(h.finish[&[4, 4]].data[3] >= 244);
+        h.capture(20200, &s, 0, std::iter::empty());
+        assert_eq!(pixel(&h, 132, 130)[0], 0);
+        assert!(pixel(&h, 128, 128)[3] > 100);
+        h.capture(25000, &s, 0, std::iter::empty());
+        assert_eq!(pixel(&h, 128, 128), [0; 4]);
+    }
+
+    #[test]
+    fn delayed_upload_has_the_same_age_as_an_immediate_stamp() {
+        for t in [41, 204, 2701, 12000] {
+            for retention in [-1, 0, 1000] {
+                let s = Surface {
+                    retention,
+                    ..Default::default()
+                };
+                let mut direct = History::new([40; 2]);
+                let mut late = History::new([40; 2]);
+                for h in [&mut direct, &mut late] {
+                    h.queue(brush(ImpactKind::Bomb, 4112, None), 1);
+                }
+                direct.capture(1, &s, 2, std::iter::empty());
+                for h in [&mut direct, &mut late] {
+                    h.capture(t, &s, 2, std::iter::empty());
+                }
+                for (k, page) in &direct.pages {
+                    if page.data.iter().any(|&v| v != 0) {
+                        assert_eq!(page.data, late.pages[k].data);
+                    }
+                }
+                for (k, page) in &late.pages {
+                    if page.data.iter().any(|&v| v != 0) {
+                        assert_eq!(page.data, direct.pages[k].data);
+                    }
+                }
+                for (k, page) in &direct.finish {
+                    if page.data.iter().any(|&v| v != 0) {
+                        assert_eq!(page.data, late.finish[k].data);
+                    }
+                }
+                if t == 12000 && retention >= 0 {
+                    assert!(late.pages.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_admitted_fire_inherits_the_disabled_brush_for_its_entire_lifetime() {
+        let mut h = History::new([40; 2]);
+        let s = Surface::default();
+        h.note_shot([4096, 4096], 1);
+        for f in 1..=226 {
+            h.capture(f, &s, 0, std::iter::once(Contact::Fire(1, [4096, 4096])));
+        }
+        assert!(h.pages.is_empty());
+        h.capture(227, &s, 0, std::iter::empty());
+        assert!(h.masked.is_empty());
+        h.capture(228, &s, 0, std::iter::once(Contact::Fire(2, [4096, 4096])));
+        assert!(pixel(&h, 128, 128)[1] > 0);
+    }
+
+    #[test]
+    fn overlapping_fuses_are_bounded_and_cannot_displace_a_permanent_substrate() {
+        let mut h = History::new([40; 2]);
+        h.retention = -1;
+        let permanent = [0, 61, 90, 0];
+        h.touch(12, 12, permanent, [0; 4], 0, false);
+        for stamp in 1..=1024 {
+            h.touch(12, 12, [0, 200, 32, 100], [50, 90, 50, 100], stamp, false);
+        }
+        assert!(h.clocks[&[0, 0]].piles.values().all(|v| v.len() <= 12));
+        h.decay(1023, 0);
+        assert!(pixel(&h, 12, 12)[3] > 0);
+        h.decay(1024, 0);
+        assert_eq!(pixel(&h, 12, 12), permanent);
+        assert!(h.due.is_empty());
     }
 }

@@ -2,7 +2,7 @@
 //! These values are never an input to damage, the cell grid, or RNG.
 use super::ini_parser::IniSection;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ImpactKind {
     #[default]
     Auto,

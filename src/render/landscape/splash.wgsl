@@ -64,8 +64,10 @@ fn vs_spray(@builtin(vertex_index) idx:u32,@builtin(instance_index) slot:u32)->S
         let tangent=velocity-vec2f(0.,812.*(duration-2.*age));
         let speed=max(0.01,length(tangent));
         let axis=tangent/speed;
-        let width=0.85+2.38*n.y*n.y;
-        offset+=vec2f(-axis.y,axis.x)*q.x*width+axis*q.y*(width+speed*0.007);
+        // Fine mist separates at the tips. Reserve the broad highlights
+        // for the sheets, not the individual falling beads.
+        let width=0.57+0.89*n.y*n.y;
+        offset+=vec2f(-axis.y,axis.x)*q.x*width+axis*q.y*(width+speed*0.0055);
     }
     let pixel=(foot+offset-camera.camera_pos)*camera.zoom;
     let row=foot.y+15.*event.w+ground+16.;
@@ -90,7 +92,7 @@ fn fs_spray(v:SprayVertex)->@location(0) vec4f {
         let h=q.y*0.5+0.5;
         let n=sea_tex(q*vec2f(0.142,0.41)+vec2f(seed,-u*0.32),0.73);
         let flank=abs(q.x+(n.r-0.5)*0.39);
-        let rim=0.41+0.28*(1.-h)+0.37*(n.b-0.5);
+        let rim=0.37+0.43*(1.-h)+0.46*(n.b-0.5);
         let lip=1.-smoothstep(0.74,1.02,h+0.13*flank+0.20*(n.b-0.5));
         let sheet=1.-smoothstep(rim-0.27,rim+0.13,flank);
         let holes=smoothstep(0.09,0.53,n.b+0.36*n.g-0.36*n.a-u*0.22);
@@ -98,7 +100,7 @@ fn fs_spray(v:SprayVertex)->@location(0) vec4f {
         lit=saturate(0.14+0.68*h+0.57*(n.g-0.5)-0.42*q.x+0.23*flank);
     } else {
         let r=dot(q,q);
-        alpha*=0.94*(1.-smoothstep(0.27,1.,r));
+        alpha*=(0.53+0.36*seed)*(1.-smoothstep(0.18,1.,r));
         lit=saturate(0.56+0.29*seed-q.x*0.51+q.y*0.24);
     }
     return vec4f(mix(vec3f(0.081,0.268,0.33),vec3f(0.84,0.975,1.),lit),alpha);

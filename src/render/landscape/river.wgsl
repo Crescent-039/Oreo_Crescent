@@ -131,25 +131,33 @@ fn water_contact(p:vec2f,noise:f32,flow:vec2f,grain:vec4f)->vec3f{
         let x=r-(0.16+2.96*sqrt(a))+(noise-0.5)*0.125;
         let crest=exp(-x*x*58.)+0.56*exp(-pow(abs(x+0.31),2.)*92.);
         let old=select(0.,crest*life*life,r<=3.4);
+        if !splash_visible((splash_world(splash)-camera.camera_pos)*camera.zoom) {continue;}
         if geo.finish.w<=0. {
             response.x=max(response.x,old);
             continue;
         }
-        if !splash_visible((splash_world(splash)-camera.camera_pos)*camera.zoom) {continue;}
-        let foam=smoothstep(0.025,0.84,grain.b+0.54*grain.g-0.86*grain.a);
-        let q=length(delta-flow*(0.24*a))+(grain.b-0.5)*0.19;
+        // Two frequencies break the leading edge. Lobe orientation follows
+        // the water, while each contact keeps its own phase as the camera pans.
+        let roll=delta-flow*(0.32*a);
+        let curling=sea_tex(vec2f(roll.x-roll.y,roll.x+roll.y)*vec2f(0.098,0.136)
+                            +splash.xy*0.031+vec2f(0.074,-0.15)*a,0.79);
+        let spray=sea_tex((p+delta*0.57)*0.31-flow*(0.25*a),1.04);
+        let taper=0.25+0.75*smoothstep(0.02,0.65,curling.g+0.14*noise-0.29*grain.r);
+        let foam=smoothstep(0.12,0.81,0.86*grain.b+0.71*spray.b+0.35*grain.g-0.66*spray.a);
+        let q=length(roll)+(grain.b-0.5)*0.14+(curling.b-0.5)*0.39+0.19*(noise-0.5);
         let d=q-0.16-2.96*sqrt(a);
-        let front=1.-smoothstep(0.032,0.19+0.09*a,abs(d));
-        let low=1.-smoothstep(0.01,0.19,abs(d+0.23));
+        let front=1.-smoothstep(0.016,0.154+0.13*a,abs(d));
+        let low=1.-smoothstep(0.015,0.23,abs(d+0.205));
+        let secondary=1.-smoothstep(0.01,0.105,abs(d+0.34+0.19*(grain.r-0.5)));
         let return_time=max(0.,a-0.27);
-        let rebound=(1.-smoothstep(0.035,0.21,abs(q-2.77*sqrt(return_time))))
+        let rebound=(1.-smoothstep(0.024,0.18,abs(q-2.77*sqrt(return_time))))
             *smoothstep(0.,0.12,return_time);
-        let boil=(1.-smoothstep(0.18,0.64+1.15*a,q))*(1.-smoothstep(0.33,0.81,a));
-        let spume=(front+0.91*rebound)*(0.29+1.18*foam)*life+
-            boil*(0.31+1.24*foam)*life;
+        let boil=(1.-smoothstep(0.13,0.56+1.33*a,q))*(1.-smoothstep(0.27,0.76,a));
+        let crown=front*(0.14+1.02*foam)*taper+secondary*0.37*foam;
+        let spume=(crown+0.69*rebound*foam+boil*(0.16+0.93*foam)*taper)*life;
         let suspended=length(delta-flow*(0.97*a))+(noise-0.5)*0.61+(grain.b-0.5)*0.3;
         let silt=(1.-smoothstep(0.14,0.48+2.09*sqrt(a),suspended))*life;
-        response=max(response,vec3f(mix(old,spume,geo.finish.w),low*life,silt));
+        response=max(response,vec3f(mix(old,spume,geo.finish.w),low*taper*life,silt));
     }
     return response;
 }

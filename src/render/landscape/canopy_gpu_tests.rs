@@ -47,7 +47,8 @@ fn crowns_occlude_the_rear_sprite_but_fallen_wood_and_shadows_do_not() {
     let mut constants = [0f32; atmosphere::FLOATS];
     constants[0] = 1.;
     constants[12] = 1.;
-    constants[atmosphere::COVER_CLOCK..atmosphere::DETAILS].copy_from_slice(&[0., 1000., 32768., 0.]);
+    constants[atmosphere::COVER_CLOCK..atmosphere::DETAILS]
+        .copy_from_slice(&[0., 1000., 32768., 0.]);
     let buffer = |bytes: &[u8], usage| {
         device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
@@ -72,6 +73,7 @@ fn crowns_occlude_the_rear_sprite_but_fallen_wood_and_shadows_do_not() {
             &placeholder,
             &placeholder,
             &book,
+            &placeholder,
             &placeholder,
         ],
         &u,

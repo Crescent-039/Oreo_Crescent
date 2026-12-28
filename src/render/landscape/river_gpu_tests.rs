@@ -10,7 +10,8 @@ use wgpu::util::DeviceExt;
 fn raised_river_impacts_respect_flow_sight_and_native_depth() {
     let gpu = Gpu::new();
     let (device, queue) = (&gpu.device, &gpu.queue);
-    let size = [128, 192];
+    // Include both anchors at y=150 and y=210 in the sight texture.
+    let size = [128, 240];
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let batch = BatchRenderer::new_with_device(device, queue, format);
     let pipes = pipeline::create(device, &batch);
@@ -108,7 +109,7 @@ fn raised_river_impacts_respect_flow_sight_and_native_depth() {
         device,
         &pipes.ground.get_bind_group_layout(2),
         [
-            &dummy, &map, &map, &dummy, &dummy, &dummy, &dummy, &wind, &map, &dummy,
+            &dummy, &map, &map, &dummy, &dummy, &dummy, &dummy, &wind, &map, &dummy, &dummy,
         ],
         &params,
     );
@@ -184,8 +185,15 @@ fn raised_river_impacts_respect_flow_sight_and_native_depth() {
     let (ring, _) = visible(old, 1);
     assert_eq!(ring[..above], still[..above]);
     assert!(changes(&ring, &visible(old, 0).0) > 40);
+    assert_eq!(draw(old, 1, 1, u16::MAX), draw(old, 0, 1, u16::MAX));
     old[67] = -2.;
     assert_eq!(visible(old, 1).0, ring, "level must not scale legacy foam");
+    old[67] = -8.;
+    assert_eq!(
+        visible(old, 1),
+        visible(old, 0),
+        "a wave with its origin outside sight is hidden"
+    );
     values[66] = 0.79;
     assert_eq!(visible(values, 1).0[..above], still[..above]);
 }

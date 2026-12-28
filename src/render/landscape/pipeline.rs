@@ -27,9 +27,9 @@ impl Pipelines {
     pub(super) fn spray<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, count: u32) {
         if count > 0 {
             // One uniform event per instance. The first eight quads form
-            // the column, with 32 independently falling drops above it.
+            // the column, with 54 independently falling drops above it.
             pass.set_pipeline(&self.spray);
-            pass.draw(0..6 * 40, 0..count);
+            pass.draw(0..6 * 62, 0..count);
         }
     }
 
@@ -142,6 +142,7 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
             tex(9, wgpu::TextureViewDimension::D2),
             tex(10, wgpu::TextureViewDimension::D2Array),
             tex(11, wgpu::TextureViewDimension::D2),
+            tex(12, wgpu::TextureViewDimension::D2),
             wgpu::BindGroupLayoutEntry {
                 binding: 4,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -455,7 +456,7 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
 pub(super) fn bind(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
-    views: [&wgpu::TextureView; 10],
+    views: [&wgpu::TextureView; 11],
     uniform: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -484,6 +485,7 @@ pub(super) fn bind(
             entry(9, wgpu::BindingResource::TextureView(views[7])),
             entry(10, wgpu::BindingResource::TextureView(views[8])),
             entry(11, wgpu::BindingResource::TextureView(views[9])),
+            entry(12, wgpu::BindingResource::TextureView(views[10])),
         ],
     })
 }

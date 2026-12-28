@@ -10,8 +10,11 @@ pub(super) const PAGE: u32 = 32;
 mod atlas;
 mod damage;
 mod footprints;
+mod revision;
+mod strata;
 use damage::{Aging, Shells};
 pub(crate) use damage::{Brush, ImpactStyle};
+pub(super) use revision::Revisions;
 mod wakes;
 pub(super) use atlas::Atlas;
 pub(super) use wakes::Wakes;
@@ -33,6 +36,25 @@ struct Page {
     changed: bool,
 }
 
+impl Page {
+    fn blank() -> Self {
+        Self {
+            data: Box::new([0; BYTES]),
+            changed: false,
+        }
+    }
+    fn write(&mut self, off: usize, rgba: [u8; 4], k: [u32; 2], dirty: &mut Vec<[u32; 2]>) {
+        self.data[off..off + 4].copy_from_slice(&rgba);
+        if !self.changed {
+            self.changed = true;
+            dirty.push(k);
+        }
+    }
+    fn rgba(&self, off: usize) -> [u8; 4] {
+        self.data[off..off + 4].try_into().unwrap()
+    }
+}
+
 #[derive(Default)]
 pub(super) struct History {
     size: [u32; 2],
@@ -40,8 +62,9 @@ pub(super) struct History {
     frame: u32,
     retention: i32,
     // Only damaged pages need these. Water and bare tire tracks share the
-    // smaller base atlas. The extra plane uses the very same physical slots.
-    finish: BTreeMap<[u32; 2], Box<[u8; BYTES]>>,
+    // smaller base atlas. Debris has independent allocations and dirty runs.
+    finish: BTreeMap<[u32; 2], Page>,
+    film_dirty: Vec<[u32; 2]>,
     clocks: BTreeMap<[u32; 2], Aging>,
     shells: Shells,
     last_axles: Option<u32>,
@@ -53,6 +76,7 @@ pub(super) struct History {
     vehicles: HashMap<u64, ([f32; 2], [f32; 2])>,
     current: HashMap<u64, ([f32; 2], [f32; 2])>,
     effects: HashSet<u64>,
+    masked: HashSet<u64>,
     next: HashSet<u64>,
     budget: usize,
     pub(super) counts: [u64; 3],
@@ -115,7 +139,7 @@ impl History {
         self.budget = MAX_STAMPS;
         self.begin_axles(frame);
         self.shells.trim(frame);
-        self.paint_pending();
+        self.paint_pending(wash);
         for c in contacts.take(MAX_DRAWN) {
             match c {
                 Contact::Wheels(id, coord) if style.tracks => {
@@ -123,17 +147,20 @@ impl History {
                 }
                 Contact::Blast(id, coord) | Contact::Fire(id, coord) if style.scars => {
                     let fire = matches!(c, Contact::Fire(..));
-                    if self.next.insert(id)
-                        && (!self.effects.contains(&id) || (fire && frame % 45 == 0))
-                    {
-                        if !self.covered_by_shot(coord) {
-                            self.stamp(Brush::fallback(id, coord, fire), frame);
-                        }
+                    if !self.next.insert(id) {
+                        continue;
+                    }
+                    if self.masked.contains(&id) || self.covered_by_shot(coord) {
+                        // A matching flame can outlive the spatial grace period.
+                        self.masked.insert(id);
+                    } else if !self.effects.contains(&id) || (fire && frame % 45 == 0) {
+                        self.stamp(Brush::fallback(id, coord, fire), frame, wash);
                     }
                 }
                 _ => {}
             }
         }
+        self.masked.retain(|id| self.next.contains(id));
         std::mem::swap(&mut self.effects, &mut self.next);
     }
 }

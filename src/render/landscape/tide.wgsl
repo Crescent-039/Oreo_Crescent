@@ -261,7 +261,7 @@ fn moving_water(p:vec2f, b:vec4f, line:f32, cell:vec2f, sight:bool, soft_bank:bo
         let impact=water_contact(cell,swell.b,flow,crosswind);
         let tint=mix(vec3f(0.49,0.414,0.265),vec3f(0.19,0.43,0.43),deep);
         col=mix(col,tint,impact.z*detail*(0.82-0.33*deep));
-        col*=1.-0.42*detail*impact.y;
+        col*=1.-0.23*detail*impact.y;
         col=mix(col,vec3f(0.83,0.91,1.),saturate(impact.x));
     }
     // Velocity-dependent V fronts travel independently from the present

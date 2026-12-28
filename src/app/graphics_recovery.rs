@@ -383,6 +383,10 @@ impl App {
             ..
         } = art;
         let presentation = &mut state.match_state.match_presentation;
+        if let Some(ground) = built.tile_atlas.as_ref().and_then(|a| a.landscape.as_ref()) {
+            // Drop the temporary CPU checkpoint after a successful upload.
+            presentation.landscape_style = Some(ground.profile());
+        }
         presentation.tile_atlas = built.tile_atlas;
         presentation.building_zshape = built.building_zshape;
         presentation.unit_atlas = built.unit_atlas;

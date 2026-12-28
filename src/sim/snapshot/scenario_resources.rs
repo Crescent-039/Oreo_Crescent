@@ -201,6 +201,7 @@ impl SavedMapMetadata {
                 show_fps: basic.show_fps,
                 landscape: None,
                 ground_cover: Vec::new(),
+                battlefield: None,
             },
             basic: basic.clone(),
             ranking: ranking.clone(),
@@ -229,6 +230,15 @@ impl SavedMapMetadata {
     pub fn with_ground_cover(mut self, records: Vec<[u32; 2]>) -> Self {
         self.source.ground_cover = records;
         self
+    }
+
+    pub fn with_battlefield(mut self, local: Option<String>) -> Self {
+        self.source.battlefield = local;
+        self
+    }
+
+    pub fn battlefield(&self) -> Option<&str> {
+        self.source.battlefield.as_deref()
     }
 
     pub fn ground_cover(&self) -> &[[u32; 2]] {
@@ -307,6 +317,9 @@ struct SavedMapSource {
     /// Local visual state, keyed by the saved terrain's row-major index.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     ground_cover: Vec<[u32; 2]>,
+    /// Opaque, viewer-local surface data. It is not installed in the world.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    battlefield: Option<String>,
 }
 
 /// Source identity already has a tagged diagnostic JSON representation. Keep
@@ -337,6 +350,7 @@ mod source_identity {
                 show_fps: None,
                 landscape: None,
                 ground_cover: Vec::new(),
+                battlefield: None,
             });
         }
         serde_json::from_str(&json).map_err(serde::de::Error::custom)
@@ -419,6 +433,7 @@ mod tests {
             )
             .with_landscape(Some(&style))
             .with_ground_cover(vec![[38, 0xff00_0000], [106, 0x0077_80ff]])
+            .with_battlefield(Some("test-local-surface".to_owned()))
             .with_static_sounds(vec![ambient.clone()]),
         );
         // Exercise the production borrowed writer against the owning reader.
@@ -436,6 +451,7 @@ mod tests {
             restored.map().ground_cover(),
             &[[38, 0xff00_0000], [106, 0x0077_80ff]]
         );
+        assert_eq!(restored.map().battlefield(), Some("test-local-surface"));
         assert_eq!(restored.map().map_hash(), 123);
         assert_eq!(restored.map().static_sounds(), [ambient]);
         assert_eq!(restored.terrain().dimensions(), (3, 3));

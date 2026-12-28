@@ -38,6 +38,7 @@ pub(crate) use marks::{Brush, Contact, ImpactStyle};
 pub(crate) struct LandscapeProfile {
     recipe: Surface,
     cover: Vec<[u32; 2]>,
+    battlefield: Option<std::sync::Arc<str>>,
 }
 
 impl LandscapeProfile {
@@ -46,7 +47,11 @@ impl LandscapeProfile {
     }
 }
 
-pub(crate) fn restored(style: Option<&Surface>, cover: &[[u32; 2]]) -> Option<LandscapeProfile> {
+pub(crate) fn restored(
+    style: Option<&Surface>,
+    cover: &[[u32; 2]],
+    battlefield: Option<&str>,
+) -> Option<LandscapeProfile> {
     let recipe = style?;
     if let Err(error) = recipe.validate() {
         log::warn!("Saved surface disabled: {error}");
@@ -54,6 +59,7 @@ pub(crate) fn restored(style: Option<&Surface>, cover: &[[u32; 2]]) -> Option<La
     }
     (recipe.strength != 0).then(|| LandscapeProfile {
         recipe: recipe.clone(),
+        battlefield: battlefield.map(std::sync::Arc::from),
         cover: cover
             .iter()
             .take(usize::from(crate::map::landscape::MAX_GRID_SIDE).pow(2))
@@ -69,6 +75,7 @@ pub(crate) fn settings(ini: &IniFile) -> Option<LandscapeProfile> {
             .map(|recipe| LandscapeProfile {
                 recipe,
                 cover: Vec::new(),
+                battlefield: None,
             }),
         Err(error) => {
             log::warn!("OreoTerrain disabled: {error}");
@@ -191,7 +198,7 @@ pub(crate) struct Landscape {
     wakes: marks::Wakes,
     marks: marks::History,
     last: Option<u32>,
-    epoch: u64,
+    revisions: marks::Revisions,
     uploads: u64,
 }
 
@@ -200,6 +207,7 @@ impl Landscape {
         LandscapeProfile {
             recipe: self.style.clone(),
             cover: Vec::new(),
+            battlefield: None,
         }
     }
 
@@ -209,10 +217,19 @@ impl Landscape {
             .map_or_else(Vec::new, underfoot::GroundCover::snapshot)
     }
 
+    pub(crate) fn saved_marks(&self) -> Option<String> {
+        if self.style.scars || self.style.tracks {
+            self.marks.archive(&self.decals)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn recovery_profile(&self) -> LandscapeProfile {
         LandscapeProfile {
             recipe: self.style.clone(),
             cover: self.saved_cover(),
+            battlefield: self.saved_marks().map(std::sync::Arc::from),
         }
     }
 
@@ -290,6 +307,19 @@ impl Landscape {
         drop(data);
         let mut marks = marks::History::new(size);
         let atlas = marks::Atlas::new(device, &mut marks);
+        let decals = interactions::InitialDecals::new();
+        marks.retention(style.retention);
+        if let Some(data) = profile.battlefield {
+            if let Err(e) = marks.recover(&data, size, &decals) {
+                // A failed restore must not turn a hidden runtime decal
+                // into a newly authored one.
+                decals.get_or_init(Default::default);
+                log::warn!("Saved terrain marks skipped: {e}");
+            } else {
+                log::info!("Restored {} terrain mark pages", marks.page_count());
+            }
+        }
+        let revisions = marks::Revisions::new(&marks);
         let mut wakes = marks::Wakes::new(size);
         let wake_atlas = wakes.atlas(device);
         let material = materials::upload(device, queue, assets, &style);
@@ -338,7 +368,7 @@ impl Landscape {
         );
         Some(Self {
             style,
-            decals: interactions::InitialDecals::new(),
+            decals,
             cover,
             sky,
             passes: atmosphere::Passes::for_frame(&initial),
@@ -355,7 +385,7 @@ impl Landscape {
             wakes,
             marks,
             last: None,
-            epoch: 1,
+            revisions,
             uploads: 0,
         })
     }
@@ -370,6 +400,7 @@ impl Landscape {
     ) -> wgpu::BindGroup {
         let [ink, table] = atlas.views();
         let [foam, waves] = wake_atlas.views();
+        let [debris, debris_pages] = atlas.detail();
         pipeline::bind(
             device,
             &pipeline.ground.get_bind_group_layout(2),
@@ -383,7 +414,8 @@ impl Landscape {
                 &waves,
                 &views[3],
                 &views[4],
-                &atlas.detail(),
+                &debris,
+                &debris_pages,
             ],
             constants,
         )
@@ -397,8 +429,8 @@ impl Landscape {
         self.wakes.replace_ring(id, xy)
     }
 
-    pub(crate) fn revision(&self) -> u64 {
-        self.epoch
+    pub(crate) fn revision(&self, camera: crate::render::batch::CameraUniform) -> u64 {
+        self.revisions.visible(camera)
     }
 
     pub(crate) fn update(
@@ -449,6 +481,7 @@ impl Landscape {
             contacts.for_each(drop);
         }
         let wake_resized = self.wakes.flush(&mut self.wake_atlas, queue, frame);
+        self.revisions.mark(&self.marks, w != self.weather);
         let (uploaded, resized) = self.atlas.flush(&mut self.marks, queue, frame);
         if resized || wake_resized {
             self.bindings = Self::bind(
@@ -462,7 +495,6 @@ impl Landscape {
         }
         if resized || uploaded != 0 || w != self.weather {
             self.uploads += u64::from(uploaded);
-            self.epoch = self.epoch.wrapping_add(1);
             if self.weather != w {
                 self.weather = w;
             }
@@ -556,14 +588,14 @@ mod tests {
     use super::*;
     #[test]
     fn restores_validated_map_settings_only() {
-        assert!(restored(None, &[]).is_none());
+        assert!(restored(None, &[], None).is_none());
         let mut s = Surface::default();
-        assert_eq!(restored(Some(&s), &[]).unwrap().recipe(), &s);
+        assert_eq!(restored(Some(&s), &[], None).unwrap().recipe(), &s);
         s.layers.base = Some("../other.dds".into());
-        assert!(restored(Some(&s), &[]).is_none());
+        assert!(restored(Some(&s), &[], None).is_none());
         s.layers.base = None;
         s.period = 0;
-        assert!(restored(Some(&s), &[]).is_none());
+        assert!(restored(Some(&s), &[], None).is_none());
     }
 
     #[test]

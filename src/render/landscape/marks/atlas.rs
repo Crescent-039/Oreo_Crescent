@@ -1,6 +1,6 @@
 //! Software virtual texture. Only painted pages occupy slots. The CPU
 //! history is authoritative, so resizing does not require a GPU readback.
-use super::{History, PAGE};
+use super::{History, PAGE, Page};
 
 type Key = [u32; 2];
 const SHRINK_AFTER: u32 = 135;
@@ -139,12 +139,18 @@ fn upload(
     );
 }
 
+// A rifle hitting once on a map with thousands of distant track pages
+// still needs only one small debris allocation. Each plane maintains its
+// own page table, upload runs and reclamation hysteresis.
 pub(in crate::render::landscape) struct Atlas {
+    main: Plane,
+    detail: Plane,
+}
+
+struct Plane {
     device: wgpu::Device,
     table: wgpu::Texture,
     ink: wgpu::Texture,
-    detail: Option<wgpu::Texture>,
-    empty: wgpu::Texture,
     slots: Slots,
     budget: Budget,
     band: Vec<u8>,
@@ -152,81 +158,118 @@ pub(in crate::render::landscape) struct Atlas {
 
 impl Atlas {
     pub(in crate::render::landscape) fn new(device: &wgpu::Device, history: &mut History) -> Self {
-        // WebGL adapters may expose less than 8192. Bound physical ink
-        // storage without restricting the virtual terrain dimensions.
         let side = (device.limits().max_texture_dimension_2d / PAGE).min(256);
         history.limit = (1usize << side.ilog2()).pow(2);
         let dummy = texture(device, "Empty landscape marks", [1, 1]);
-        Self {
+        let blank = || Plane {
             device: device.clone(),
             table: dummy.clone(),
-            empty: dummy.clone(),
-            ink: dummy,
-            detail: None,
+            ink: dummy.clone(),
             slots: Slots::new([0, 0], 0),
             budget: Budget::default(),
             band: Vec::new(),
+        };
+        Self {
+            main: blank(),
+            detail: blank(),
         }
     }
-
     pub(in crate::render::landscape) fn views(&self) -> [wgpu::TextureView; 2] {
-        [&self.ink, &self.table].map(|t| t.create_view(&Default::default()))
+        self.main.views()
     }
-
-    pub(in crate::render::landscape) fn detail(&self) -> wgpu::TextureView {
-        // The disabled view must be 1x1, including on tracks-only frames.
-        self.detail
-            .as_ref()
-            .unwrap_or(&self.empty)
-            .create_view(&Default::default())
+    pub(in crate::render::landscape) fn detail(&self) -> [wgpu::TextureView; 2] {
+        self.detail.views()
     }
-
     pub(in crate::render::landscape) fn bytes(&self) -> u64 {
-        if self.budget.capacity == 0 {
-            return 4;
-        }
-        4 * (u64::from(self.ink.width())
-            * u64::from(self.ink.height())
-            * (1 + u64::from(self.detail.is_some()))
-            + self.slots.entries.len() as u64)
+        (self.main.bytes() + self.detail.bytes()).max(4)
     }
 
-    // The caller rebinds only when the physical texture was replaced.
     pub(in crate::render::landscape) fn flush(
         &mut self,
         history: &mut History,
         queue: &wgpu::Queue,
         frame: u32,
     ) -> (u32, bool) {
-        // Retire dead pages before matching free slots to new pages. A slot
-        // is always rewritten in full, even when its previous owner was dark.
-        history.dirty.retain(|&key| {
-            if let Some(detail) = history.finish.get(&key) {
-                if detail.iter().any(|&v| v != 0) {
-                    return true;
-                }
-                // A track can outlive the last temporary stain on its page.
-                // Free the secondary texture when only tread data remains.
-                history.finish.remove(&key);
-            }
-            if history.pages[&key].data.iter().any(|v| *v != 0) {
+        history.film_dirty.retain(|&key| {
+            if history.finish[&key].data.iter().any(|&v| v != 0) {
                 return true;
             }
-            history.pages.remove(&key);
-            history.clocks.remove(&key);
-            if self.budget.capacity != 0 {
-                self.slots.assign(key, false);
+            history.finish.remove(&key);
+            self.detail.release(key);
+            if let Some(page) = history.pages.get_mut(&key)
+                && !page.changed
+                && page.data.iter().all(|&v| v == 0)
+            {
+                page.changed = true;
+                history.dirty.push(key);
             }
             false
         });
-        let changed = self.budget.resize(history.pages.len() as u32, frame);
-        let detail_changed = self.detail.is_some() == history.finish.is_empty();
+        history.dirty.retain(|&key| {
+            // A page with only a reflective or disturbed surface still
+            // participates in the common lifetime clock.
+            if history.finish.contains_key(&key) || history.pages[&key].data.iter().any(|&v| v != 0)
+            {
+                return true;
+            }
+            history.pages.remove(&key);
+            if let Some(c) = history.clocks.remove(&key)
+                && let Some(at) = c.scheduled
+            {
+                history.due.remove(&(at, key));
+            }
+            self.main.release(key);
+            false
+        });
+        let (a, first) = self.main.flush(
+            &mut history.pages,
+            &mut history.dirty,
+            history.size,
+            queue,
+            frame,
+        );
+        let (b, second) = self.detail.flush(
+            &mut history.finish,
+            &mut history.film_dirty,
+            history.size,
+            queue,
+            frame,
+        );
+        (a + b, first || second)
+    }
+}
+impl Plane {
+    fn release(&mut self, key: Key) {
+        if self.budget.capacity != 0 {
+            self.slots.assign(key, false);
+        }
+    }
+    fn views(&self) -> [wgpu::TextureView; 2] {
+        [&self.ink, &self.table].map(|t| t.create_view(&Default::default()))
+    }
+    fn bytes(&self) -> u64 {
+        if self.budget.capacity == 0 {
+            return 0;
+        }
+        4 * (u64::from(self.ink.width()) * u64::from(self.ink.height())
+            + self.slots.entries.len() as u64)
+    }
+
+    fn flush(
+        &mut self,
+        pages: &mut std::collections::BTreeMap<Key, Page>,
+        dirty: &mut Vec<Key>,
+        size: Key,
+        queue: &wgpu::Queue,
+        frame: u32,
+    ) -> (u32, bool) {
+        let changed = self.budget.resize(pages.len() as u32, frame);
         if changed {
             let count = self.budget.capacity;
             let dims = if count == 0 {
                 [0, 0]
             } else {
-                history.size.map(|n| n / PAGE)
+                size.map(|n| n / PAGE)
             };
             self.slots = Slots::new(dims, count);
             let size = if count == 0 {
@@ -240,50 +283,41 @@ impl Atlas {
             } else {
                 texture(&self.device, "Landscape page table", dims)
             };
-            history.dirty.clear();
-            history.dirty.extend(history.pages.keys().copied());
+            dirty.clear();
+            dirty.extend(pages.keys().copied());
             log::debug!(
                 "Landscape marks resized: {} active, {count} slots, {} bytes",
-                history.pages.len(),
+                pages.len(),
                 self.bytes()
             );
-        }
-        if changed || detail_changed {
-            self.detail = (!history.finish.is_empty()).then(|| {
-                texture(
-                    &self.device,
-                    "Surface debris, heat, glaze and disturbed snow",
-                    [self.ink.width(), self.ink.height()],
-                )
-            });
         }
         // Group adjacent *physical* pages, independent of world distance.
         // Long wakes typically refresh every tile in a slot row. One write
         // per run avoids many small driver calls without touching a clean gap.
-        for &key in &history.dirty {
+        for &key in dirty.iter() {
             self.slots.assign(key, true);
         }
         let location = |key: &Key| self.slots.location(*key);
-        history.dirty.sort_unstable_by_key(|key| {
+        dirty.sort_unstable_by_key(|key| {
             let [x, y] = location(key);
             (y, x)
         });
         let mut writes = 0;
         const ROW: usize = PAGE as usize * 4;
-        for group in history.dirty.chunk_by(|a, b| {
+        for group in dirty.chunk_by(|a, b| {
             let [x, y] = location(a);
             [x + 1, y] == location(b)
         }) {
             let origin = location(&group[0]).map(|v| v * PAGE);
             let pixels = if group.len() == 1 {
-                let page = history.pages.get_mut(&group[0]).unwrap();
+                let page = pages.get_mut(&group[0]).unwrap();
                 page.changed = false;
                 page.data.as_slice()
             } else {
                 let pitch = ROW * group.len();
                 self.band.resize(pitch * PAGE as usize, 0);
                 for (i, key) in group.iter().enumerate() {
-                    let page = history.pages.get_mut(key).unwrap();
+                    let page = pages.get_mut(key).unwrap();
                     page.changed = false;
                     for (src, dst) in page
                         .data
@@ -303,30 +337,8 @@ impl Atlas {
                 pixels,
             );
             writes += 1;
-            if let Some(plate) = &self.detail {
-                // Empty slots must overwrite stale ash even when reused for ordinary tracks.
-                let pitch = ROW * group.len();
-                self.band.resize(pitch * PAGE as usize, 0);
-                self.band.fill(0);
-                for (i, key) in group.iter().enumerate() {
-                    if let Some(p) = history.finish.get(key) {
-                        for (src, dst) in p.chunks_exact(ROW).zip(self.band.chunks_exact_mut(pitch))
-                        {
-                            dst[i * ROW..(i + 1) * ROW].copy_from_slice(src);
-                        }
-                    }
-                }
-                upload(
-                    queue,
-                    plate,
-                    origin,
-                    [PAGE * group.len() as u32, PAGE],
-                    &self.band,
-                );
-                writes += 1;
-            }
         }
-        history.dirty.clear();
+        dirty.clear();
         let rows = &mut self.slots.rows;
         if rows.start < rows.end {
             let w = self.slots.width;
@@ -341,7 +353,7 @@ impl Atlas {
             rows.start = rows.end;
             writes += 1;
         }
-        (writes, changed || detail_changed)
+        (writes, changed)
     }
 }
 

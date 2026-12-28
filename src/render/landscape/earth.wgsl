@@ -1,6 +1,7 @@
-// Extra sparse RGBA8 plane shares the track page table. R = loose debris,
+// Independent sparse RGBA8 plane for impact details. R = loose debris,
 // G = cooling embers, B = glaze/oil, A = recent disruption of snow and water.
 @group(2) @binding(11) var geo_debris:texture_2d<f32>;
+@group(2) @binding(12) var geo_debris_pages:texture_2d<f32>;
 
 struct Survey {
     mark:vec4f,
@@ -9,6 +10,7 @@ struct Survey {
     lift:f32,
     water:f32,
     material_normal:vec3f,
+    cut_face:f32,
 };
 
 // Height here is cosmetic, in world pixels. Both slopes use map axes,
@@ -46,7 +48,7 @@ fn deposit(p:vec2f, kind:u32, ramp:u32, absolute:vec2f, d:vec2f) -> Survey {
     if kind!=5u && textureDimensions(geo_marks).x>1u {
         ink=geo_ink(pos);
         if textureDimensions(geo_debris).x>1u {
-            finish=geo_sparse(pos,geo_debris,geo_pages);
+            finish=geo_sparse(pos,geo_debris,geo_debris_pages);
         }
         if any(ink>vec4f(0.001)) {
             height=earth_height(ink,crater);
@@ -65,6 +67,9 @@ fn deposit(p:vec2f, kind:u32, ramp:u32, absolute:vec2f, d:vec2f) -> Survey {
             }
         }
     }
+    // An oblique key light, in map axes. Unlike a material normal this
+    // should not catch small, unrelated grass bumps at the edge of the pit.
+    let cut_face=clamp(dot(grad,vec2f(0.96,-0.28))*2.7,-1.,1.);
     if sharp>0. {
         // Seamless, prefiltered derivatives of the same four source layers,
         // including user DDS art. No derivative of a sprite boundary.
@@ -105,7 +110,7 @@ fn deposit(p:vec2f, kind:u32, ramp:u32, absolute:vec2f, d:vec2f) -> Survey {
         }
     }
     let lift=((p.x-absolute.x)+(p.y-absolute.y))*15.;
-    return Survey(ink,finish,earth_normal(grad),lift+height*0.8660254,water,material_normal);
+    return Survey(ink,finish,earth_normal(grad),lift+height*0.8660254,water,material_normal,cut_face);
 }
 
 // Broken clods have a bright upper face, an irregular chip and a short
@@ -157,8 +162,7 @@ fn weathered_ground(base:vec3f,s:Survey,soil:vec3f,stone:vec3f,snow_col:vec3f,ki
     // The pale, overturned lip follows the actual depression. A directional
     // reveal of subsoil breaks the silhouette on the sun-facing inside wall.
     let grit=geo_grain(floor(p*10.65)).z;
-    let n=s.material_normal;
-    let aspect=dot(vec2f(n.x,0.5*n.y-0.8660254*n.z),vec2f(-0.81,0.586));
+    let aspect=s.cut_face;
     let pit=t.a*crust;
     let wall=smoothstep(0.015,0.32,pit);
     let ashes=saturate(t.g*(1.16+grain*0.43));
@@ -168,8 +172,10 @@ fn weathered_ground(base:vec3f,s:Survey,soil:vec3f,stone:vec3f,snow_col:vec3f,ki
     let rim=saturate(t.b*(1.05+0.77*grain2))*crust;
     let carbon=mix(worn,vec3f(0.16,0.134,0.117),0.61)*(0.83-0.14*humidity)*mottled;
     let ash=mix(earth,vec3f(0.143,0.121,0.11),0.86)*(0.95-0.19*humidity)*mottled;
-    let side=saturate((0.44+contrast*aspect*1.33+0.28*grain)*(1.-smoothstep(0.16,0.83,pit)));
-    let cut_bank=mix(ash,soil_rim,side*0.88);
+    let side=saturate(0.36+contrast*aspect*0.93+0.33*grain+0.27*(grit-0.5))
+        *(1.-smoothstep(0.31,0.91,pit));
+    let cut_bank=mix(ash,soil_rim,side*0.73)*(1.+contrast*0.24*aspect);
+    let hollow=contrast*saturate(pit*3.4+rim)*0.29*max(0.,-aspect);
     col=mix(col,carbon,ashes);
     col=mix(col,cut_bank,wall*0.96);
     col=mix(col,soil_rim,rim);
@@ -179,15 +185,28 @@ fn weathered_ground(base:vec3f,s:Survey,soil:vec3f,stone:vec3f,snow_col:vec3f,ki
         let crack=(1.-smoothstep(0.014,0.125,seams))*smoothstep(0.10,0.58,ashes+pit);
         col*=1.-crack*(0.25+0.54*boundary);
     }
-    col*=1.-saturate(pit*0.12+t.g*0.07);
+    col*=1.-saturate(pit*0.058+t.g*0.044+hollow);
     col*=1.+contrast*shadow*saturate(pit*2.7+rim)*0.68;
     col=chips(col,p,chips_mask,stone,rock);
+    // Dense, flat wreckage leaves angular blocks rather than a ring of
+    // excavated soil. Scatter the larger blocks at a second spatial scale.
+    let rubble=smoothstep(0.56,0.84,film.r)*(1.-smoothstep(0.005,0.08,t.a+t.b+film.b))
+        *smoothstep(0.22,0.52,t.g)*crust;
+    if rubble>0.01 {
+        let broken=mix(vec3f(0.56,0.49,0.39),vec3f(0.36,0.39,0.43),grit);
+        col=chips(col,p*0.47+vec2f(1.27,-4.31),rubble,broken,true);
+        let fissure=sea_tex((p+geo.drift.xy)*0.28,0.23).a;
+        col*=1.-(1.-smoothstep(0.03,0.29,fissure))*rubble*0.55;
+    }
     // New impact or tread cuts into snow. Fresh snowfall gradually fills a
     // cold crater before it can obscure the much steeper illuminated rim.
     col=mix(col,snow_col*(0.94+0.055*grain2),saturate(frost*(0.38+0.48*pit+0.14*ashes)*(1.-0.62*rim))*(1.-cut));
     let glaze=saturate(film.b*(1.-frost));
     let shine=pow(saturate(dot(s.material_normal,normalize(vec3f(-0.24,0.73,0.79)))),19.);
-    let tar=vec3f(0.045,0.051,0.066)+vec3f(0.103,0.112,0.154)*shine*(0.45+grain2*0.55);
+    let oil=smoothstep(0.065,0.29,film.r)*(1.-smoothstep(0.025,0.18,t.a));
+    let streaks=smoothstep(0.67,0.95,grain2+grain*0.22);
+    let glint=mix(vec3f(0.21,0.28,0.37),vec3f(0.36,0.235,0.14),grit*oil);
+    let tar=vec3f(0.054,0.056,0.079)+glint*(shine+0.36*streaks*humidity)*(0.54+grain2*0.63);
     col=mix(col,tar,glaze);
     let margin=smoothstep(0.08,0.50,s.water)*(1.-smoothstep(0.51,0.98,s.water));
     let pool=mix(vec3f(0.095,0.145,0.155),vec3f(0.324,0.386,0.388),shine*0.62+0.25*grain);

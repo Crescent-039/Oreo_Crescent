@@ -370,6 +370,13 @@ fn prepare_save<'a>(
             .and_then(|a| a.landscape.as_ref())
             .map_or_else(Vec::new, |surface| surface.saved_cover()),
     )
+    .with_battlefield(
+        presentation
+            .tile_atlas
+            .as_ref()
+            .and_then(|a| a.landscape.as_ref())
+            .and_then(|surface| surface.saved_marks()),
+    )
     // Save_Game's VocClass::SaveStaticSounds (`0x00751620`): the map's
     // retained coordinate sounds, so a load can restart its ambient loops.
     // RESIDUAL: the audio owner keeps the list, so a session with no sound
