@@ -84,11 +84,26 @@ fn bank_depth(b:vec4f) -> f32 {
 fn fs_tide_mask(input:VertexOutput) -> WaterMaskOutput {
     let kind=u32(round(textureLoad(geo_field,vec2i(input.map_cell),0,0).a*255.0));
     var coverage=vec2f(-1.0);
+    var reserve=0.0;
     if tidal_kind(kind) {
         let b=shore_at(ocean_position(input));
         coverage=vec2f(select(0.0,1.0,b.x < -0.04),bank_depth(b));
+        // The mask may be reused while weather, wakes and waves advance.
+        // Use only the stationary shelf and authored style, never live snow.
+        let ice=u32(geo.climate.z)==1u;
+        let reef=u32(geo.climate.z)==4u;
+        let end=select(2.925,3.71,ice || reef);
+        let shelf=1.0-smoothstep(select(0.14,1.65,ice),end,-b.x);
+        reserve=geo.geology.x*geo.detail.x*shelf*select(0.78,0.98,ice);
     }
-    return terrain_mask(input,coverage);
+    var out=terrain_mask(input,coverage);
+    // Covered terrain uses alpha > 0.5. Keep coverage, height, water
+    // classification and refraction eligibility exactly as before. Only
+    // visible liquid uses the high alpha range for an optional second pass.
+    if out.terrain.r>0.8 {
+        out.terrain.a=1.0-reserve*0.375;
+    }
+    return out;
 }
 
 // Reject invisible quads before rasterization. The same per-pixel TMP

@@ -302,7 +302,7 @@ impl<'a> Source<'a> {
 
     /// The only bytes a style edit replaces are this section's settings.
     /// Keep comments and reject unknown settings rather than discarding them.
-    pub(super) fn surface(&self, surface: Option<&Surface>) -> Result<Vec<u8>> {
+    pub(super) fn surface(&self, surface: Option<&Surface>, resume: bool) -> Result<Vec<u8>> {
         use vera20k_core::map::landscape::SECTION;
         let mut body = Vec::new();
         let mut switched = false;
@@ -339,8 +339,8 @@ impl<'a> Source<'a> {
                 ),
                 "cannot safely replace unknown [{SECTION}] key {key}"
             );
-            if surface.is_none() {
-                // Disabling a style must not replace its materials, custom
+            if surface.is_none() || resume {
+                // Toggling a style must not replace its materials, custom
                 // spelling, line endings, comments or any of its parameters.
                 if key.eq_ignore_ascii_case("Enabled") {
                     let (_, value) = parts(line)?;
@@ -350,7 +350,7 @@ impl<'a> Source<'a> {
                         .context("Enabled value")?;
                     let at = line.len() - line[eq + 1..].trim_ascii_start().len();
                     body.extend_from_slice(&line[..at]);
-                    body.extend_from_slice(b"no");
+                    body.extend_from_slice(if resume { b"yes" } else { b"no" });
                     body.extend_from_slice(&line[at + value.len()..]);
                     switched = true;
                 } else {
@@ -362,7 +362,11 @@ impl<'a> Source<'a> {
                 body.extend_from_slice(&line[i..]);
             }
         }
-        if let Some(s) = surface {
+        if resume {
+            if !switched {
+                self.line(&mut body, "Enabled=yes");
+            }
+        } else if let Some(s) = surface {
             let text = s.section().map_err(|e| anyhow!("surface: {e}"))?;
             for line in text.lines().skip(1) {
                 self.line(&mut body, line);

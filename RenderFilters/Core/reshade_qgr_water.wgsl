@@ -190,5 +190,5 @@ fn QgrWaterVertical(input: VeraPixel) -> @location(0) vec4f {
     if srgb {
         color = to_linear_rgb(color);
     }
-    return vec4f(mix(base, color, input.params.x), 1.0);
+    return vec4f(mix(base, color, input.params.x * water_filter_gain(pixel)), 1.0);
 }

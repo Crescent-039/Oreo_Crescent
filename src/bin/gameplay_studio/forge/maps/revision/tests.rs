@@ -227,6 +227,12 @@ fn paused_layers_are_retained_and_can_be_applied_again() -> Result<()> {
     );
     let resumed = existing(&paused, json!({"surface":style}), "surface")?;
     assert_eq!(resumed.report["surface"], *style);
+    assert_eq!(resumed.bytes, raw);
+    let no_toggle = String::from_utf8(raw.clone())?.replace(" Enabled = yes  ; manual\r\n", "");
+    let without_key = image_with(no_toggle.into_bytes())?;
+    let activated = existing(&without_key, json!({"surface":style}), "surface")?;
+    assert_eq!(activated.report["surface"], *style);
+    assert!(String::from_utf8(activated.bytes)?.contains("\nEnabled=yes"));
     raw.extend_from_slice(b"enABLED=no\n");
     assert!(existing(&image_with(raw)?, json!({"surface":null}), "surface").is_err());
     Ok(())
