@@ -28,27 +28,38 @@ pub(crate) struct WindowsFullscreen {
 #[derive(Default)]
 struct DesktopShortcut {
     win: Option<KeyCode>,
+    // The gameplay modifier snapshot does not include the Windows keys.
+    // Track both edges even after another key has cancelled a standalone tap.
+    super_down: u8,
     alt: bool,
 }
 
 impl DesktopShortcut {
     fn key(&mut self, key: KeyCode, down: bool, modifiers: ModifiersState) -> bool {
         use KeyCode::*;
+        let win_bit = match key {
+            SuperLeft => 1,
+            SuperRight => 2,
+            _ => 0,
+        };
         if down {
-            self.win = match key {
-                SuperLeft | SuperRight if (modifiers - ModifiersState::SUPER).is_empty() => {
-                    Some(key)
-                }
-                _ => None,
-            };
+            self.win = (win_bit != 0
+                && self.super_down == 0
+                && !self.alt
+                && (modifiers - ModifiersState::SUPER).is_empty())
+            .then_some(key);
+            self.super_down |= win_bit;
             self.alt = match key {
-                AltLeft | AltRight => !modifiers.control_key() && !modifiers.super_key(),
+                AltLeft | AltRight => {
+                    self.super_down == 0 && !modifiers.control_key() && !modifiers.super_key()
+                }
                 Tab | ShiftLeft | ShiftRight => self.alt,
                 _ => false,
             };
         } else if matches!(key, AltLeft | AltRight) {
             self.alt = false;
-        } else if matches!(key, SuperLeft | SuperRight) {
+        } else if win_bit != 0 {
+            self.super_down &= !win_bit;
             return self.win.take() == Some(key);
         }
         false
@@ -279,6 +290,32 @@ mod tests {
             for &key in chord.iter().rev() {
                 assert!(!keys.key(key, false, modifiers));
             }
+        }
+    }
+
+    #[test]
+    fn windows_chords_survive_missing_super_modifier_including_both_sides() {
+        let empty = ModifiersState::empty();
+        for combo in [
+            &[SuperLeft, AltRight][..],
+            &[SuperRight, ShiftLeft, AltLeft],
+            &[SuperRight, SuperLeft],
+            &[AltLeft, SuperRight],
+        ] {
+            let mut keys = DesktopShortcut::default();
+            for &k in combo {
+                assert!(!keys.key(k, true, empty));
+            }
+            assert!(!keys.lost_focus());
+            for &k in combo {
+                assert!(!keys.key(k, true, empty));
+            }
+            for &k in combo.iter().rev() {
+                assert!(!keys.key(k, false, empty));
+            }
+            assert!(!keys.lost_focus());
+            assert!(!keys.key(SuperLeft, true, empty));
+            assert!(keys.key(SuperLeft, false, empty));
         }
     }
 

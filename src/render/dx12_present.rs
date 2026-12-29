@@ -66,8 +66,9 @@ impl Presenter {
             "Expected a BGRA DX12 frame, got {:?}",
             config.format
         );
+        let presenter = Self::allocate(device, window, handle.hwnd.get(), config)?;
         log::info!("DX12 window capture enabled (BGRA window DC)");
-        Ok(Self::allocate(device, window, handle.hwnd.get(), config))
+        Ok(presenter)
     }
 
     pub(super) fn resized(&self, config: &wgpu::SurfaceConfiguration) -> Option<Self> {
@@ -76,12 +77,16 @@ impl Presenter {
             return None;
         }
         let pixels = &self.pixels;
-        Some(Self::allocate(
-            &pixels.device,
-            pixels.window.clone(),
-            pixels.hwnd,
-            config,
-        ))
+        match Self::allocate(&pixels.device, pixels.window.clone(), pixels.hwnd, config) {
+            Ok(presenter) => Some(presenter),
+            Err(e) => {
+                // The old dimensions must never be copied into the new
+                // window. Acquisition will recreate a DXGI surface.
+                pixels.failed.store(true, Ordering::Release);
+                log::warn!("DX12 window capture resize failed: {e:#}");
+                None
+            }
+        }
     }
 
     fn allocate(
@@ -89,8 +94,11 @@ impl Presenter {
         window: Arc<Window>,
         hwnd: isize,
         config: &wgpu::SurfaceConfiguration,
-    ) -> Self {
-        let pitch = row_pitch(config.width);
+    ) -> Result<Self> {
+        let pitch = checked_pitch(config.width, config.height, &device.limits())?;
+        let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let target = CaptureTarget::new(device, config, config.format);
         let pixels = Arc::new(WindowPixels {
             window,
@@ -106,11 +114,19 @@ impl Presenter {
             pitch,
             failed: AtomicBool::new(false),
         });
-        Self {
+        // Both allocations are optional. Pop every scope before handling
+        // errors so a failed resize cannot swallow later device failures.
+        let validation = super::block_on(validation.pop());
+        let internal = super::block_on(internal.pop());
+        let memory = super::block_on(memory.pop());
+        if let Some(error) = validation.or(internal).or(memory) {
+            bail!("cannot allocate window capture texture or staging buffer: {error}");
+        }
+        Ok(Self {
             worker: FrameHandoff::new(),
             pixels,
             target,
-        }
+        })
     }
 
     pub(super) fn present(&self, queue: &wgpu::Queue, conversion: Option<&WebPresent>, vsync: bool) {
@@ -225,6 +241,26 @@ impl WindowPixels {
     }
 }
 
+fn checked_pitch(width: u32, height: u32, limits: &wgpu::Limits) -> Result<u32> {
+    let max = limits.max_texture_dimension_2d;
+    ensure!(
+        width > 0 && height > 0 && width <= max && height <= max && height <= i32::MAX as u32,
+        "window capture size {width}x{height} exceeds device limits"
+    );
+    ensure!(
+        width <= (u32::MAX - wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) / 4,
+        "invalid BGRA row width"
+    );
+    let pitch = row_pitch(width);
+    let bytes = u64::from(pitch) * u64::from(height);
+    ensure!(
+        bytes <= limits.max_buffer_size,
+        "capture buffer needs {bytes} bytes, device allows {}",
+        limits.max_buffer_size
+    );
+    Ok(pitch)
+}
+
 fn row_pitch(width: u32) -> u32 {
     (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
 }
@@ -244,6 +280,25 @@ fn bitmap_info(pitch: u32, height: u32) -> BITMAPINFO {
         },
         ..Default::default()
     }
+}
+
+#[cfg(all(test, tests_render_a_r))]
+#[test]
+fn reject_oversized_padded_readback_before_allocating() {
+    let mut limits = wgpu::Limits {
+        max_texture_dimension_2d: 16384,
+        max_buffer_size: 256 << 20,
+        ..Default::default()
+    };
+    assert_eq!(checked_pitch(3840, 2160, &limits).unwrap(), 15360);
+    assert!(checked_pitch(12288, 5760, &limits).is_err());
+    assert!(checked_pitch(u32::MAX, 1, &limits).is_err());
+    assert!(checked_pitch(0, 1, &limits).is_err());
+    assert!(checked_pitch(1, 0, &limits).is_err());
+    limits.max_buffer_size = 4 * 1370 * 811;
+    assert!(checked_pitch(1370, 811, &limits).is_err());
+    limits.max_buffer_size = 4 * 1408 * 811;
+    assert_eq!(checked_pitch(1370, 811, &limits).unwrap(), 1408 * 4);
 }
 
 #[cfg(all(test, tests_render_a_r))]
@@ -324,7 +379,10 @@ fn dx12_window_stages_resizes_and_restores_dxgi() {
         eprintln!("DC copy {w}x{h}, row pitch {}", presenter.pixels.pitch);
     }
     let failed = gpu.dx12_present.lock().unwrap().as_ref().unwrap().clone();
-    failed.pixels.failed.store(true, Ordering::Release);
+    let mut refused = gpu.config().clone();
+    refused.width = u32::MAX;
+    assert!(failed.resized(&refused).is_none());
+    assert!(failed.failed());
     gpu.resize(531, 287);
     let recovered = gpu.acquire_frame().unwrap();
     assert!(gpu.dx12_present.lock().unwrap().is_none());
@@ -335,5 +393,5 @@ fn dx12_window_stages_resizes_and_restores_dxgi() {
         assert!(frame.surface.is_some());
         frame.present(gpu.queue());
     }
-    eprintln!("DXGI restored after simulated presentation failure");
+    eprintln!("DXGI restored after oversized window allocation was refused");
 }

@@ -3090,6 +3090,17 @@ impl ApplicationHandler for App {
             !replay && in_game && crate::app::match_runtime::watching::active(&state.match_state);
         let replay_observer = replay && in_game && state.frontend.replays.playing();
         let observer_mouse = watching || replay_observer;
+        // Observer input below can consume key-up before it reaches the
+        // normal hotkeys. Desktop switches apply to observers too, but
+        // capture and hidden runs must never change the user's desktop.
+        #[cfg(windows)]
+        if !shell_capture_active && !hidden_run_active {
+            state.platform.fullscreen.window_event(
+                &state.platform.window,
+                &event,
+                state.platform.modifiers.live(),
+            );
+        }
         if replay || watching {
             match &event {
                 WindowEvent::CloseRequested if replay && !state.frontend.replays.playing() => {
@@ -3419,13 +3430,6 @@ impl ApplicationHandler for App {
             }
             return;
         }
-
-        #[cfg(windows)]
-        state.platform.fullscreen.window_event(
-            &state.platform.window,
-            &event,
-            state.platform.modifiers.live(),
-        );
 
         // Physical input survives consumed shell, movie and tactical messages.
         // Native54F5C0->53EC90 polls the current buttons after such gates lift.

@@ -1132,15 +1132,15 @@ impl GpuContext {
                     fallback.configure(&self.device, &self.config);
                     *surface = Some(fallback);
                     dc.take();
-                    log::warn!("Window DC disabled after a copy failure, restored DXGI");
+                    log::warn!("Window DC disabled after presentation failure, restored DXGI");
                 } else {
                     let mut frame = presenter.target.frame();
-            let vsync = self.config.present_mode == wgpu::PresentMode::Fifo;
-            frame.dx12_present = Some((presenter.clone(), vsync));
-            if let Some(conversion) = &self.web_present {
-                frame.texture = conversion.texture.clone();
-                frame.web_present = Some(conversion.clone());
-            }
+                    let vsync = self.config.present_mode == wgpu::PresentMode::Fifo;
+                    frame.dx12_present = Some((presenter.clone(), vsync));
+                    if let Some(conversion) = &self.web_present {
+                        frame.texture = conversion.texture.clone();
+                        frame.web_present = Some(conversion.clone());
+                    }
                     return Ok(Some(frame));
                 }
             }
