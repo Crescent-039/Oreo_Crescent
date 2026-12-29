@@ -113,6 +113,12 @@ impl Profile {
     pub fn running(&self) -> bool {
         self.active.is_some()
     }
+    pub(super) fn replace_with(&mut self, mut target: Self) -> Result<()> {
+        target.sequence = self.sequence;
+        target.advance()?;
+        *self = target;
+        Ok(())
+    }
     fn credits(&self) -> Result<u32> {
         let income: u64 = self.completed.values().copied().map(u64::from).sum();
         let total: u64 = self.owned.values().copied().map(u64::from).sum();

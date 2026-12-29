@@ -15,6 +15,10 @@ pub(super) fn offline_seed(sample: bool, seed: u32) -> String {
     }
 }
 
+pub(super) fn player_recipe(sample: bool, speed: u8) -> String {
+    offline(sample).replace("GameSpeed=2", &format!("GameSpeed={speed}"))
+}
+
 pub(crate) fn validate(work: &std::path::Path, exe: &std::path::Path) -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
     let game = exe.parent().context("Studio engine directory")?;
@@ -41,6 +45,9 @@ pub(crate) fn validate(work: &std::path::Path, exe: &std::path::Path) -> anyhow:
     ensure!(
         (ini == offline(true)
             || ini == offline(false)
+            || (1..=5).any(
+                |speed| ini == player_recipe(true, speed) || ini == player_recipe(false, speed)
+            )
             || ini
                 .lines()
                 .find_map(|s| s.strip_prefix("Seed="))

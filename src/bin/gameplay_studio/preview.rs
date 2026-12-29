@@ -3,6 +3,8 @@ use super::scenario::Trial;
 use super::*;
 #[path = "input_plan.rs"]
 pub(super) mod controls;
+#[path = "player_profile.rs"]
+mod player_profile;
 use controls::Script;
 use vera20k_core::{map::map_file::MapFile, util::config::GameConfig};
 
@@ -17,6 +19,7 @@ pub(super) mod studio_session;
 pub(super) enum Launch {
     Map(LaunchSize, LaunchMode),
     Campaign(LaunchSize, LaunchMode),
+    Player,
     Test(u32),
 }
 
@@ -24,14 +27,14 @@ impl Launch {
     pub(super) fn frames(self) -> Option<u32> {
         match self {
             Self::Test(frames) => Some(frames),
-            Self::Map(..) | Self::Campaign(..) => None,
+            Self::Map(..) | Self::Campaign(..) | Self::Player => None,
         }
     }
 
     fn mode(self) -> LaunchMode {
         match self {
             Self::Map(_, mode) | Self::Campaign(_, mode) => mode,
-            Self::Test(_) => LaunchMode::Windowed,
+            Self::Test(_) | Self::Player => LaunchMode::Windowed,
         }
     }
 
@@ -50,6 +53,7 @@ impl Launch {
 
     fn write_profile(self, dir: &Path, player: Option<&Script>, voice: Option<&str>) -> Result<()> {
         let [w, h] = match self {
+            Self::Player => bail!("player settings must come from the installation"),
             Self::Map(size, _) | Self::Campaign(size, _) => size.pixels(),
             Self::Test(_) => player.map_or([1280, 720], |script| script.size),
         };
@@ -560,7 +564,7 @@ impl Workspace {
     ) -> Result<Value> {
         let exe = self.game.as_ref().context("未配置试玩程序")?;
         let frames = launch.frames();
-        let campaign = matches!(launch, Launch::Campaign(..));
+        let campaign = matches!(launch, Launch::Campaign(..) | Launch::Player);
         if let Some(player) = player {
             player.validate(
                 plan.map(|t| t.frames)
@@ -568,8 +572,13 @@ impl Workspace {
                     .context("input needs a frame limit")?,
             )?;
         }
-        let voice = std::env::var("OREO_STUDIO_VOICE_VOLUME").ok();
-        launch.write_profile(tmp.path(), player, voice.as_deref())?;
+        let mode = if matches!(launch, Launch::Player) {
+            player_profile::inherit(exe.parent().context("missing game directory")?, tmp.path())?
+        } else {
+            let voice = std::env::var("OREO_STUDIO_VOICE_VOLUME").ok();
+            launch.write_profile(tmp.path(), player, voice.as_deref())?;
+            launch.mode()
+        };
         if let Some(seed) = seed {
             let spawn = tmp.path().join("spawn.ini");
             let sample = fs::read_to_string(&spawn)? == studio_session::offline(true);
@@ -595,7 +604,7 @@ impl Workspace {
             .env("OREO_STUDIO_PREVIEW", "1")
             .arg("--mod")
             .arg(&self.name)
-            .args(launch.mode().windowed().then_some("-WIN"))
+            .args(mode.windowed().then_some("-WIN"))
             .arg("-SPAWN")
             .stdin(Stdio::null())
             .stdout(Stdio::null())

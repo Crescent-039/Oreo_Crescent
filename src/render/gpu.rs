@@ -708,7 +708,7 @@ impl GpuContext {
         let dx12_present = if dx12_present::requested(
             adapter_info.backend,
             hidden_capture,
-            std::env::var("OREO_DX12_WINDOW_CAPTURE").ok().as_deref(),
+            super::reshade::quality::capture_option().as_deref(),
         ) {
             match dx12_present::Presenter::new(&device, window.clone(), &config) {
                 Ok(presenter) => Some(Arc::new(presenter)),

@@ -1,6 +1,7 @@
 //! Native battlefield effects inspired by ReShade for Yuri's Revenge.
 //! wgpu validates the WGSL and creates the battlefield pipelines at startup.
 
+pub(super) mod quality;
 mod story;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -377,6 +378,7 @@ fn pipeline_parts(device: &wgpu::Device) -> (
 }
 
 pub(crate) struct Effects {
+    quality: quality::Quality,
     story: story::StoryFx,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -481,13 +483,14 @@ impl Effects {
         preview: bool,
     ) -> Option<Self> {
         let saved = directory.and_then(RenderPreset::read);
-        let preview = preview || saved.is_some();
+        let quality = quality::Quality::read(directory);
+        let preview = preview || saved.is_some() || quality.needs_pipeline();
         let local = directory.map(|dir| dir.join("RenderAssets"));
         let installed = std::env::current_exe().ok().and_then(|exe| {
             crate::util::platform_dir::packaged_resource_dir(exe.parent()?, "RenderAssets")
         });
         let assets = local.iter().chain(installed.iter()).filter(|_| preview);
-        let water_assets = assets.clone().find(|dir| dir.join("DefaultPreset.ini").is_file())
+        let water_assets = assets.clone().find(|dir| quality.detailed_water() && dir.join("DefaultPreset.ini").is_file())
             .map(PathBuf::as_path);
         let cloud_asset = assets.map(|dir| dir.join("reshade-shaders/Textures/cloud_map.jpg"))
             .find(|path| path.is_file());
@@ -495,6 +498,21 @@ impl Effects {
         let custom = std::env::var_os("VERA20K_RESHADE_WGSL")
             .filter(|value| !value.is_empty())
             .map(|path| CustomFilter::new(path.into(), None))
+            .or_else(|| {
+                if !quality.sun() { return None; }
+                let name = "LiveBuildingLight.wgsl";
+                let path = filter_path(directory?, name)?;
+                if !path.is_file() { return None; }
+                let mut filter = CustomFilter::new(path, Some(name.into()));
+                if let Some(preset) = &saved {
+                    if preset.wgsl_filter.as_deref() == Some(name) {
+                        filter.saved.clone_from(&preset.wgsl_values);
+                    } else if let Some(values) = preset.wgsl_history.get(name) {
+                        filter.saved.clone_from(values);
+                    }
+                }
+                Some(filter)
+            })
             .or_else(|| {
                 let preset = saved.as_ref()?;
                 let name = preset.wgsl_filter.as_deref()?;
@@ -512,6 +530,7 @@ impl Effects {
             water_assets,
             cloud_asset.as_deref(),
             directory,
+            quality,
             false,
         ) {
             Ok(mut effects) => {
@@ -524,6 +543,7 @@ impl Effects {
                     }
                     saved.apply(&mut effects.tuning);
                 }
+                quality.apply(&mut effects.tuning);
                 Some(effects)
             }
             Err(error) => {
@@ -539,7 +559,7 @@ impl Effects {
         batch: &BatchRenderer,
         directory: Option<&Path>,
     ) -> Option<Self> {
-        Self::new(gpu, batch, false, None, false, None, None, directory, true)
+        Self::new(gpu, batch, false, None, false, None, None, directory, quality::Quality::read(directory), true)
             .inspect_err(|e| log::warn!("Story effects disabled: {e:#}"))
             .ok()
     }
@@ -553,6 +573,7 @@ impl Effects {
         water_assets: Option<&Path>,
         cloud_asset: Option<&Path>,
         directory: Option<&Path>,
+        quality: quality::Quality,
         story_only: bool,
     ) -> Result<Self> {
         let device = gpu.device();
@@ -647,6 +668,7 @@ impl Effects {
             bloom: if qgr.as_ref().is_some_and(QgrEffects::bloom_enabled) { 1.0 } else { 0.0 },
         };
         Ok(Self {
+            quality,
             layout,
             sampler,
             scratch: RefCell::new(None),

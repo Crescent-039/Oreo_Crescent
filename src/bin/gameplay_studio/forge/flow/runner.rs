@@ -226,7 +226,9 @@ fn wait_for_match(
         if result["running"] == false {
             ensure!(
                 ws.package.is_none() || result["compiled"] == true,
-                "本局未载入指定成品包"
+                "本局未载入指定成品包（退出码 {}）{}",
+                result["report"]["exit_code"],
+                result["report"]["reason"].as_str().unwrap_or_default()
             );
             return report(&result, map, Some(&s.campaign));
         }

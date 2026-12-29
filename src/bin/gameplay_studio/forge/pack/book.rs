@@ -150,6 +150,7 @@ pub(super) fn open(path: &Path, expected: Option<&str>) -> Result<Build> {
         image,
         names: vec![],
         descriptor,
+        player_home: None,
         book: Some(book),
     })
 }
@@ -166,6 +167,54 @@ impl Book {
     }
 }
 impl Build {
+    // The library may ask for one PNG, never arbitrary files from the book
+    // or the game directory. Do not unpack a stage to obtain the cover.
+    pub(in super::super) fn cover_png(
+        &self,
+        path: &Path,
+        id: &str,
+        name: &str,
+    ) -> Result<Option<Bytes>> {
+        const CAP: usize = 5 << 20;
+        let data = if let Some(book) = &self.book {
+            let Some(item) = book
+                .stages
+                .get(id)
+                .context("missing stage")?
+                .iter()
+                .find(|v| v.name == name)
+            else {
+                return Ok(None);
+            };
+            ensure!(
+                book.chunks
+                    .get(&item.blob)
+                    .is_some_and(|v| v.plain as usize <= CAP),
+                "cover exceeds 5 MiB"
+            );
+            book.get(&mut File::open(path)?, &item.blob)?
+        } else {
+            let Some(data) = self.image.files.get(name) else {
+                return Ok(None);
+            };
+            data.clone()
+        };
+        ensure!(
+            data.len() <= CAP && data.starts_with(b"\x89PNG\r\n\x1a\n"),
+            "invalid cover PNG"
+        );
+        let (w, h) = image::ImageReader::with_format(
+            std::io::Cursor::new(data.as_ref()),
+            image::ImageFormat::Png,
+        )
+        .into_dimensions()?;
+        ensure!(
+            (1..=4096).contains(&w) && (1..=4096).contains(&h),
+            "cover exceeds 4096 px"
+        );
+        Ok(Some(data))
+    }
+
     pub(in super::super) fn preview_map(&self, path: &Path, id: &str, map: &str) -> Result<Bytes> {
         if let Some(book) = &self.book
             && let Some(rel) = map.strip_prefix("project/")

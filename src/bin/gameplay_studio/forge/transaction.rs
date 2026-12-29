@@ -19,6 +19,10 @@ pub(super) fn folder(root: &Path, leaf: &str) -> Result<PathBuf> {
     Ok(p)
 }
 pub(super) fn home(ws: &Workspace) -> Result<PathBuf> {
+    if let Some(root) = ws.package.as_ref().and_then(|p| p.player_home.as_ref()) {
+        ensure!(plain(root)?.is_dir(), "invalid player directory");
+        return Ok(root.clone());
+    }
     let output = ws.output()?;
     if let Some(package) = &ws.package {
         return folder(

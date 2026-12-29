@@ -54,6 +54,8 @@ pub(crate) struct Build {
     pub(in super::super) image: Image,
     pub(in super::super) names: Vec<String>,
     pub(super) descriptor: Value,
+    // Set only by the installed player's restricted entry point.
+    pub(super) player_home: Option<PathBuf>,
     book: Option<book::Book>,
 }
 
@@ -381,6 +383,7 @@ pub(super) fn decode(path: &Path, expected: Option<&str>) -> Result<Build> {
         image,
         names,
         descriptor,
+        player_home: None,
         book: None,
     })
 }

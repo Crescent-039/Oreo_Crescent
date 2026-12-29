@@ -16,6 +16,8 @@ pub(super) struct Campaign {
     pub plugin: String,
     pub title: String,
     #[serde(default)]
+    pub publication: Publication,
+    #[serde(default)]
     pub subtitle: String,
     #[serde(default)]
     pub menu: Menu,
@@ -25,6 +27,16 @@ pub(super) struct Campaign {
     pub difficulties: Vec<Difficulty>,
     #[serde(default)]
     pub items: Vec<Item>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub(super) struct Publication {
+    pub author: String,
+    pub version: String,
+    pub min_player: u16,
+    pub requirements: String,
+    pub cover: String,
 }
 
 #[derive(Deserialize)]
@@ -170,6 +182,17 @@ impl Campaign {
         identifier(&flow.id)?;
         text(&flow.title, 80, true)?;
         text(&flow.subtitle, 256, false)?;
+        text(&flow.publication.author, 80, false)?;
+        text(&flow.publication.version, 32, false)?;
+        text(&flow.publication.requirements, 160, false)?;
+        let cover = &flow.publication.cover;
+        if !cover.is_empty() {
+            content::name(cover)?;
+            ensure!(
+                cover.to_ascii_lowercase().ends_with(".png"),
+                "publication.cover expects a PNG basename"
+            );
+        }
         for label in [
             &flow.menu.start,
             &flow.menu.tutorial,
@@ -335,6 +358,7 @@ pub(super) fn describe() -> Value {
         "context":"In the selected simulation plugin, Plugin.data('flow') returns {campaign, season, stage, difficulty, tutorial, level, credits, completed, owned, equipped?, stats}. IDs for completed stages and owned items are boolean table keys.",
         "slots":"flow.slots lists default, second and third with credits, difficulty, stage and any per-slot errors. flow.status defaults to default, independent of the native menu preference.",
         "play":"Pass flow.status.version to flow.change or flow.play. The latter launches one muted, hidden single-player match for up to frames. Optional inputs are validated player steps at 1280x720. Inspect player.passed separately. No client result or file input. Read status after a timeout.",
+        "publication":"Optional flow.json publication = {author, version, minPlayer, requirements, cover}. The cover is a PNG basename in the first stage. OreoPlayer protocol 1. Preserve id and season for progress-compatible releases.",
         "example":"examples/gameplay/SignalRun"
     })
 }
