@@ -16,18 +16,18 @@ fn ground_receiver(n:vec3f,lift:f32,tag:u32,depth:f32) -> TerrainReceiver {
 fn fs_earth_receiver(input:VertexOutput)->TerrainReceiver {
     if tactical_a_raw_at(input.position.xy)<127u {discard;}
     let cell=vec2i(input.map_cell);
-    let kind=u32(round(textureLoad(geo_field,cell,0,0).a*255.))&7u;
+    let bits=u32(round(textureLoad(geo_field,cell,0,0).a*255.));
+    let kind=bits&7u;
     if kind==0u || kind==5u || connected_water(input) {discard;}
     if covered_color(input).a<0.999 {discard;}
     let ramp=(input.fx_flags>>24u)&31u;
-    let z=f32((input.fx_flags>>16u)&255u)-128.;
     let p=input.map_cell+geo_footprint(input.diamond,ramp);
-    let x=(input.diamond.x-30.)/60.;
-    let y=input.diamond.y/30.-z*0.5;
-    let absolute=input.map_cell+vec2f(y+x,y-x);
-    let q=absolute+material_warp(absolute)*(0.79*geo.detail.z);
+    let absolute=projected_ground(input);
+    let warp=material_warp(absolute);
+    let q=absolute+warp*(0.79*geo.detail.z);
     let d=q*(geo.detail.y/15.)+geo.drift.xy;
-    let s=deposit(p,kind,ramp,absolute,d);
+    let profile=rock_profile(bits,absolute,warp);
+    let s=deposit(p,kind,ramp,absolute,d,profile,warp);
     return ground_receiver(s.normal,s.lift,1u,tile_depth(input));
 }
 @fragment

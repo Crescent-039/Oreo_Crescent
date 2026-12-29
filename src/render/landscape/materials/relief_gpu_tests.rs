@@ -43,9 +43,16 @@ fn grains_respond_to_zoom_and_lighting_without_moving_native_depth() {
             tex.size(),
         );
     };
-    let field = texture(8, 3, 1);
-    let data =
-        [[128u8, 128, 0, 1], [255, 255, 130, 255], [128, 255, 0, 128]].map(|pixel| [pixel; 64]);
+    let field = texture(8, 6, 1);
+    let data = [
+        [128u8, 128, 0, 1],
+        [255, 255, 130, 255],
+        [128, 255, 0, 128],
+        [0; 4],
+        [0; 4],
+        [0; 4],
+    ]
+    .map(|pixel| [pixel; 64]);
     write(&field, bytemuck::cast_slice(&data));
     let map = field.create_view(&Default::default());
     let grains = texture(SIZE, 7, super::LEVELS);
@@ -62,7 +69,7 @@ fn grains_respond_to_zoom_and_lighting_without_moving_native_depth() {
     let page = texture(1, 1, 1);
     write(&page, &[80, 109, 64, 255]);
     let page_view = page.create_view(&Default::default());
-    let seams = texture(1, 1, 1);
+    let seams = texture(32, 1, 1);
     let seam_view = seams.create_view(&Default::default());
     let dummy = texture(1, 1, 1).create_view(&Default::default());
     let tile = batch.create_zdepth_bind_group_on_device(device, &page_view, &dummy);
@@ -84,7 +91,7 @@ fn grains_respond_to_zoom_and_lighting_without_moving_native_depth() {
     let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: None,
         contents: bytemuck::bytes_of(&earth),
-        usage: wgpu::BufferUsages::VERTEX,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
     });
     let color = gpu.target(size, format);
     let receiver = gpu.target(size, wgpu::TextureFormat::Rgba8Uint);
@@ -92,7 +99,7 @@ fn grains_respond_to_zoom_and_lighting_without_moving_native_depth() {
     let cv = color.create_view(&Default::default());
     let rv = receiver.create_view(&Default::default());
     let dv = depth.create_view(&Default::default());
-    let render = |zoom, budget, azimuth, prior, wear| {
+    let render_full = |zoom, budget, azimuth, prior, wear, cliff| {
         let mut view = camera(size);
         view.camera_pos = [28., 163.];
         view.zoom = zoom;
@@ -102,9 +109,12 @@ fn grains_respond_to_zoom_and_lighting_without_moving_native_depth() {
         values[7] = 8.;
         values[27] = wear;
         values[atmosphere::DETAILS] = 1.;
+        values[atmosphere::DETAILS + 2] = wear;
         values[atmosphere::SUN - 2..atmosphere::SUN].copy_from_slice(&[azimuth, 0.55]);
         values[atmosphere::SUN + 2] = 1.;
         values[atmosphere::LOOK + 3] = budget;
+        values[atmosphere::TRANSIT + 3] = cliff;
+        values[atmosphere::SUN + 3] = 0.9;
         queue.write_buffer(&params, 0, bytemuck::cast_slice(&values));
         let mut encoder = device.create_command_encoder(&Default::default());
         for target in [&cv, &rv] {
@@ -132,6 +142,8 @@ fn grains_respond_to_zoom_and_lighting_without_moving_native_depth() {
         let reads = [&color, &receiver, &depth].map(|t| gpu.read(&mut encoder, t));
         gpu.finish(encoder, &reads, size)
     };
+    let render =
+        |zoom, budget, azimuth, prior, wear| render_full(zoom, budget, azimuth, prior, wear, 0.);
     let draw = |zoom, budget, azimuth, prior| render(zoom, budget, azimuth, prior, 0.);
     let visible = u16::MAX;
     let changed = |a: &[u8], b: &[u8]| {
@@ -166,6 +178,38 @@ fn grains_respond_to_zoom_and_lighting_without_moving_native_depth() {
     );
     assert!(draw(0.66, 1., 1.4, visible) == draw(0.66, 0., 1.4, visible));
     assert!(draw(2.5, 1., 1.4, 32000) == draw(2.5, 0., 1.4, 32000));
+    // With all other textures constant a shoulder should keep some
+    // gravel, but a single pixel cannot span most of its tonal range.
+    // A piecewise constant hash on fine diamonds violates this at 310%.
+    let mut pass_field = data;
+    pass_field[2].fill([128, 255, 137, 128]);
+    write(&field, bytemuck::cast_slice(&pass_field));
+    let close = draw(3.1, 0., 1.4, visible);
+    let mut low = u8::MAX;
+    let mut high = 0;
+    let mut jump = 0;
+    for y in 20..76 {
+        for x in 25..144 {
+            let i = (x + y * size[0] as usize) * 4;
+            let sample = close[0][i];
+            if close[0][i + 3] == 0 || close[0][i + 4 * size[0] as usize + 3] == 0 {
+                continue;
+            }
+            low = low.min(sample);
+            high = high.max(sample);
+            jump = jump.max(sample.abs_diff(close[0][i + 4 * size[0] as usize]));
+        }
+    }
+    let range = high.saturating_sub(low);
+    assert!(
+        range > 5 && u16::from(jump) * 3 < u16::from(range) * 2,
+        "pass grain steps {jump}, range {range}"
+    );
+    write(&field, bytemuck::cast_slice(&data));
+    let plain = draw(3.1, 0., 1.4, visible);
+    assert!(changed(&close[0], &plain[0]) > 140);
+    assert!(close[1] == plain[1] && close[2] == plain[2]);
+
     // Exercise both axes, single and paired centres, plus a hedge and
     // ditch. Line colour must not change the receiver class or native Z.
     let selected = |code: u8, wear, z| {
@@ -196,7 +240,10 @@ fn grains_respond_to_zoom_and_lighting_without_moving_native_depth() {
         flat[0].fill([128, 128, 188, kind]);
         flat[1].fill([255, 255, 0, 255]);
         write(&field, bytemuck::cast_slice(&flat));
-        write(&seams, &[127, 127, 127, joint]);
+        write(
+            &seams,
+            bytemuck::cast_slice(&[[127u8, 127, 127, joint]; 1024]),
+        );
         render(2.5, 1., 1.4, visible, 0.9)
     };
     assert!(
@@ -207,4 +254,138 @@ fn grains_respond_to_zoom_and_lighting_without_moving_native_depth() {
         changed(&surface(2, 0)[0], &surface(2, 255)[0]) > 70,
         "cliff joint control had no effect"
     );
+
+    // Reverse the sampled cross-slope derivative while leaving the
+    // cellular mask and the varying drainage heights identical. Only
+    // the tilted, eroded surface should respond, never Z or receivers.
+    let runnels = |flip: bool, erosion| {
+        let mut bank = data;
+        bank[0].fill([128, 208, 0, 1]);
+        write(&field, bytemuck::cast_slice(&bank));
+        let wind: Vec<[u8; 4]> = (0..1024)
+            .map(|n| {
+                let up = (n / 32) % 4 < 2;
+                let across = if up == flip { 190 } else { 66 };
+                let height = if up { 138 } else { 118 };
+                [127, across, height, 128]
+            })
+            .collect();
+        write(&seams, bytemuck::cast_slice(&wind));
+        render(2.5, 1., 1.4, visible, erosion)
+    };
+    assert!(runnels(false, 0.) == runnels(true, 0.));
+    let incised = runnels(false, 1.);
+    let opposite = runnels(true, 1.);
+    assert!(changed(&incised[0], &opposite[0]) > 70);
+    assert!(incised[1] == opposite[1] && incised[2] == opposite[2]);
+
+    // A ramp cap can select either its own ROCK diamond or the extra
+    // pixels of a GROUND neighbour. Both must agree on colour and normal
+    // at the same projected coordinate. Plane 5 here is the scarp, not a
+    // solar horizon. The original art and physical depth remain distinct.
+    let shoulder = |kind: u8, face: u8, art: [u8; 4], flags: u8| {
+        let mut ground = data;
+        ground[0].fill([130, 165, 158, kind]);
+        ground[2].fill([88, 255, flags, 92]);
+        ground[5].fill([face, 0, 255, 123]);
+        write(&page, &art);
+        write(&field, bytemuck::cast_slice(&ground));
+        render_full(2.5, 1., 1.4, visible, 0.9, 5.)
+    };
+    let turf = [80, 109, 64, 255];
+    let wall = [48, 39, 32, 255];
+    for face in [0, 121, 255] {
+        for lane in [0, 160] {
+            let a = shoulder(1, face, turf, lane);
+            let b = shoulder(2, face, wall, lane);
+            assert!(
+                a[0] == b[0],
+                "colour at material change {face}, pass {lane}"
+            );
+            assert!(a[1] == b[1], "light receiver at material change {face}");
+            assert!(a[2] == b[2], "Z at material change {face}");
+        }
+    }
+    // With the solar horizon disabled, moving the optional scarp
+    // to the last available slot must not add a spurious dark band.
+    let mut plane = data;
+    plane[5].fill([0, 0, 255, 0]);
+    write(&field, bytemuck::cast_slice(&plane));
+    let no_sun = render_full(2.5, 1., 1.4, visible, 0.9, 5.);
+    plane[3] = plane[5];
+    plane[5].fill([0; 4]);
+    write(&field, bytemuck::cast_slice(&plane));
+    let empty_sun = render_full(2.5, 1., 1.4, visible, 0.9, 3.);
+    assert!(no_sun == empty_sun, "scarp data leaked into solar sectors");
+    // Physical rock with profile 1 is a detached outcrop. Changing
+    // the neighbouring cliff's projection cannot overwrite its surface.
+    let detached = 2 | (1 << 3);
+    let isolated = shoulder(detached, 0, wall, 0);
+    assert!(isolated == shoulder(detached, 255, wall, 0));
+    assert!(changed(&isolated[0], &shoulder(2, 0, wall, 0)[0]) > 140);
+    let edge = shoulder(1, 0, turf, 0);
+    let outcrop = shoulder(1, 255, turf, 0);
+    assert!(changed(&edge[0], &outcrop[0]) > 140);
+    assert!(edge[2] == outcrop[2], "scarp moved the native surface");
+    // Render through a different physical tile and an inclined footprint.
+    // Both level 0 (6,4) and level 2 (7,5) project to the same world ray.
+    let low = shoulder(1, 121, turf, 0);
+    let flat = earth.draw_state.fx_flags;
+    earth.draw_state.fx_flags =
+        (130 << crate::render::draw_state::FX_TERRAIN_ELEVATION_SHIFT) | (4 << 24);
+    queue.write_buffer(&vertices, 0, bytemuck::bytes_of(&earth));
+    let high = shoulder(2, 121, wall, 0);
+    assert!(low[0] == high[0], "colour changed with the cap elevation");
+    assert!(low[1] == high[1], "receiver changed with the cap elevation");
+    assert!(low[2] == high[2], "native Z changed with the material");
+    // Inside the broad material apron but off both faces, keep the
+    // physical grade and half-level height of a traversable slope.
+    let approach = shoulder(1, 0, turf, 0);
+    let mut outside = data;
+    outside[0].fill([130, 165, 158, 1]);
+    outside[2].fill([88, 255, 0, 92]);
+    write(&field, bytemuck::cast_slice(&outside));
+    let native = render(2.5, 1., 1.4, visible, 0.9);
+    assert!(
+        approach[1] == native[1],
+        "cliff apron changed ramp lighting"
+    );
+    assert!(
+        approach[1] != edge[1],
+        "test slope must differ from flat land"
+    );
+    earth.draw_state.fx_flags = flat;
+    queue.write_buffer(&vertices, 0, bytemuck::bytes_of(&earth));
+
+    // The last unpaved part of the road must blend into terrain in both
+    // passes. A continuous street still has its painted road surface.
+    let strip = |kind: u8, end: u8| {
+        let mut ground = data;
+        ground[0].fill([128, 128, 0, kind]);
+        ground[1].fill([255, 128, 130, 255]);
+        ground[2].fill([128, 255, end, 128]);
+        write(&page, &wall);
+        write(&field, bytemuck::cast_slice(&ground));
+        render(2.5, 1., 1.4, visible, 0.9)
+    };
+    let grass = strip(1, 0);
+    let road = strip(3, 0);
+    let bare = strip(3, 48); // one quarter of a free-end texel
+    assert!(bare[0] == grass[0], "free road end did not meet the ground");
+    assert!(
+        bare[1] == grass[1],
+        "hard lighting persisted beyond the asphalt"
+    );
+    assert!(changed(&road[0], &bare[0]) > 140);
+    assert!(grass[2] == road[2] && bare[2] == grass[2]);
+
+    // The last road texel bleeds into the adjacent paving tile through
+    // linear sampling. Neither the colour nor the receiver may restart
+    // at full strength on the plaza side of that boundary.
+    let plaza = strip(6, 0);
+    let border = strip(6, 48);
+    assert!(changed(&plaza[0], &grass[0]) > 140);
+    assert!(border[0] == bare[0], "plaza reset the free-end blend");
+    assert!(border[1] == bare[1], "plaza reset the receiver blend");
+    assert!(plaza[2] == border[2] && border[2] == grass[2]);
 }

@@ -17,8 +17,11 @@ fn basin_cell(p:vec2i)->bool {
 fn vs_basin(@builtin(vertex_index) idx:u32, instance:Instance)->VertexOutput {
     var v=tile_vertex(idx,instance);
     let cell=vec2i(v.map_cell);
-    let k=u32(round(textureLoad(geo_field,cell,0,0).a*255.))&7u;
-    if k==0u || k==2u || k==5u || !basin_cell(cell) {
+    let bits=u32(round(textureLoad(geo_field,cell,0,0).a*255.));
+    let k=bits&7u;
+    // Projected rock templates can also contain flat, wet shoulders.
+    let solid=bits==OUTCROP_PROFILE || (k==2u && geo.motion.w<=0.);
+    if k==0u || solid || k==5u || !basin_cell(cell) {
         v.position=vec4f(2.,2.,0.,1.);
     }
     return v;
@@ -29,10 +32,18 @@ fn fs_basin(input:VertexOutput)->FragOutput {
     let ramp=(input.fx_flags>>24u)&31u;
     let cell=input.map_cell+geo_footprint(input.diamond,ramp);
     let p=cell*geo.climate.w;
-    let depth=geo_ink(p).a;
-    if depth<=0.06 {discard;}
-    let wet=pit_fill(depth,geo_sparse(p,geo_debris,geo_debris_pages).a);
-    if wet<0.02 || tactical_a_raw_at(input.position.xy)<127u {discard;}
+    let raw=geo_ink(p);
+    if raw.a+raw.b<=0.009 || tactical_a_raw_at(input.position.xy)<127u {discard;}
+    let absolute=projected_ground(input);
+    let bits=u32(round(textureLoad(geo_field,vec2i(input.map_cell),0,0).a*255.));
+    let warp=material_warp(absolute);
+    let cliff=rock_profile(bits,absolute,warp).weight;
+    if cliff>=1. {discard;}
+    let dims=vec2f(textureDimensions(geo_field));
+    let uv=clamp(absolute,vec2f(0.5),dims-0.5)/dims;
+    let contact=surface_contact(p,raw,crater_depth(paving_at(bits&7u,uv,warp)),cliff);
+    let wet=pit_fill(contact.mark.a,contact.cover.a);
+    if wet<0.02 {discard;}
     if connected_water(input) || covered_color(input).a<0.999 {discard;}
     // The swash is already animated by the main water pass.
     let plane=ocean_position(input);

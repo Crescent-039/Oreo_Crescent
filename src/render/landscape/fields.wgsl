@@ -35,13 +35,12 @@ fn land_gravel(col:vec3f, p:vec2f, weight:f32, close:f32) -> vec3f {
 // A compacted grit band crosses the road mask. The ditch on its outside
 // holds dark sediment in rain while the highest grains stay exposed.
 // The original markings and TMP shadows remain visible through the verge.
-fn road_margin(col:vec3f, art:vec3f, kind:u32, soil:vec4f, stone:vec4f,
+fn road_margin(col:vec3f, art:vec3f, paving:f32, soil:vec4f, stone:vec4f,
                dist:f32, rain:f32, amount:f32, grains:vec4f) -> vec3f {
     if amount<=0. {return col;}
-    let road=kind==3u || kind==6u;
     let luma=dot(art,vec3f(0.28,0.57,0.15));
     let stripe=smoothstep(0.47,0.69,luma);
-    let lane=select(1.,(1.-stripe)*smoothstep(0.08,0.24,luma),road);
+    let lane=mix(1.,(1.-stripe)*smoothstep(0.08,0.24,luma),paving);
     let crest=smoothstep(0.041,0.39,grains.z);
     let sink=saturate(-grains.z+grains.w*3.);
     let offset=dist+0.24*(soil.a-0.5)+0.15*(stone.a-0.5)+0.058*sink-0.081*crest;
@@ -78,7 +77,7 @@ fn farmland(base:vec3f,p:vec2f,mask:f32,grass:vec4f,soil:vec4f,frost:vec3f,
     let field=p+geo.drift.xy+noise.z*0.21;
     let pos=(field+0.021*sin(p.yx*1.64)+noise.y*0.027)*3.7;
     let close=smoothstep(0.48,1.11,camera.zoom);
-    let stalk=geo_grain(floor(field*vec2f(15.,12.))).g;
+    let stalk=mix(0.5,surface_grain(field*vec2f(15.,12.)),close);
     // Blend the two signals, never their phase. A gradual change of UV
     // direction between distant plots would pinch the outer rows.
     let orientation=smoothstep(0.89,0.955,mask);
@@ -117,7 +116,8 @@ fn passage(base:vec3f,p:vec2f,cut:f32,soil:vec4f,stone:vec4f,snow:f32,
            rain:f32,warp:vec2f,rise:vec2f,road:f32)->vec3f{
     let steep=smoothstep(0.13,0.77,length(rise));
     let approach=smoothstep(0.79,1.91,road);
-    let grain=geo_grain(floor((p+0.03*warp)*vec2f(15.5,13.2))).r-0.5;
+    let fine=surface_grain((p+0.13*warp)*vec2f(15.5,13.2));
+    let grain=(fine-0.5)*smoothstep(0.45,1.65,camera.zoom);
     let crest=cut+0.088*warp.x+0.15*(stone.a-0.5)+0.048*grain;
     let shoulder=smoothstep(0.17,0.54,crest)*(1.-smoothstep(0.59,0.81,crest));
     let gravel=stone.rgb*(0.69+0.61*stone.a+0.25*grain);

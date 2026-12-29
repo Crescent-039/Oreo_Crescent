@@ -119,19 +119,29 @@ fn rock_exposure(base:vec3f, p:vec2f, world:vec2f, art:vec3f, terrain:vec4f, sha
     }
     let silt=1.-smoothstep(0.02,0.15,abs(run-0.155));
     color=mix(color,soil.rgb*(1.12-0.48*rain),silt*grooves*(0.14+0.37*fan));
+    // A continuous ridge need not carry a continuous stripe of moss.
+    // The same sheltered pockets catch snow above the vertical joints.
+    let pocket=smoothstep(0.24,0.78,0.55*slab.b+0.43*slab.r+0.31*warp.y
+                          +0.32*(grass.a-0.5)+0.13*shelf-0.12*joint);
     let ledges=saturate(crest*1.16+(shelf*0.52+0.45*joint*rain)*soil.a);
-    let moss=ledges*smoothstep(0.21,0.79,grass.a+slab.g*0.29)*bank;
+    let cover=mix(1.,0.26+0.65*pocket,face);
+    let moss=ledges*smoothstep(0.21,0.79,grass.a+slab.g*0.29)*bank*cover;
     let peat=mix(soil.rgb,grass.rgb,0.56+0.40*rain);
     color=mix(color,peat*(0.73+slab.b*0.39),moss*relief*(1.-snow));
-    let held=saturate(crest*0.89+shelf*0.84+toe*0.36+0.31*slab.g);
+    let hold=mix(0.89,0.39+0.53*pocket,face);
+    let held=saturate(crest*hold+shelf*0.84+toe*0.36+0.31*slab.g);
     let dust=smoothstep(0.23,0.89,geo.climate.x+held*0.36-0.21*joint);
     let crown=bank*held*dust*saturate(geo.climate.x*4.)*relief;
     color=mix(color,frost*(0.73+0.18*shade+0.08*slab.b),crown);
-    let apron=fan*erosion*(1.-snow)*smoothstep(0.15,0.73,slab.b+0.32*soil.a);
+    // Talus collects in patches at the landing. Fade coverage as well as
+    // density so that no stones are stuck to the face or clipped in half.
+    let landing=1.-smoothstep(0.04,0.67,face);
+    let apron=fan*erosion*(1.-snow)*landing*smoothstep(0.15,0.73,slab.b+0.32*soil.a);
     color=mix(color,mix(stone.rgb,soil.rgb,0.34)*(0.93-0.29*rain),apron*0.39);
     if apron>0.01 && geo.detail.w>0. && fine>0. {
+        let patches=smoothstep(0.12,0.64,slab.b+warp.y*0.66);
         color=talus_chips(color,world,stone.rgb*(1.-rain*0.22),
-                          saturate(apron*geo.detail.w*4.4),fine);
+                          saturate(apron*geo.detail.w*4.4*patches),fine*landing);
     }
     return color;
 }
@@ -140,16 +150,15 @@ fn rock_exposure(base:vec3f, p:vec2f, world:vec2f, art:vec3f, terrain:vec4f, sha
 // surface masks arrive from surface_color. Do not resample the four materials.
 fn biotope(base:vec3f, kind:u32, p:vec2f, art:vec3f, terrain:vec4f, edges:vec4f,
            shape:vec4f, grass:vec4f, soil:vec4f, stone:vec4f, frost:vec3f,
-           warp:vec2f, climate:vec4f, masks:vec4f) -> vec3f {
+           warp:vec2f, climate:vec4f, masks:vec4f, face:f32) -> vec3f {
     if kind==0u || kind==5u || (all(geo.finish==vec4f(0.)) && geo.scars.y==0.) {return base;}
     let rain=climate.x;
     let snow=climate.y;
     let coast=climate.z;
-    let face=select(0.,1.-climate.w,kind==2u);
     var ground=smoothstep(0.02,0.43,coast);
     // Stay off painted lanes, ruts and the wet side of the live shoreline.
     if kind==3u || kind==6u {
-        ground*=smoothstep(0.005,0.070,min(art.g-art.r,art.g-art.b));
+        ground*=max(climate.w,smoothstep(0.005,0.070,min(art.g-art.r,art.g-art.b)));
     } else if kind==7u {
         ground*=select(0.,climate.w,art.g>=art.r);
     }

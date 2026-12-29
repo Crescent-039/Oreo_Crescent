@@ -82,6 +82,17 @@ fn fissures(x: f32, y: f32, seed: u32) -> f32 {
     ((b.sqrt() - a.sqrt()) * 2.45).min(1.0)
 }
 
+// A one-texel difference on a four-texel grid lights every fourth
+// row alike. Those rows project to long diagonal stripes. An integer
+// rotation and stretch gives the flakes a similar size while retaining
+// the exact tile period on both axes. Only the rock's RGB uses this.
+fn stone_facet(x: u32, y: u32, seed: u32) -> [f32; 2] {
+    let u = 2 * x + y;
+    let v = SIZE + 2 * y - x % SIZE;
+    let chip = noise(u, v, 8, seed);
+    [chip, noise(u + 2, v + 1, 8, seed) - chip]
+}
+
 fn generated(style: &Surface, layer: usize) -> Vec<u8> {
     let seed = hash(style.seed as u32 ^ (layer as u32 + 15) * 941);
     let base = palette(style.biome)[layer];
@@ -103,10 +114,10 @@ fn generated(style: &Surface, layer: usize) -> Vec<u8> {
                     n * 7.0,
                 ),
                 2 => {
-                    let ledge = noise(x, y + 1, 4, seed ^ 179) - chip;
+                    let [chip, ledge] = stone_facet(x, y, seed ^ 179);
                     let crack = (0.095 - (patch * 0.6 + chip * 0.7 + grit * 0.12).abs()).max(0.0);
                     (
-                        ledge * 65.0 + fine * 20.0 + chip * 19.0 + grit * 17.0 + patch * 14.0
+                        ledge * 40.0 + fine * 20.0 + chip * 19.0 + grit * 17.0 + patch * 14.0
                             - crack * 380.0,
                         n * 5.0,
                     )
@@ -386,6 +397,35 @@ mod tests {
         src[3] = 255;
         derivative(&src, &mut slopes, 0, 1.);
         assert!(slopes.chunks_exact(4).all(|p| p[..2] == p[2..]));
+    }
+
+    #[test]
+    fn stone_facets_repeat_without_regular_bright_rows_or_columns() {
+        for (x, y) in [(0, 0), (17, 81), (SIZE - 1, SIZE - 1)] {
+            let sample = stone_facet(x, y, 1742);
+            assert_eq!(sample, stone_facet(x + SIZE, y, 1742));
+            assert_eq!(sample, stone_facet(x, y + SIZE, 1742));
+        }
+        // Check phases of the old four-pixel pattern over the whole
+        // repeat. Neither the horizontal nor the vertical energy should
+        // concentrate in alternating bands. Flat colour also fails.
+        let mut rows = [0_f64; 4];
+        let mut columns = [0_f64; 4];
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let slope = f64::from(stone_facet(x, y, 1742)[1]);
+                rows[y as usize % 4] += slope * slope;
+                columns[x as usize % 4] += slope * slope;
+            }
+        }
+        for bands in [rows, columns] {
+            let low = bands.into_iter().fold(f64::MAX, f64::min);
+            let high = bands.into_iter().fold(0., f64::max);
+            assert!(
+                low > 0. && high < 1.25 * low,
+                "uneven stone detail {bands:?}"
+            );
+        }
     }
 
     #[test]

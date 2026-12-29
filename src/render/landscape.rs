@@ -192,6 +192,7 @@ fn uniforms(
 
 pub(crate) struct Landscape {
     style: Surface,
+    scarp_layer: u32,
     motion_cap: u8,
     applied_cap: u8,
     decals: interactions::InitialDecals,
@@ -286,11 +287,17 @@ impl Landscape {
         } else {
             None
         };
-        let layers = if horizon.is_some() {
+        let (data, falls, scarps) = field::build(terrain, theater, &style);
+        let base_layers = if horizon.is_some() {
             6
         } else {
             ordinary_layers
         };
+        // Append one plane only on maps with real cliff edges. The original
+        // indices of habitat, damage and solar sectors stay fixed.
+        let scarps = scarps.filter(|_| base_layers < device.limits().max_texture_array_layers);
+        let scarp_layer = if scarps.is_some() { base_layers } else { 0 };
+        let layers = base_layers + u32::from(scarps.is_some());
         let texture = |label, extent| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -317,7 +324,6 @@ impl Landscape {
                 ..field_size
             },
         );
-        let (data, falls) = field::build(terrain, theater, &style);
         let cover = vegetation.then(|| {
             let habitat = &data[(3 * 4 * size[0] * size[1]) as usize..];
             underfoot::GroundCover::new(size, habitat, &profile.cover)
@@ -338,12 +344,13 @@ impl Landscape {
             field_size,
         );
         drop(data);
-        if let Some(sectors) = horizon {
+        for (layer, bytes) in [(5, horizon), (scarp_layer, scarps)] {
+            let Some(bytes) = bytes else { continue };
             let mut dst = map.as_image_copy();
-            dst.origin.z = 5;
+            dst.origin.z = layer;
             queue.write_texture(
                 dst,
-                &sectors,
+                &bytes,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(4 * size[0]),
@@ -385,7 +392,8 @@ impl Landscape {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let initial = uniforms(&style, weather, &sky, 0, &[[0.; 2]; 8], cover.as_ref());
+        let mut initial = uniforms(&style, weather, &sky, 0, &[[0.; 2]; 8], cover.as_ref());
+        initial[atmosphere::TRANSIT + 3] = scarp_layer as f32;
         queue.write_buffer(&constants, 0, bytemuck::cast_slice(&initial));
         let placeholder;
         let water = match water {
@@ -422,6 +430,7 @@ impl Landscape {
         );
         Some(Self {
             style,
+            scarp_layer,
             motion_cap: 100,
             applied_cap: 100,
             decals,
@@ -591,6 +600,7 @@ impl Landscape {
         // paused camera pan. Unused transit padding, no changed bind layout.
         self.applied_cap = self.motion_cap;
         u[atmosphere::TRANSIT + 2] = f32::from(100 - self.applied_cap) / 100.;
+        u[atmosphere::TRANSIT + 3] = self.scarp_layer as f32;
         self.passes = atmosphere::Passes::for_frame(&u);
         queue.write_buffer(&self.constants, 0, bytemuck::cast_slice(&u));
         if frame % 30 == 0 && log::log_enabled!(log::Level::Debug) {

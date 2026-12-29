@@ -16,7 +16,7 @@ struct SurfaceParams {
     sun:vec4f, // ground cast xy per height, daylight, grade contrast
     look:vec4f, // aerial perspective, hydrodynamics, transit particles, detail budget
     haze:vec4f, // valley fog, sandstorm, local lightning, heat
-    motion:vec4f, // impulse count, particle count, live detail reduction, reserved
+    motion:vec4f, // impulse count, particle count, live detail reduction, projected scarp layer (0 if absent)
     impulses:array<vec4f,12>,
     puffs:array<vec4f,224>,
 };
@@ -47,6 +47,19 @@ fn geo_grain(grid:vec2f) -> vec3f {
     return vec3f(n>>vec3u(16u)) / 65535.0;
 }
 
+// A flat colour per fine cell looks like a checkerboard when zoomed
+// in. Interpolate random values in a fixed, tilted frame for continuous
+// surface detail. Discrete plant and stone locations still use geo_grain.
+fn surface_grain(grid:vec2f)->f32 {
+    let tilt=mat2x2f(vec2f(0.92,0.392),vec2f(-0.392,0.92));
+    let q=tilt*grid+geo.drift.xy;
+    let cell=floor(q);
+    let t=smoothstep(vec2f(0.),vec2f(1.),fract(q));
+    let a=mix(geo_grain(cell).r,geo_grain(cell+vec2f(1.,0.)).r,t.x);
+    let b=mix(geo_grain(cell+vec2f(0.,1.)).r,geo_grain(cell+1.).r,t.x);
+    return mix(a,b,t.y);
+}
+
 // Bounded isolated pebbles, with the light coming from map north-west.
 fn geo_pebbles(col:vec3f, p:vec2f, weight:f32) -> vec3f {
     let g=p*4.65;
@@ -74,10 +87,19 @@ fn valley_exposure(sectors:vec4f)->vec3f{
 }
 
 fn valley_light(loc:vec2f)->vec3f{
-    if textureNumLayers(geo_field)<6u {return vec3f(1.);}
+    if !has_horizon() {return vec3f(1.);}
     let uv=loc/vec2f(textureDimensions(geo_field));
     let sector=textureSampleLevel(geo_field,geo_sampler,uv,5,0.);
     return valley_exposure(sector);
+}
+
+// Both colour and receivers use the same ray even when native elevation,
+// ramp and sub-tile ownership differ. Contact marks still use geo_footprint.
+fn projected_ground(input:VertexOutput)->vec2f {
+    let z=f32((input.fx_flags>>16u)&255u)-128.;
+    let x=(input.diamond.x-30.)/60.;
+    let y=input.diamond.y/30.-z*0.5;
+    return input.map_cell+vec2f(y+x,y-x);
 }
 
 fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
@@ -90,11 +112,7 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     if !tidal_kind(kind) && connected_water(input) {return art;}
     if kind==5u && textureLoad(geo_field,cell,1,0).r<0.29 {return art;}
     let p=input.map_cell+geo_footprint(input.diamond,(input.fx_flags>>24u)&31u);
-    // Anchor detail in the undistorted projected world plane so it
-    // continues across virtual tiles, compound slopes and vertical faces.
-    let z=f32((input.fx_flags>>16u)&255u)-128.0;
-    let offset=vec2f((input.diamond.x-30.0)/60.0,input.diamond.y/30.0-z*0.5);
-    let absolute=input.map_cell + vec2f(offset.y+offset.x,offset.y-offset.x);
+    let absolute=projected_ground(input);
     let seed=geo.drift.xy;
     let scale=geo.detail.y;
     // Only the continuous material weights are preprojected. Physical
@@ -113,12 +131,14 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     let biome=u32(geo.climate.z);
     // Low-frequency, periodic displacement shared by all four layers.
     let warp=material_warp(absolute);
+    let rock=rock_profile(profile_bits,absolute,warp);
     let q=absolute+warp*(0.79*geo.detail.z);
     let close=grain_lod();
     var layers=vec4f(0.);
-    if close>0. && kind!=5u {layers=ground_layers(kind,substrate,edges,close);}
+    let paving=paving_weight(kind,shape.b,signed.y,warp);
+    if close>0. && kind!=5u {layers=ground_layers(substrate,edges,close,rock.weight,paving);}
     let uv=q*(scale/15.0)+seed;
-    let survey=survey_ground(p,kind,(input.fx_flags>>24u)&31u,absolute,uv,layers,true);
+    let survey=survey_ground(p,kind,vec3f(0.),uv,layers,true,rock.weight,paving);
     let d=uv+grain_offset(survey.grains.z);
     let lod=max(0.0,log2(1.12*scale/max(0.1,camera.zoom)));
     let grass=textureSampleLevel(geo_material,geo_sampler,d,0,lod);
@@ -165,8 +185,9 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     }
     let snow_albedo=frost.rgb*(1.0+0.05*cloud+scattered*0.055);
     albedo=mix(albedo,snow_albedo,snow);
-    if coast < 3.0 && tidal_kind(kind) {
-        albedo=bank_color(albedo,soil.rgb,stone.rgb,absolute,bank,biome,snow);
+    if coast < 3.0 && (tidal_kind(kind) || rock.strength>0.) {
+        let sand=bank_color(albedo,soil.rgb,stone.rgb,absolute,bank,biome,snow);
+        albedo=mix(albedo,sand,select(rock.strength,1.,tidal_kind(kind)));
     }
     if biome==3u && variation>0.0 {
         // Separate the large, crooked hot veins from fine cooling cracks.
@@ -201,14 +222,19 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
         albedo=land_gravel(albedo,absolute*scale+seed,gravel*(1.0-0.5*snow),close);
     }
 
-    let luma=dot(art,vec3f(0.28,0.57,0.15));
+    var sample_art=art;
+    if rock.strength>0. && rock.weight>0. {
+        sample_art=mix(art,rock_facet(absolute,rock,rise,warp,stone),rock.strength);
+    }
+    let luma=dot(sample_art,vec3f(0.28,0.57,0.15));
     // Repaint the exposed rock and retain the authored shadows on
     // shelves. Only the dark, drawn road/rock pixels should contribute,
     // never their snow- or grass-coloured TMP background.
     let original_snow=art.b>art.r*0.93 && art.b>art.g*0.96;
     let background=select(smoothstep(0.0,0.075,art.g-art.r),
         smoothstep(0.42,0.77,luma),original_snow);
-    if kind==2u {
+    let face_weight=rock.weight*mix(1.-background,1.,rock.strength);
+    if face_weight>0. {
         let relief=clamp(0.37+luma*1.04,0.31,1.19);
         let cap=smoothstep(0.44,0.80,luma+speck*0.19)*saturate(climate.x*1.32);
         let wall=vec2f(absolute.x-absolute.y,absolute.x+absolute.y);
@@ -222,7 +248,7 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
                     *(1.-joint*0.22+lip*0.147);
         let cliff=mix(mix(stone.rgb,strata,geo.sea.w)*relief,
                       snow_albedo*min(relief,1.),saturate(cap+lip*geo.sea.w*snow*0.36));
-        albedo=mix(mix(cliff,art,0.19),albedo,background);
+        albedo=mix(albedo,mix(cliff,sample_art,0.19),face_weight);
     } else if kind==7u {
         let rut=select(0.0,1.0,art.r>art.g)-0.55*smoothstep(0.48,0.76,luma);
         let road=max(saturate(rut),1.0-background);
@@ -239,18 +265,22 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
         let chips=geo.sea.w*(1.-stripe)*smoothstep(0.41,0.69,speck*0.55+cloud*0.32+scattered*0.61+0.22);
         let grit=mix(art,soil.rgb,saturate(0.66*eroded+chips*0.36));
         let paved=mix(grit*(1.0-0.17*rain*rain),snow_albedo,dust);
-        let terminal=smoothstep(0.045,0.361,shape.b*(1.0+speck*0.48+0.24*scattered));
-        albedo=mix(paved,albedo,max(turf,terminal));
+        albedo=mix(paved,albedo,max(turf,1.-paving));
     }
     // Biotope expects magnitude, leeward exposure and drainage, not
     // encoded signed derivatives. Neutral flats must have zero drainage.
     let terrain_masks=vec4f(terrain.r,slope/0.60,terrain.ba);
     let flow_masks=vec4f(0.5+dot(rise,vec2f(0.137,0.044)),shape.gb,saturate(bend*0.62));
-    albedo=biotope(albedo,kind,absolute,art,terrain_masks,edges,flow_masks,grass,soil,stone,snow_albedo,
-        warp,vec4f(rain,snow,coast,background),vec4f(paths,rock_mask,soil_mask,scattered));
-    if close>0. && abs(signed.y)<0.86 && (kind==1u || kind==3u || kind==6u || kind==7u) {
+    let backdrop=select(background,1.-paving,kind==3u || kind==6u);
+    albedo=biotope(albedo,kind,absolute,sample_art,terrain_masks,edges,flow_masks,grass,soil,stone,snow_albedo,
+        warp,vec4f(rain,snow,coast,backdrop),vec4f(paths,rock_mask,soil_mask,scattered),face_weight);
+    // Painted details continue onto the turf of a shoulder but never
+    // cross the vertical face. The native category still owns contact.
+    let land=select(0.,1.,kind==1u || kind==2u)*select(1.,rock.strength,kind==2u)*(1.-rock.weight);
+    if close>0. && abs(signed.y)<0.86 && (land>0. || kind==3u || kind==6u || kind==7u) {
         let shoulder=close*geo.finish.x*geo.sea.w*(1.-snow)*smoothstep(0.13,0.68,coast);
-        albedo=road_margin(albedo,art,kind,soil,stone,signed.y,rain,shoulder,survey.grains);
+        let margin=road_margin(albedo,art,paving,soil,stone,signed.y,rain,shoulder,survey.grains);
+        albedo=mix(albedo,margin,select(1.,land,kind==1u || kind==2u));
     }
     if kind!=3u && kind!=6u && kind!=5u {
         // Fade on both sides of a protected strip before a hard class
@@ -260,7 +290,8 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
         albedo=mix(art,albedo,edge);
     }
 
-    if kind==1u {
+    if land>0. {
+        let undisturbed=albedo;
         if geo.cover_clock.w>0. && edges.b>0.61 {
             albedo=farmland(albedo,absolute,edges.b,grass,soil,snow_albedo,
                             vec4f(rain,snow,paths,beach),vec3f(cloud,speck,warp.x));
@@ -268,17 +299,20 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
         if geo.sun.w>0. && shape.b>0.01 && signed.y>0.75 {
             albedo=passage(albedo,absolute,shape.b,soil,stone,snow,rain,warp,rise,signed.y);
         }
+        albedo=mix(undisturbed,albedo,land);
     }
-    albedo=hillside(albedo,rise,bend,absolute,kind,snow,soil,stone,warp,lod);
+    albedo=hillside(albedo,rise,bend,absolute,kind,snow,soil,stone,warp,lod,rock.weight,paving);
 
     albedo=substrate_response(albedo,survey,kind,absolute,rain,snow,
         vec4f(loam,granite,puddles,flow_masks.a),vec3f(grass.a,soil.a,stone.a),rise);
-    albedo=weathered_ground(albedo,survey,soil.rgb,stone.rgb,snow_albedo,kind,p,snow,rain,speck);
+    albedo=weathered_ground(albedo,survey,soil.rgb,stone.rgb,snow_albedo,kind,p,snow,rain,speck,substrate);
     let decoration=profile_bits>>3u;
-    if decoration!=0u {
+    if decoration!=0u && profile_bits!=OUTCROP_PROFILE {
         albedo=site_detail(albedo,decoration,p-input.map_cell,input.map_cell,warp.x,rain,snow,stone.rgb);
     }
-    albedo*=valley_light(p);
+    // Adjacent TMPs of different elevations can place their contact
+    // points several cells apart. Project only static shade across them.
+    albedo*=valley_light(mix(p,absolute+0.5*level,rock.strength));
     return mix(art,saturate(albedo),geo.detail.x);
 }
 

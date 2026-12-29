@@ -146,7 +146,7 @@ fn planted(idx:u32,instance:Instance,shadow:bool,raised:bool)->VertexOutput{
     v.position=vec4f(pixel/camera.screen_size*vec2f(2.,-2.)+vec2f(-1.,1.),
         stored_native_depth(32768+native_z_origin_row(camera.camera_pos.y+camera.native_z_origin_y,camera.native_z_pan)-i32(round(row))),1.);
     v.uv=rel;
-    if textureNumLayers(geo_field)>=6u {
+    if has_horizon() {
         let sectors=textureLoad(geo_field,vec2i(p),5,0);
         let weight=select(0.98,0.67,adult);
         v.tint*=mix(vec3f(1.),valley_exposure(sectors),weight);

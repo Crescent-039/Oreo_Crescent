@@ -80,6 +80,8 @@ fn shader_source() -> String {
         concat!(
             include_str!("marks.wgsl"),
             "\n",
+            include_str!("scarps.wgsl"),
+            "\n",
             include_str!("incline.wgsl"),
             "\n",
             include_str!("fields.wgsl"),

@@ -16,6 +16,7 @@ mod falls;
 mod habitat;
 mod parcels;
 mod passes;
+mod scarps;
 mod slopes;
 mod trails;
 const PRESERVE: u8 = 0;
@@ -40,6 +41,20 @@ struct GroundSample {
     mapped: bool,
     blocked: bool,
     bridge: bool,
+}
+
+impl GroundSample {
+    // A ramp and its edge fixups can carry the impassable Rock land
+    // type. Their sloping surface still belongs to the hillside. Keep
+    // the mineral fraction, occupancy, waterfall and habitat inputs
+    // intact. Multi-cell caps and flat outcrops keep their rock art.
+    fn material_kind(self) -> u8 {
+        if self.kind == ROCK && (1..=16).contains(&self.slope) && !self.cap {
+            GROUND
+        } else {
+            self.kind
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -342,11 +357,15 @@ fn shape_at(cells: &[GroundSample], coast: &[u8], w: usize, i: usize) -> [u8; 5]
 /// Every map diagonal (x - y constant) projects to a vertical line. Walk
 /// from back to front, filling gaps at downslopes and keeping the nearer
 /// segment over a fold. Source and destination centres are in quarter cells.
-/// The category byte is deliberately left at its original physical address.
-fn project(data: &mut [u8], cells: &[GroundSample], w: usize) {
+/// Material IDs and any outcrop tags stay at their physical addresses.
+fn project(data: &mut [u8], cells: &[GroundSample], w: usize) -> Option<Vec<u8>> {
     if cells.iter().all(|c| c.height == 0 && c.slope == 0) {
-        return;
+        return None;
     }
+    // A negative level projects toward the viewer. A flat cell at
+    // level zero may then have to overwrite that earlier, hidden sample.
+    let below_zero = cells.iter().any(|c| c.height < 0);
+    let mut faces = scarps::Scarps::new(cells, w);
     let h = cells.len() / w;
     let original = data.to_vec();
     let plane = cells.len() * 4;
@@ -360,7 +379,8 @@ fn project(data: &mut [u8], cells: &[GroundSample], w: usize) {
         let next = i + w + 1;
         let lo = shift(cell);
         let hi = 4 + shift(cells[next]);
-        if hi <= lo || (lo == 0 && hi == 4) {
+        let stationary = !below_zero && lo == 0 && hi == 4;
+        if hi <= lo || (stationary && faces.is_none()) {
             continue;
         }
         let first = (-(-lo).div_euclid(4)).max(-(x.min(y) as i32));
@@ -369,6 +389,12 @@ fn project(data: &mut [u8], cells: &[GroundSample], w: usize) {
             let dst = (i as i32 + offset * (w + 1) as i32) as usize;
             let a = hi - offset * 4;
             let b = offset * 4 - lo;
+            if let Some(faces) = &mut faces {
+                faces.sample(i, next, dst, a, b);
+            }
+            if stationary {
+                continue;
+            }
             for lane in [0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11] {
                 let base = lane / 4 * plane + lane % 4;
                 let left = i32::from(original[base + i * 4]);
@@ -377,10 +403,11 @@ fn project(data: &mut [u8], cells: &[GroundSample], w: usize) {
             }
         }
     }
+    faces.and_then(|f| f.finish(cells, w, data))
 }
 
 // Alpha is categorical. The low three bits remain the physical material.
-// The upper five carry a single line profile. Skip incompatible cells.
+// Profile 1 preserves detached rocks. Profiles 2 and above are scenery.
 fn apply_scenery(data: &mut [u8], cells: &mut [GroundSample], w: usize, style: &super::Surface) {
     use crate::map::landscape::Feature;
     for line in &style.scenery {
@@ -428,7 +455,7 @@ pub(super) fn build(
     terrain: &ResolvedTerrainGrid,
     theater: &TheaterData,
     style: &super::Surface,
-) -> (Vec<u8>, Vec<Ledge>) {
+) -> (Vec<u8>, Vec<Ledge>, Option<Vec<u8>>) {
     let ids = TileIds::resolve(theater);
     let water = WaterTiles {
         open: theater.water_surface_tiles(),
@@ -489,7 +516,7 @@ pub(super) fn build(
         // apron around road strips to avoid tinting through their curbs.
         let cut = if roads[i] > 200 { c.pass } else { 0 };
         shape[i * 4..i * 4 + 4].copy_from_slice(&[dy, shore, terminal.max(cut), bend]);
-        surface[i * 4..i * 4 + 4].copy_from_slice(&[level, dx, c.rough, c.kind]);
+        surface[i * 4..i * 4 + 4].copy_from_slice(&[level, dx, c.rough, c.material_kind()]);
         // Only the material blend uses this compressed range. Natural
         // woodland density still sees its original vegetation value.
         let cover = if style.crop_rows == 0 {
@@ -505,7 +532,7 @@ pub(super) fn build(
         trails::join_trails(&cells, w, shape, margins);
     }
     slopes::antialias(surface, shape, w);
-    project(&mut data, &cells, w);
+    let scarps = project(&mut data, &cells, w);
     apply_scenery(&mut data, &mut cells, w, style);
     if style.wear > 0 {
         trails::mark_wheelways(&cells, &coast, w, &mut data[..w * h * 4]);
@@ -527,7 +554,7 @@ pub(super) fn build(
     log::info!(
         "Landscape map {w}x{h} [protected,ground,rock,road,shore,water,paved,dirt] {counts:?}"
     );
-    (data, falls)
+    (data, falls, scarps)
 }
 
 #[cfg(all(test, tests_render_a_r))]
