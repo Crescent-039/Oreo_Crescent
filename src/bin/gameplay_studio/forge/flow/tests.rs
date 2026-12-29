@@ -120,6 +120,8 @@ fn gameplay_studio_flow_rejects_invalid_dependencies_paths_and_sources() {
 fn gameplay_studio_flow_uses_ticket_and_exactly_one_ledger_entry_per_stage() {
     let c = campaign();
     let mut a = Profile::new(&c, "test");
+    assert!(c.story.variables.is_empty());
+    assert_eq!(a.context(&c).unwrap()["replay"], false);
     assert!(
         a.change(&c, &json!({"action":"select","id":"end"}))
             .is_err()
@@ -140,6 +142,11 @@ fn gameplay_studio_flow_uses_ticket_and_exactly_one_ledger_entry_per_stage() {
     a.change(&c, &json!({"action":"retry"})).unwrap();
     for first_clear in [true, false] {
         let ticket = a.begin("snapshot").unwrap();
+        // Retrying a loss is a first attempt at clearing the stage. Only
+        // selecting an already completed stage counts as replaying it.
+        let context = a.context(&c).unwrap();
+        assert_eq!(context["replay"], !first_clear);
+        assert!(context.get("story").is_none());
         a.finish(&c, &ticket, receipt(Outcome::Won)).unwrap();
         let view = a.response(&c, "snapshot", true).unwrap();
         assert_eq!(view["credits"], 5);
@@ -154,6 +161,7 @@ fn gameplay_studio_flow_uses_ticket_and_exactly_one_ledger_entry_per_stage() {
     }
     assert!(a.change(&c, &json!({"action":"equip","id":"aim"})).is_err());
     a.change(&c, &json!({"action":"next"})).unwrap();
+    assert_eq!(a.context(&c).unwrap()["replay"], false);
     a.change(&c, &json!({"action":"difficulty","id":"hard"}))
         .unwrap();
     for (gear, force) in [("a", 6), ("b", 7)] {

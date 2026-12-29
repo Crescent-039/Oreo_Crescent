@@ -255,6 +255,26 @@ class Campaign(unittest.TestCase):
             stopped.cancel()
             self.assertEqual(stopped.run()["status"], "stopped")
 
+    def test_skip_comparison_requires_an_observed_successful_skip(self):
+        class Trial(Journey):
+            def route(self, plan, label, *, compare=False, **kwargs):
+                self.tests.append(dict(index=len(self.tests) + 1, buttons=self.buttons if compare else []))
+                return [dict(stage="station", answers={})]
+
+        with tempfile.TemporaryDirectory() as root:
+            for widget, passed, expected in [("advance", True, False), ("skip", False, False), ("skip", True, True)]:
+                with self.subTest(widget=widget, passed=passed):
+                    job = Job(Path(root), Path("Demo"), self.files)
+                    job.report["build"] = {"file": "fixture.oreopak"}
+                    runner = Trial(job, {}, {}, dict(compareSkip=True, replay=False, cases=[]))
+                    runner.buttons = [dict(widget=widget, passed=passed)]
+                    runner.exercise()
+                    self.assertIs(job.report["skipCompared"], expected)
+                    pair = job.report["comparisons"][0]
+                    self.assertEqual((pair["ok"], pair["presses"]), (expected, int(expected)))
+                    self.assertEqual([i["code"] for i in job.report["issues"]],
+                                     [] if expected else ["skip-unobserved"])
+
     def test_qa_budget_does_not_imply_success(self):
         with tempfile.TemporaryDirectory() as name:
             class Limited(Job):

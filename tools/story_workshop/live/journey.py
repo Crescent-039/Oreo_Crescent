@@ -393,8 +393,16 @@ class Journey:
                 start = len(self.tests)
                 skipped = self.route([dict(s, skip=True) for s in path], "跳读对照 " + str(count), compare=True)
                 report = self.job.report
-                report["skipCompared"] = bool(skipped) and report.get("skipCompared", True)
-                report.setdefault("comparisons", []).append(dict(label=label, ok=bool(skipped),
+                # The driver can fall back to ordinary advance if no skip
+                # button appears. Equal outcomes alone cannot prove coverage.
+                presses = sum(1 for battle in self.tests[start:] for b in battle.get("buttons", [])
+                              if b["widget"] == "skip" and b["passed"])
+                if skipped and not presses:
+                    self.job.issue("risk", "skip-unobserved", label + " · 跳读对照未实际触发跳读，请检查按钮或关闭跳读对照",
+                                   dict(file="QA.json", line=1, node="", stage=path[0]["stage"]))
+                verified = bool(skipped) and presses > 0
+                report["skipCompared"] = verified and report.get("skipCompared", True)
+                report.setdefault("comparisons", []).append(dict(label=label, ok=verified, presses=presses,
                                                                  normal=[b["index"] for b in self.tests[start - len(path):start]],
                                                                  skipped=[b["index"] for b in self.tests[start:]]))
             if path and not self.first:

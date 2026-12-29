@@ -223,11 +223,11 @@ impl Profile {
         let mut value = json!({
            "campaign":c.id,"season":c.season,"stage":self.stage,"difficulty":self.difficulty,
            "tutorial":c.stage(&self.stage)?.tutorial,"level":1+self.completed.len(),
-           "credits":self.credits()?,"completed":flags(&self.completed),"owned":flags(&self.owned),"stats":self.stats(c)?
+           "credits":self.credits()?,"completed":flags(&self.completed),"owned":flags(&self.owned),"stats":self.stats(c)?,
+           "replay":self.completed.contains_key(&self.stage)
         });
         if !c.story.variables.is_empty() {
             value["story"] = json!(self.timeline.values(c, Some(&self.stage))?);
-            value["replay"] = json!(self.completed.contains_key(&self.stage));
         }
         // The plugin SDK forbids null. Missing gear is simply absent.
         if let Some(id) = &self.equipped {

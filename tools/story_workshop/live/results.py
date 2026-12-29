@@ -77,10 +77,11 @@ a,.good{color:#06745e}.bad{color:#b24127}.warn{color:#92570e}code{font-size:13px
                        '</td><td>' + h(endings.get(route["ending"], "通关")) + '</td></tr>')
         out.append('</table></div>')
     if r.get("comparisons"):
-        out.append('<h2>跳读对照</h2><div class="table"><table><tr><th>路线</th><th>正常播放场次</th><th>跳读场次</th><th>选择、变量、奖励、结局</th></tr>')
+        out.append('<h2>跳读对照</h2><div class="table"><table><tr><th>路线</th><th>正常播放场次</th><th>跳读场次</th><th>成功跳读次数</th><th>选择、变量、奖励、结局</th></tr>')
         for pair in r["comparisons"]:
             ids = lambda key: "、".join(str(i) for i in pair[key])
             out.append('<tr><td>' + h(pair["label"]) + '</td><td>' + h(ids("normal")) + '</td><td>' + h(ids("skipped")) +
+                       '</td><td>' + h(str(pair.get("presses", "未记录"))) +
                        '</td><td>' + badge("一致" if pair["ok"] else "未通过", pair["ok"]) + '</td></tr>')
         out.append('</table></div>')
     if r["checks"]:
