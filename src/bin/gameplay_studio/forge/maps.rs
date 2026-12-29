@@ -492,6 +492,7 @@ pub(super) fn describe() -> Value {
         "surface":{"biome":["meadow","tundra","badlands","volcanic","coast"],"weather":["clear","rain","snow","seasons"],
             "percent":["strength","variation","gravel","snow","moisture","geology"],"seed":"u16, inherits map seed","scale":"20..400 percent",
             "rockStyle":["granite","sandstone","glacier","basalt"],
+            "snowLine":"optional altitude 0..14","lavaFlow":"volcanic cliff intensity 0..100",
             "period":"240..216000 frames","tracks":"bool","scars":"bool","layers":"base, soil, rock, snow. Each is a mod-local DDS name."},
         "terrain":{"limit":128,"requires":"--data","rect":["water","pave","green","sand","rough","hill","plateau"],
             "hill":"levels 1..4","plateau":"ramps: one or more of N,E,S,W",

@@ -117,7 +117,7 @@ fn uniforms(s: &Surface, w: WeatherState) -> [f32; 16] {
         (s.seed % 257) as f32 / 257.0,
         (s.seed / 257) as f32 / 256.0,
         0.,
-        0.,
+        f32::from(s.vent_strength()) / 100.,
         f32::from(s.geology_strength()) / 100.,
         match s.rock() {
             RockStyle::Granite => 0.,
@@ -126,7 +126,7 @@ fn uniforms(s: &Surface, w: WeatherState) -> [f32; 16] {
             RockStyle::Basalt => 3.,
         },
         f32::from(s.layers != Default::default()),
-        0.,
+        s.snow_line.map_or(-1., f32::from),
     ]
 }
 
@@ -191,10 +191,10 @@ impl Landscape {
         let field_size = wgpu::Extent3d {
             width: size[0],
             height: size[1],
-            depth_or_array_layers: field::layers(geology),
+            depth_or_array_layers: field::layers(&style),
         };
         let map = texture("Landscape heights and signed distances", field_size);
-        let data = field::build(terrain, theater, geology);
+        let data = field::build(terrain, theater, &style);
         queue.write_texture(
             map.as_image_copy(),
             &data,
@@ -302,6 +302,14 @@ impl Landscape {
 
     pub(crate) fn revision(&self) -> u64 {
         self.epoch
+    }
+
+    pub(crate) fn animates_vents(&self) -> bool {
+        self.style.vent_strength() > 0
+    }
+
+    pub(crate) fn smooths_slopes(&self) -> bool {
+        self.style.geology_strength() > 0
     }
 
     pub(crate) fn update(

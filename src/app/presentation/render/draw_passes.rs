@@ -560,14 +560,15 @@ pub(super) fn dispatch_draw_passes(
         .is_some_and(|(ripples, _, _)| ripples.is_some());
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let ground_only = false;
-    // Keep the immutable ground, then animate only visible river and
-    // shore quads before optional refraction, decks, units and buildings.
+    // Water and vent highlights replay after the retained ground. The
+    // depth-equal pass stays below refraction, decks and unit sprites.
     let tidal = match_state.match_presentation.tile_atlas.as_ref()
         .and_then(|atlas| Some((atlas.landscape.as_ref()?, &atlas.zdepth_bind_group, pool.get("terrain")?)))
-        .filter(|_| {
+        .filter(|(surface, _, _)| {
             use crate::render::draw_state::{FX_TERRAIN_WATER, FX_TERRAIN_WATER_EDGES};
             renderer.batch_renderer.camera_uniform()._pad <= 0.5
-                && data.terrain.iter().any(|t| t.draw_state.fx_flags & (FX_TERRAIN_WATER | FX_TERRAIN_WATER_EDGES) != 0)
+                && (surface.animates_vents()
+                    || data.terrain.iter().any(|t| t.draw_state.fx_flags & (FX_TERRAIN_WATER | FX_TERRAIN_WATER_EDGES) != 0))
         });
     let ground_only = ground_only || tidal.is_some();
     let ground = GroundFrame {

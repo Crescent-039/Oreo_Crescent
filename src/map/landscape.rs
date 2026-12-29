@@ -70,6 +70,10 @@ pub struct Surface {
     pub geology: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rock_style: Option<RockStyle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snow_line: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lava_flow: Option<u8>,
     pub snow: Option<u8>,
     pub moisture: u8,
     pub weather: Weather,
@@ -90,6 +94,8 @@ impl Default for Surface {
             gravel: 30,
             geology: None,
             rock_style: None,
+            snow_line: None,
+            lava_flow: None,
             snow: None,
             moisture: 35,
             weather: Weather::Clear,
@@ -125,7 +131,21 @@ impl Surface {
         })
     }
 
+    pub fn vent_strength(&self) -> u8 {
+        if self.biome == Biome::Volcanic && self.geology_strength() != 0 {
+            self.lava_flow.unwrap_or(100)
+        } else {
+            0
+        }
+    }
+
     pub fn validate(&self) -> Result<(), &'static str> {
+        if self.snow_line.is_some_and(|n| n > 14) {
+            return Err("terrain SnowLine must be within 0..14");
+        }
+        if self.lava_flow.is_some_and(|n| n > 100) {
+            return Err("terrain LavaFlow must be within 0..100");
+        }
         if self.geology.is_some_and(|n| n > 100) {
             return Err("terrain Geology must be within 0..100");
         }
@@ -211,6 +231,12 @@ impl Surface {
         if let Some(n) = string("Geology") {
             v.geology = Some(n.parse().map_err(|_| "invalid terrain Geology")?);
         }
+        if let Some(n) = string("SnowLine") {
+            v.snow_line = Some(n.parse().map_err(|_| "invalid terrain SnowLine")?);
+        }
+        if let Some(n) = string("LavaFlow") {
+            v.lava_flow = Some(n.parse().map_err(|_| "invalid terrain LavaFlow")?);
+        }
         if let Some(name) = string("Weather") {
             v.weather = match name.to_ascii_lowercase().as_str() {
                 "clear" => Weather::Clear,
@@ -265,6 +291,12 @@ impl Surface {
         if let Some(rock) = self.rock_style {
             let _ = writeln!(s, "RockStyle={rock:?}");
         }
+        if let Some(n) = self.snow_line {
+            let _ = writeln!(s, "SnowLine={n}");
+        }
+        if let Some(n) = self.lava_flow {
+            let _ = writeln!(s, "LavaFlow={n}");
+        }
         if let Some(n) = self.snow {
             let _ = writeln!(s, "Snow={n}");
         }
@@ -304,13 +336,23 @@ mod tests {
         );
         assert_eq!(read("Variation=0").unwrap().unwrap().geology_strength(), 0);
         assert_eq!(read("Geology=0").unwrap().unwrap().geology_strength(), 0);
-        for invalid in ["Geology=-1", "Geology=101", "Geology=nan", "RockStyle=wood"] {
+        for invalid in [
+            "Geology=-1",
+            "Geology=101",
+            "Geology=nan",
+            "RockStyle=wood",
+            "LavaFlow=101",
+            "SnowLine=15",
+            "SnowLine=-3",
+        ] {
             assert!(read(invalid).is_err());
         }
         for name in ["granite", "SandStone", "Glacier", "Basalt", "Auto"] {
-            let a = read(&format!("Geology=79\nRockStyle={name}\nRockDDS=seam.dds"))
-                .unwrap()
-                .unwrap();
+            let a = read(&format!(
+                "Geology=79\nRockStyle={name}\nRockDDS=seam.dds\nSnowLine=5\nLavaFlow=39"
+            ))
+            .unwrap()
+            .unwrap();
             assert_eq!(a.geology_strength(), 79);
             let b = Surface::parse(&IniFile::from_str(&a.section().unwrap()))
                 .unwrap()

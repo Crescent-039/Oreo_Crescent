@@ -12,7 +12,11 @@ pub(super) struct Pipelines {
 }
 
 const EMBEDDED: &str = include_str!("../../../RenderFilters/Core/oreo_landforms.wgsl");
-const PLAIN: &str = "fn geo_outcrop(s: GeoSample) -> vec3f { return s.legacy; }";
+const PLAIN: &str = "
+fn geo_outcrop(s: GeoSample) -> vec3f { return s.legacy; }
+fn geo_tide_detail(start:vec3f, p:vec2f, b:vec4f, depth:f32, ripple:vec2f) -> vec3f { return start; }
+fn geo_vent(p:vec2f, uv:vec2f, coast:f32) -> vec4f { return vec4f(0.); }
+";
 
 fn shader_source(detail: &str) -> String {
     let text = format!(
@@ -109,7 +113,7 @@ fn make_pipelines(device: &wgpu::Device, batch: &BatchRenderer, detail: &str) ->
             },
             wgpu::BindGroupLayoutEntry {
                 binding: 5,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,

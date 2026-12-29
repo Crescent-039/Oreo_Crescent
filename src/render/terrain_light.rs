@@ -5,6 +5,7 @@ use super::batch::SpriteInstance;
 use super::draw_state::FX_TERRAIN_LIGHT;
 use super::palette_light::{PaletteLight, native_row};
 use crate::map::lighting::{CellLight, CellLightGrid};
+use crate::map::resolved_terrain::ResolvedTerrainGrid;
 
 /// Resolve the neutral A row the shader would use at a cell centre. Keep
 /// gains above unity (up to 4) until they meet a source texel.
@@ -41,6 +42,15 @@ fn corner(samples: &[Option<[u32; 3]>; 9], indices: [usize; 4]) -> u32 {
 }
 
 pub(super) fn apply(tile: &mut SpriteInstance, grid: &CellLightGrid, (x, y): (u16, u16)) {
+    apply_inner(tile, grid, (x, y), None)
+}
+
+pub(super) fn apply_inner(
+    tile: &mut SpriteInstance,
+    grid: &CellLightGrid,
+    (x, y): (u16, u16),
+    terrain: Option<(&ResolvedTerrainGrid, i32)>,
+) {
     let Some(center) = grid.cell_light_at((x, y)) else {
         return;
     };
@@ -60,13 +70,21 @@ pub(super) fn apply(tile: &mut SpriteInstance, grid: &CellLightGrid, (x, y): (u1
         let Some(cell) = grid.cell_light_at((nx, ny)) else {
             continue;
         };
-        // Height alone must not spread cliff shading into level ground.
+        // On procedural ground, a sloped TMP and the ground it joins may
+        // occupy two different native brightness rows. Share light at
+        // that seam only. Never carry it across a cliff or a level jump.
         if cell
             .raw_top_scalar
             .wrapping_sub(cell.raw_additive_intensity)
             != center
                 .raw_top_scalar
                 .wrapping_sub(center.raw_additive_intensity)
+            && !terrain.is_some_and(|(terrain, level)| {
+                terrain.cell(nx, ny).is_some_and(|neighbor| {
+                    (tile.draw_state.fx_flags >> 24 != 0 || neighbor.slope_type != 0)
+                        && level.abs_diff(i32::from(neighbor.level as i8)) <= 1
+                })
+            })
         {
             continue;
         }
@@ -117,6 +135,44 @@ mod tests {
         };
         apply(&mut tile, grid, pos);
         tile
+    }
+
+    #[test]
+    fn opted_in_ramps_share_light_but_sharp_drops_do_not() {
+        use crate::map::resolved_terrain::{test_flat_cell, test_grid};
+        let config = LightingConfig {
+            level: 0.12,
+            ambient: 0.72,
+            ..Default::default()
+        };
+        for step in [1, 4] {
+            let height = |x| if x > 4 { step } else { 0 };
+            let grid = build_cell_light_grid_from_heights(
+                (1..10).flat_map(|x| (1..10).map(move |y| ((x, y), height(x)))),
+                &config,
+            );
+            let terrain = test_grid(10, 10, |x, y| {
+                let mut c = test_flat_cell(x, y);
+                c.level = height(x);
+                c.slope_type = u8::from(x == 4);
+                c
+            });
+            let mut left = tile(&grid, (4, 4));
+            let mut right = tile(&grid, (5, 4));
+            assert_eq!(left.draw_state.fx_flags & FX_TERRAIN_LIGHT, 0);
+            left.draw_state.fx_flags |= 1 << 24;
+            apply_inner(&mut left, &grid, (4, 4), Some((&terrain, 0)));
+            apply_inner(&mut right, &grid, (5, 4), Some((&terrain, i32::from(step))));
+            assert_eq!(left.draw_state.fx_flags & FX_TERRAIN_LIGHT != 0, step == 1);
+            assert_eq!(right.draw_state.fx_flags & FX_TERRAIN_LIGHT != 0, step == 1);
+            if step == 1 {
+                assert_eq!(
+                    left.draw_state.sinking_row as u32,
+                    right.draw_state.remap_row
+                );
+                assert_eq!(left.source_palette, right.z_gradient);
+            }
+        }
     }
 
     #[test]

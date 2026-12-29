@@ -2,8 +2,8 @@
 struct SurfaceParams {
     detail: vec4f, // contribution, reciprocal scale, variation, gravel
     climate: vec4f, // snow, moisture, biome, contact samples/cell
-    drift: vec4f,
-    geology: vec4f, // amount, rock family, authored layers, reserved
+    drift: vec4f, // seed.xy, seconds, volcanic overflow
+    geology: vec4f, // amount, rock family, authored layers, snow line (-1 off)
 };
 
 // Projected map coordinates stay continuous across TMPs. Contact marks,
@@ -187,7 +187,10 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     }
 
     let relief=shape.r*255.0/128.0;
-    let relief_art=select(0.0,0.70*(1.0-background),kind==2u);
+    var relief_art=select(0.0,0.70*(1.0-background),kind==2u);
+    if kind==1u || kind==2u {
+        relief_art=mix(relief_art,0.69*smoothstep(0.49,0.95,terrain.b),geo.geology.x);
+    }
     // Snow already uses most of the palette range. Limit only the
     // additional relief gain, before scene lighting and RGB565 conversion.
     // Clipping a whole sunlit ramp to white otherwise exposes tile tints.
@@ -213,7 +216,15 @@ fn fs_landscape(input:VertexOutput) -> FragOutput {
         color=vec4f(surface_color(input,original.rgb),original.a);
     }
     var out: FragOutput;
-    out.color=vec4f(lit_terrain(input,color),color.a);
+    var point=input;
+    let ramp=(input.fx_flags>>24u)&31u;
+    if geo.geology.x>0.0 && ramp!=0u && (input.fx_flags&8192u)!=0u {
+        // The four light samples belong to physical corners, not the flat
+        // screen diamond. Only change the light lookup, never TMP depth.
+        let q=geo_footprint(input.diamond,ramp);
+        point.diamond=vec2f(30.+30.*(q.x-q.y),15.*(q.x+q.y));
+    }
+    out.color=vec4f(lit_terrain(point,color),color.a);
     out.depth=depth;
     if camera.pad1>0.5 {out.color=debug_depth_color(depth);}
     return out;

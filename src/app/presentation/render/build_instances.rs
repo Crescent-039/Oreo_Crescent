@@ -306,7 +306,10 @@ pub(super) fn build_world_instances(
         // Terrain draws regardless of shroud — the native tile walk has no
         // explored gate (`CellOverlay_TileDraw @ 0x00480350`); the flat shroud
         // curtain blacks out unexplored ground in the multiply pass.
-        crate::render::terrain_instances::build_visible_instances(
+        let smooth_slopes = match_state.match_presentation.tile_atlas.as_ref()
+            .and_then(|tiles| tiles.landscape.as_ref())
+            .is_some_and(|surface| surface.smooths_slopes());
+        crate::render::terrain_instances::build_surface_instances(
             grid,
             Some(match_state.match_presentation.lighting.grid()),
             match_state.input.camera_x,
@@ -318,6 +321,7 @@ pub(super) fn build_world_instances(
                 .sim_runtime
                 .presentation()
                 .and_then(|rt| rt.view().resolved_terrain()),
+            smooth_slopes,
             terrain_buffer,
         )
     } else {

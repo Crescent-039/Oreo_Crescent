@@ -1,5 +1,6 @@
 //! Cell-centred terrain data. The shader samples the categorical channel
 //! with textureLoad and interpolates the continuous channels independently.
+use crate::map::landscape::Surface;
 use crate::map::resolved_terrain::{ResolvedTerrainCell, ResolvedTerrainGrid};
 use crate::map::rmg::TileIds;
 use crate::map::theater::{TheaterData, TilesetBounds};
@@ -7,10 +8,15 @@ use crate::render::tile_atlas::in_tileset;
 use crate::rules::terrain_rules::LandType;
 
 mod relief;
+mod vents;
 mod watershed;
 
-pub(super) fn layers(geology: bool) -> u32 {
-    if geology { 6 } else { 3 }
+pub(super) fn layers(style: &Surface) -> u32 {
+    if style.geology_strength() == 0 {
+        3
+    } else {
+        6 + u32::from(style.vent_strength() > 0)
+    }
 }
 
 // Values are shared with landscape.wgsl. No "special" terrain is repainted
@@ -356,8 +362,9 @@ fn project(data: &mut [u8], cells: &[GroundSample], w: usize) {
 pub(super) fn build(
     terrain: &ResolvedTerrainGrid,
     theater: &TheaterData,
-    geology: bool,
+    style: &Surface,
 ) -> Vec<u8> {
+    let geology = style.geology_strength() > 0;
     let ids = TileIds::resolve(theater);
     let water = WaterTiles {
         open: theater.water_surface_tiles(),
@@ -391,7 +398,7 @@ pub(super) fn build(
     let coast = coastline(&cells, w);
     let roads = distance(&cells, w, |k| k == ROAD || k == DIRT || k == PAVEMENT);
     let natural = distance(&cells, w, |k| k == PRESERVE);
-    let mut data = Vec::with_capacity(w * h * 4 * layers(geology) as usize);
+    let mut data = Vec::with_capacity(w * h * 4 * layers(style) as usize);
     data.resize(w * h * 12, 0);
     let (surface, other) = data.split_at_mut(w * h * 4);
     let (margins, shape) = other.split_at_mut(w * h * 4);
@@ -417,7 +424,10 @@ pub(super) fn build(
         // Vertical profiles already live in the projected plane.
         relief::append_faces(&mut data, &cells, w);
     }
-    debug_assert_eq!(data.len(), w * h * 4 * layers(geology) as usize);
+    if style.vent_strength() > 0 {
+        vents::append(&mut data, &cells, w, style.seed);
+    }
+    debug_assert_eq!(data.len(), w * h * 4 * layers(style) as usize);
     log::info!(
         "Landscape map {w}x{h} [protected,ground,rock,road,shore,water,paved,dirt] {counts:?}"
     );
