@@ -232,6 +232,37 @@ fn grains_respond_to_zoom_and_lighting_without_moving_native_depth() {
         }
     }
 
+    // A ditch or hedge terminates at a missing or perpendicular cell,
+    // but connecting either one of its actual neighbours extends that end
+    // alone. Exercise both screen diagonals in the production fragment.
+    for code in 4u8..=7 {
+        let step = if code & 1 == 0 { 1 } else { 8 };
+        let centre = 4 * 8 + 6;
+        let piece = |left: u8, right: u8| {
+            let mut marked = data;
+            for (index, accent) in [
+                (centre - step, left),
+                (centre, code),
+                (centre + step, right),
+            ] {
+                marked[0][index][3] |= accent << 3;
+            }
+            write(&field, bytemuck::cast_slice(&marked));
+            render(2.5, 1., 1.4, visible, 1.)
+        };
+        let single = piece(0, 0);
+        assert!(single == piece(code ^ 1, code ^ 1), "wrong axis {code}");
+        assert!(single == piece(code ^ 2, code ^ 2), "wrong line {code}");
+        let through = piece(code, code);
+        assert!(through == selected(code, 1., visible));
+        assert!(single[1] == through[1] && single[2] == through[2]);
+        let a = changed(&single[0], &piece(code, 0)[0]);
+        let b = changed(&single[0], &piece(0, code)[0]);
+        assert!(a > 20 && b > 20, "flat end {code}, changed {a} / {b}");
+        assert_eq!(changed(&single[0], &through[0]), a + b);
+        assert!(changed(&single[0], &blank[0]) > 100, "lost centre {code}");
+    }
+
     // Change only the cellular crack mask. On level packed ground the
     // final colour and depth must stay identical. A cliff must respond.
     write(&page, &[95, 81, 67, 255]);

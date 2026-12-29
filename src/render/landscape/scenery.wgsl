@@ -1,3 +1,16 @@
+// The visible run can end before the authored line ends (bridge, wall
+// or blocked cell). Inspect the actual profile on the nearer edge. Only
+// a matching run keeps full width across that edge, including at map limits.
+fn line_clearance(code:u32,cell:vec2f,u:f32)->f32 {
+    let dir=select(-1,1,u>0.5);
+    let near=vec2i(cell)+select(vec2i(dir,0),vec2i(0,dir),(code&1u)!=0u);
+    if all(near>=vec2i(0)) && all(near<vec2i(textureDimensions(geo_field))) {
+        let neighbour=u32(round(textureLoad(geo_field,near,0,0).a*255.))>>3u;
+        if neighbour==code {return 0.5;}
+    }
+    return max(0.,0.5-abs(u-0.5));
+}
+
 // Two wheel paths in fixed, level earth. Paired central cells share the
 // exact same centreline. Taper before a turn, crossing or change in width.
 fn wheelway(base:vec3f, code:u32, cell:vec2f, along:f32, transverse:f32,
@@ -6,15 +19,11 @@ fn wheelway(base:vec3f, code:u32, cell:vec2f, along:f32, transverse:f32,
     let motif=code>>1u;
     let paired=motif>=8u;
     let center=transverse+select(0.,select(-0.5,0.5,(motif&1u)!=0u),paired);
-    let u=fract(along);
-    let dir=select(-1,1,u>0.5);
-    let near=vec2i(cell)+select(vec2i(dir,0),vec2i(0,dir),axis);
-    let neighbour=u32(round(textureLoad(geo_field,near,0,0).a*255.))>>3u;
-    let end=select(1.-smoothstep(0.08,0.49,abs(u-0.5)),1.,neighbour==code);
+    let end=smoothstep(0.01,0.42,line_clearance(code,cell,along-select(cell.x,cell.y,axis)));
     let line=along+geo.drift.x*13.+0.25*select(cell.y,cell.x,axis)-0.25*(center-transverse);
     let lead=sin(line*1.66)+0.37*sin(line*3.74);
     let offset=center-0.046*lead+noise*0.046;
-    let grain=geo_grain(floor(vec2f(along,center)*vec2f(16.,29.))+geo.drift.xy*37.);
+    let grain=surface_grains(vec2f(along,center)*vec2f(18.,31.)+geo.drift.xy*37.);
     let half=select(0.202+0.05*f32(motif-5u),select(0.287,0.366,motif>9u),paired);
     let aa=clamp(0.018/camera.zoom,0.008,0.061);
     let lateral=abs(offset)-half+0.018*sin(6.3*line+0.4*noise)+0.041*(grain.x-0.5);
@@ -46,7 +55,10 @@ fn site_detail(base:vec3f,code:u32,local:vec2f,cell:vec2f,noise:f32,rain:f32,sno
     let dist=abs(transverse);
     let lod=smoothstep(0.36,1.05,camera.zoom);
     let edge=0.022/max(0.32,camera.zoom);
-    let grit=geo_grain(floor(vec2f(along,transverse)*vec2f(23.,21.))+geo.drift.xy*73.);
+    // Keep the positions of ties, rails and kerbs. Only interpolate the
+    // fine material so the noise cannot cut square bites in a bank.
+    let detail=surface_grains(vec2f(along,transverse)*vec2f(25.,23.)+geo.drift.xy*73.);
+    let grit=saturate((detail-0.5)*1.28+0.5);
     let wet=1.-rain*0.23;
     var material=base;
     var strength=1.;
@@ -67,7 +79,8 @@ fn site_detail(base:vec3f,code:u32,local:vec2f,cell:vec2f,noise:f32,rain:f32,sno
         // A wet slit in the bottom of an irregular, gravel-lined cut.
         // Keep both the sediment and the broken banks fixed through rain.
         let curve=transverse+0.054*noise+0.038*sin(along*2.31)+0.022*sin(along*5.91);
-        let arc=abs(curve);
+        let room=line_clearance(code,cell,select(local.x,local.y,vertical));
+        let arc=length(vec2f(curve,max(0.,0.236-room)));
         let broken=arc+0.081*(grit.y-0.5)+0.032*sin(along*7.1);
         let width=0.046+0.056*saturate(rain+geo.climate.y);
         let channel=mix(vec3f(0.145,0.139,0.085),vec3f(0.152,0.281,0.247),saturate(geo.climate.y+rain*0.64));
@@ -78,26 +91,32 @@ fn site_detail(base:vec3f,code:u32,local:vec2f,cell:vec2f,noise:f32,rain:f32,sno
         let face=0.54+0.65*smoothstep(-0.11,0.14,curve);
         let glint=(1.-smoothstep(0.,0.037+edge,abs(arc-width)))*rain*grit.r;
         material=mix(bed,moss,rock)*face+vec3f(0.12,0.132,0.136)*glint;
-        strength=1.-smoothstep(0.135,0.316,broken);
+        strength=(1.-smoothstep(0.135,0.316,broken))*smoothstep(0.012,0.13,room);
     } else if motif==3u {
         // Hedges grow in clumps. Leaf colour follows the trees and the
         // contact shadow survives when gaps expose the underlying soil.
         let row=along*1.57+0.12*sin(along*4.72)+geo.drift.y*43.;
-        let branch=geo_grain(vec2f(floor(row),121.));
+        // Interpolate at the crown centres. Both the silhouette and the
+        // colour must agree when the next clump takes over.
+        let pair=vec2f(floor(row-0.5),121.);
+        let branch=mix(geo_grain(pair),geo_grain(pair+vec2f(1.,0.)),
+                       smoothstep(0.,1.,fract(row-0.5)));
         let crown=fract(row)-0.5;
+        let room=line_clearance(code,cell,select(local.x,local.y,vertical));
         let arc=transverse+0.032*sin(along*4.1)+0.037*noise;
         let trim=0.142+0.126*branch.g+0.049*sin(along*5.4)+(grit.y-0.5)*0.132;
-        let d=length(vec2f(arc,crown*(0.20+0.195*branch.b)));
+        let cap=max(0.,0.256-room);
+        let d=length(vec3f(arc,crown*(0.20+0.195*branch.b),cap));
         let notch=smoothstep(0.065,0.19,min(fract(row),1.-fract(row)));
         let mass=(1.-smoothstep(trim-edge,trim+edge,d))*mix(0.68,1.,notch);
-        let lit=1.-smoothstep(-0.16,0.098,arc+crown*0.122+grit.y*0.094);
+        let lit=1.-smoothstep(-0.16,0.098,arc+0.046*sin(crown*6.283185)+grit.y*0.094);
         let green=mix(vec3f(0.14,0.255,0.092),vec3f(0.369,0.434,0.148),branch.r);
         let autumn=mix(vec3f(0.327,0.209,0.068),vec3f(0.72,0.46,0.11),branch.g);
         let leaf=mix(green,autumn,geo.sky.z)*(0.49+0.32*lit+0.42*grit.x);
         let bud=pow(grit.z,5.)*lit*lod*vec3f(0.21,0.22,0.06);
         let shade=1.-smoothstep(0.088,0.31,length(vec2f(arc-0.112,crown*0.19)));
         material=mix(base*(1.-0.41*shade),(leaf+bud)*wet,mass);
-        strength=1.-smoothstep(0.394,0.50,dist);
+        strength=(1.-smoothstep(0.394,0.50,dist))*smoothstep(0.012,0.135,room);
     } else if motif==4u {
         let joint=abs(fract(along*1.45)-0.5);
         let kerb=0.49+0.41*grit.y+0.13*grit.z;

@@ -5,6 +5,15 @@ fn transition(t:f32, top:vec4f, base:vec4f, gain:f32)->f32{
     return saturate(t+gain*(t*(1.-t))*2.26*clamp(dh,-0.58,0.58));
 }
 
+// Independent glints on a snowfield. Even the most displaced glint
+// fades to zero before touching a neighbouring crystal's sample cell.
+fn snow_glint(q:vec2f)->f32 {
+    let grid=mat2x2f(vec2f(18.61,-9.59),vec2f(9.59,18.61))*q+geo.drift.xy*37.;
+    let h=geo_grain(floor(grid));
+    let radius=length(fract(grid)-0.5-(h.yz-0.5)*0.38);
+    return smoothstep(0.635,0.96,h.x)*(1.-smoothstep(0.045,0.295,radius));
+}
+
 // Direct response of rough vegetation, damp loam, exposed rock, wet
 // bitumen and ice. The half-vector and AO use stable object space and
 // prefiltered gradients. No sampling of an adjacent sprite's silhouette.
@@ -35,7 +44,8 @@ fn substrate_response(rgb:vec3f, s:Survey, kind:u32, q:vec2f, moisture:f32, snow
     let fine=smoothstep(0.47,1.21,camera.zoom);
     let scale=mix(0.044+wet*0.137,0.071+wet*0.23,s.paving);
     let spec=specular*(scale+0.14*pools)*light*(1.-saturate(s.mark.g+s.mark.a));
-    let sparkle=smoothstep(0.957,0.997,geo_grain(floor(q*20.72)).x)*snow*fine*ndh*ndh;
+    var sparkle=0.;
+    if snow>0. && fine>0. {sparkle=snow_glint(q)*snow*fine*ndh*ndh;}
     let reflected=vec3f(0.82,0.90,1.)*(spec+sparkle*0.091)*mix(1.,0.29,s.rock);
     var col=rgb*(1.-cavity*(1.-pools*0.74));
     if s.paving>0. && snow<0.95 && fine>0. {

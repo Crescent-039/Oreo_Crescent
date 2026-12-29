@@ -50,14 +50,18 @@ fn geo_grain(grid:vec2f) -> vec3f {
 // A flat colour per fine cell looks like a checkerboard when zoomed
 // in. Interpolate random values in a fixed, tilted frame for continuous
 // surface detail. Discrete plant and stone locations still use geo_grain.
-fn surface_grain(grid:vec2f)->f32 {
+fn surface_grains(grid:vec2f)->vec3f {
     let tilt=mat2x2f(vec2f(0.92,0.392),vec2f(-0.392,0.92));
     let q=tilt*grid+geo.drift.xy;
     let cell=floor(q);
     let t=smoothstep(vec2f(0.),vec2f(1.),fract(q));
-    let a=mix(geo_grain(cell).r,geo_grain(cell+vec2f(1.,0.)).r,t.x);
-    let b=mix(geo_grain(cell+vec2f(0.,1.)).r,geo_grain(cell+1.).r,t.x);
+    let a=mix(geo_grain(cell),geo_grain(cell+vec2f(1.,0.)),t.x);
+    let b=mix(geo_grain(cell+vec2f(0.,1.)),geo_grain(cell+1.),t.x);
     return mix(a,b,t.y);
+}
+
+fn surface_grain(grid:vec2f)->f32 {
+    return surface_grains(grid).r;
 }
 
 // Bounded isolated pebbles, with the light coming from map north-west.
@@ -160,8 +164,15 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     // the original grid and both sides sample the same continuous mask.
     let rock_mask=smoothstep(0.14,0.89,0.78*slope+substrate*0.77+speck*0.86+cloud*0.37);
     let scattered=geo_grain(floor(absolute*25.4)).y-0.5;
+    // A flat value per crystal would stamp the same diamonds into the
+    // snow line and its albedo. The warped, continuous grain belongs to
+    // the projected surface, so it also crosses the lip of a cliff.
+    var powder=0.;
+    if climate.x>0. {
+        powder=surface_grains((absolute+warp*0.083)*25.4).g-0.5;
+    }
     let drift=climate.x+0.009*clamp(level,-4.0,10.0)-0.18*slope-0.11*substrate
-        -0.05*paths-0.15*beach-0.32*cloud-0.26*speck+(frost.a-0.5)*0.18+scattered*0.18;
+        -0.05*paths-0.15*beach-0.32*cloud-0.26*speck+(frost.a-0.5)*0.18+powder*0.18;
     let snow=smoothstep(0.28,0.73,drift)*saturate(climate.x*6.0);
     let mix_gain=select(geo.finish.x,0.,biome==3u);
     let loam=transition(soil_mask,soil,grass,mix_gain);
@@ -183,7 +194,7 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
         albedo*=mix(vec3f(1.),vec3f(1.24,0.935,0.79),change*geo.options.x);
         albedo*=mix(vec3f(1.),vec3f(0.91,1.12,1.07),change*geo.options.y);
     }
-    let snow_albedo=frost.rgb*(1.0+0.05*cloud+scattered*0.055);
+    let snow_albedo=frost.rgb*(1.0+0.05*cloud+powder*0.061);
     albedo=mix(albedo,snow_albedo,snow);
     if coast < 3.0 && (tidal_kind(kind) || rock.strength>0.) {
         let sand=bank_color(albedo,soil.rgb,stone.rgb,absolute,bank,biome,snow);
