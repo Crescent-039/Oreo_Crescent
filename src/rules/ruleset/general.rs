@@ -1753,6 +1753,10 @@ pub struct GeneralRules {
     /// `[General] LightningStormDuration=` (`+0x179C`, constructor 900):
     /// frames a storm rages; `-1` never ends.
     pub lightning_storm_duration: i32,
+    /// Opt into the layered local weather pass for Lightning Storm.
+    pub storm_front: bool,
+    /// Optional initial tactical camera zoom, in percent. Zero keeps the user's view.
+    pub storm_front_opening_zoom: i32,
     /// `[General] LightningDamage=` (`+0x1798`, constructor 200).
     pub lightning_damage: i32,
     /// `[General] LightningDeferment=` (`+0x1794`, constructor 250): frames
@@ -2414,6 +2418,8 @@ impl Default for GeneralRules {
             lightning_damage: 200,
             lightning_deferment: 250,
             lightning_hit_delay: 90,
+            storm_front: false,
+            storm_front_opening_zoom: 0,
             lightning_scatter_delay: 10,
             lightning_cell_spread: 10,
             lightning_separation: 3,
@@ -3634,6 +3640,8 @@ impl GeneralRules {
             lightning_storm_duration: general
                 .read_int("LightningStormDuration", defaults.lightning_storm_duration),
             lightning_damage: general.read_int("LightningDamage", defaults.lightning_damage),
+            storm_front: general.read_bool("StormFront", false),
+            storm_front_opening_zoom: general.read_int("StormFront.OpeningZoom", 0),
             lightning_deferment: general
                 .read_int("LightningDeferment", defaults.lightning_deferment),
             lightning_hit_delay: general

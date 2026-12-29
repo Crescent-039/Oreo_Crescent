@@ -1549,6 +1549,15 @@ pub(super) fn dispatch_draw_passes(
     // composition's pixels with the UI camera, which scales frame pixels by
     // the Options zoom (`docs/en/zoom-one-pass.md`).
     drop(pass);
+    // Storm light comes after the battlefield, before screen-space controls.
+    match_state.match_presentation.storm_front.draw(
+        &renderer.gpu,
+        encoder,
+        renderer.game_frame_texture(),
+        process_assets.manager(),
+        renderer.batch_renderer.camera_uniform(),
+        tactical,
+    );
     if let Some(probe) = visual {
         probe.scene(renderer.gpu.device(), encoder, "world", view.texture());
     }

@@ -1283,6 +1283,7 @@ impl App {
                                 radar_anim: None,
                                 radar_movies: Default::default(),
                                 commander_feedback: Default::default(),
+                                storm_front: Default::default(),
                                 chrono_screen: Default::default(),
                                 scenario_pause: Default::default(),
                                 narrative_sync: Default::default(),
