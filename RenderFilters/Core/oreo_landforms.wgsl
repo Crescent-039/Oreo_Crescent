@@ -1,0 +1,352 @@
+// Oreo landforms. Input coordinates are the projected TMP plane, not
+// framebuffer pixels. L0 covers the original ground at native magnification.
+// This file can be changed between matches. No simulations sample its output.
+
+fn lf_tex(uv:vec2f, layer:i32, lod:f32) -> vec4f {
+    return textureSampleLevel(geo_material,geo_sampler,uv,layer,max(0.0,lod));
+}
+
+fn lf_turn(p:vec2f) -> vec2f {
+    return vec2f(0.8*p.x-0.6*p.y, 0.6*p.x+0.8*p.y);
+}
+
+// Three spectral bands control drainage basins, exposed rock and fine
+// material transitions. None of these changes when the camera moves.
+struct LandPlot {
+    px: vec2f,     // projected native pixels
+    mass: vec4f,   // long wavelength cover
+    grit: vec4f,   // stone and soil
+    chip: vec4f,   // stratification noise
+    wall: vec4f,   // top-to-foot, width, orientation, validity
+    grade: vec4f,  // map gradients, curvature, sun occlusion
+    hydro: vec4f,  // worn ramp, drainage, prominence, basin enclosure
+    joint: vec4f,  // relief, height, fissure distance and plate tint
+};
+
+fn lf_plot(s:GeoSample) -> LandPlot {
+    let scale=geo.detail.y;
+    let shift=geo.drift.xy;
+    let offset=shift*0.5;
+    let terrain=textureSampleLevel(geo_field,geo_sampler,s.field_uv,3,0.);
+    let hydro=textureSampleLevel(geo_field,geo_sampler,s.field_uv,4,0.);
+    let profile=textureSampleLevel(geo_field,geo_sampler,s.field_uv,5,0.);
+    let f=255.*profile.rgb/max(0.001,profile.a);
+    let span=max(f.y/16.,0.25);
+    let wall=vec4f((f.x-128.)*8./(127.*span)+0.5,span,clamp((f.z-128.)/127.,-1.,1.),smoothstep(0.01,0.74,profile.a));
+    let slope=vec4f((terrain.rgb*255.-128.)/127.,terrain.a);
+    let w=s.world;
+    let px=vec2f((w.x-w.y)*30.,(w.x+w.y)*15.);
+    let mass=lf_tex(w/58.+shift,4,0.);
+    let bend=(mass.yx-0.5)*1.6*geo.detail.z;
+    let grit=lf_tex((lf_turn(w)+bend)/18.71-offset,4,0.);
+    let chip=lf_tex((w+0.17*(grit.ba-0.5))*scale/5.8+shift,4,s.lod+0.50);
+    let joint=lf_tex((lf_turn(w)+bend*0.78+(grit.yx-0.5)*0.37)*scale/13.87-shift,5,s.lod);
+    let flow=vec4f(hydro.rg,(hydro.b*255.-128.)/127.,hydro.a);
+    return LandPlot(px,mass,grit,chip,wall,slope,flow,joint);
+}
+
+// Premultiplied coverage and shading of individual chipped stones. The
+// projection here is flatter than that of joints on an upright cliff.
+fn lf_scree(base:vec3f, uv:vec2f, lith:vec3f, weight:f32, dust:f32, lod:f32) -> vec3f {
+    let a=lf_tex(uv,6,lod);
+    let v=a.xy/max(0.004,a.z);
+    let cap=smoothstep(0.88,1.17,v.y+0.64*dust);
+    let sun=v.x*1.93;
+    let rock=mix(lith,vec3f(0.88,0.938,0.99),cap);
+    let under=base*(1.-a.a*weight*0.68);
+    return mix(under,rock*min(sun,1.44-0.46*cap),a.z*weight);
+}
+
+// A broken windward slope and a short, steep slip face. The secondary
+// ripples follow the same bending field but disappear on stone.
+fn lf_dunes(p:LandPlot, dry:f32) -> vec3f {
+    let dune_uv=p.px*geo.detail.y;
+    let phase=dot(dune_uv,vec2f(0.0047,0.0128))+0.94*p.mass.x+0.32*p.mass.y
+        +0.081*p.grit.x+0.03*p.grit.w;
+    let dist=fract(phase);
+    let power=smoothstep(0.15,0.77,0.57*p.mass.w+0.62*p.mass.x-0.23*p.mass.z);
+    let ridge=smoothstep(0.,0.68,dist)*(1.-smoothstep(0.708,0.986,dist));
+    let slip=smoothstep(0.668,0.72,dist)*(1.-smoothstep(0.765,0.991,dist));
+    let tip=smoothstep(0.50,0.663,dist)*(1.-smoothstep(0.661,0.692,dist));
+    let phase2=dot(dune_uv,vec2f(-0.027,0.164))+3.4*p.grit.x+1.17*p.grit.w+0.38*p.chip.x;
+    let ripple=sin(phase2*6.28318)+0.33*sin(phase2*12.56636);
+    let response=0.23*ridge-0.40*slip+0.11*tip;
+    let wind=0.035*ripple*(0.32+0.61*(1.-slip));
+    let light=1.+power*response+wind*(0.45+0.58*power);
+    return mix(vec3f(0.68,0.389,0.225),vec3f(0.96,0.762,0.476),dry)*(light+0.08*(p.chip.y-0.5))
+         +vec3f(-0.04,-0.01,0.038)*power*slip;
+}
+
+// Mottled mats of herbaceous cover. Separate brightness and alpha retain
+// the spacing of the blades under mip filtering. Dormant in snow/wet sand.
+fn lf_turf(base:vec3f,p:LandPlot,s:GeoSample,amount:f32) -> vec3f {
+    let uv=(p.px+vec2f(64.,38.)*(p.mass.xy-0.5))*geo.detail.y/vec2f(504.,447.)+geo.drift.xy;
+    let a=lf_tex(uv,7,s.lod+0.08);
+    let t=a.r/max(a.g,0.004);
+    let tint=mix(vec3f(0.172,0.249,0.085),vec3f(0.764,0.778,0.345),saturate((t-0.12)*1.17));
+    let flower=select(vec3f(0.97,0.764,0.246),vec3f(0.95,0.919,0.813),p.grit.x<0.46);
+    let cluster=smoothstep(0.20,0.61,p.mass.z*0.69+p.grit.b*0.45+p.chip.w*0.25);
+    let under=base*(1.-0.58*amount*a.a);
+    return mix(mix(under,tint,a.g*amount),flower,a.b*amount*cluster);
+}
+
+// Colour and shape of detached material. Blue ice and iron-rich sandstone
+// use different inclusions even under identical ground cover.
+fn lf_lithology(rock:u32, p:LandPlot) -> vec3f {
+    let w=saturate(p.joint.a*0.43+p.mass.y*0.35+p.grit.g*0.22);
+    switch rock {
+        case 1u: {return mix(vec3f(0.43,0.198,0.109),vec3f(0.955,0.66,0.40),w);}
+        case 2u: {return mix(vec3f(0.151,0.365,0.47),vec3f(0.641,0.796,0.896),w);}
+        case 3u: {return mix(vec3f(0.103,0.096,0.112),vec3f(0.338,0.315,0.317),w);}
+        default: {return mix(vec3f(0.306,0.31,0.30),vec3f(0.656,0.599,0.482),w);}
+    }
+}
+
+// A cut face follows the fall of the ground. Interpolate height along
+// the face so that horizontal seams run continuously around a bend.
+fn lf_cut(s:GeoSample,p:LandPlot,base:vec3f,rock:u32,stone:vec3f,mantle:f32) -> vec3f {
+    let span=p.wall.y;
+    let side=p.wall.z;
+    let t=p.wall.x;
+    let shift=geo.drift.xy;
+    let grain=s.stone.b-dot(s.stone.rb,vec2f(0.22,0.65));
+    let jag=(p.chip.a-0.5)*0.048+(p.grit.g-0.5)*0.193+(p.mass.w-0.5)*0.184;
+    let push=p.wall.w;
+    let h=t+jag;
+    let band=span*h;
+    let along=p.px.x/32.;
+    let phase=along*0.04+p.mass.y;
+    let cut=vec2f(along*0.071,0.113*band+0.013*sin(phase*7.))+shift;
+    let plates=lf_tex(cut+0.013*(p.grit.gb-0.5),5,s.lod-0.25);
+    let chips=lf_tex(cut*2.83+vec2f(0.013*p.chip.x,0.023*p.grit.x),5,s.lod+0.6);
+    let luma=dot(s.art,vec3f(0.28,0.57,0.15));
+    let raw=clamp((luma-0.386)*1.51,-0.50,0.58);
+    let ledge=plates.r*1.0+chips.r*0.39-0.704+0.28*(p.chip.y-0.5)+grain*0.29;
+    let softgap=1.-smoothstep(0.03,0.31,plates.b);
+    let facing=0.88-0.137*side;
+    let seam=band*2.7+0.194*sin(phase*6.)+0.086*p.chip.g;
+    let weak=1.-smoothstep(0.013,0.083,abs(fract(seam)-0.5));
+    var chip_color=stone;
+    var light=1.+raw*0.83+ledge*0.81-0.18*softgap;
+    if rock==1u {
+        // Iron beds and occasional narrow layers of light sandstone.
+        let u=band*1.82+0.203*sin(phase*5.7)+0.16*p.grit.x;
+        let strata=sin(u*6.283)+0.37*sin(u*14.17)+0.24*sin(u*32.15);
+        let sep=smoothstep(0.61,1.06,strata);
+        let pale=1.-smoothstep(0.,0.081,abs(fract(0.51*u+0.12)-0.5));
+        let red=mix(vec3f(0.543,0.25,0.143),vec3f(0.898,0.594,0.334),
+            saturate(0.43+0.31*strata+(p.grit.a-0.5)*0.497));
+        chip_color=mix(mix(red,stone,0.21),vec3f(0.96,0.776,0.514),pale*0.81);
+        light=1.+raw*0.55+ledge*0.685+0.12*sep-0.29*weak-0.13*softgap;
+    } else if rock==2u {
+        // Narrow clefts are deep blue, with bright compression bands and
+        // translucent upturned facets immediately below the firn.
+        let uv=vec2f(along*0.132+0.004*band,0.041*band)+shift;
+        let prism=lf_tex(uv+vec2f((p.grit.x-0.5)*0.007,0.),5,s.lod);
+        let split=1.-smoothstep(0.022,0.196,prism.b);
+        let ice=saturate(0.91-h*0.82+0.23*(plates.a-0.5)+0.21*(prism.a-0.5));
+        chip_color=mix(vec3f(0.066,0.292,0.433),vec3f(0.684,0.914,0.995),ice);
+        chip_color=mix(chip_color,vec3f(0.061,0.171,0.326),split*0.72);
+        chip_color+=vec3f(0.239,0.216,0.18)*smoothstep(0.69,0.87,prism.r)+vec3f(0.12)*weak;
+        light=1.12+raw*0.34+0.34*ledge+0.74*(prism.r-0.5);
+    } else if rock==3u {
+        // Columnar cooling joints. Each prismatic column has its own crown
+        // and missing pieces near the base. Hot vents break through locally.
+        let u=along*1.84+0.97*(p.mass.x-0.5)+0.24*(p.grit.x-0.5)+0.058*band+0.048*ledge;
+        let row=floor(shift.x*167.);
+        let a=floor(u);
+        let joint0=a+0.71*(geo_grain(vec2f(a,row)).r-0.5);
+        let joint1=a+1.+0.71*(geo_grain(vec2f(a+1.,row)).r-0.5);
+        let idx=select(select(a,a+1.,u>joint1),a-1.,u<joint0);
+        let col=geo_grain(vec2f(idx,row));
+        let low=idx+0.71*(col.r-0.5);
+        let high=idx+1.+0.71*(geo_grain(vec2f(idx+1.,row)).r-0.5);
+        let f=saturate((u-low)/(high-low));
+        let joint=1.-smoothstep(0.004,0.096,min(u-low,high-u));
+        let width=0.17+col.b*0.38;
+        let prism=1.33-0.49*smoothstep(width-0.03,width+0.045,f)-0.19*smoothstep(0.68,0.75,f);
+        let cap=h-(0.08+col.g*0.25-abs(f-0.47)*0.089);
+        let rise=smoothstep(-0.01,0.036,cap);
+        let breaks=1.-smoothstep(0.51,0.86,h+col.b*0.23-plates.g*0.27);
+        let vent=smoothstep(0.54,0.83,p.mass.b*0.44+p.grit.g*0.42+0.43*col.r);
+        let heat=vent*smoothstep(0.21,0.95,h)*joint;
+        let core=prism*(1.-0.71*joint)*(0.85+col.y*0.46)+0.66*ledge+raw*0.49-0.29*softgap;
+        light=mix(light,core,rise*breaks*0.93)+0.21*(1.-smoothstep(0.028,0.058,abs(cap)));
+        chip_color=stone*1.02+vec3f(1.71,0.24,0.012)*heat;
+        chip_color+=vec3f(0.34,0.049,0.007)*vent*saturate(h*h);
+    } else {
+        // Jointed granite and a darker, slightly green seam of moss.
+        let moss=smoothstep(0.57,0.81,p.grit.b*0.48+p.chip.x*0.48+0.29*(p.grit.g-0.5)+0.13*p.hydro.g);
+        chip_color=mix(stone,stone*vec3f(0.722,0.86,0.55),moss*(1.-mantle)*0.89);
+        light+=0.12*(plates.a-0.5)-0.12*weak;
+    }
+    let near_lip=smoothstep(0.16,0.277,h)*(1.-smoothstep(0.27,0.38,h));
+    let foot=smoothstep(0.56,1.13,h);
+    let shadow=(1.-foot*0.314-0.224*near_lip)*facing;
+    var wall=chip_color*clamp(light*shadow,0.16,1.59)+vec3f(0.013,0.019,0.028);
+    let bench=smoothstep(0.50,0.826,plates.r*0.57+chips.r*0.6+0.14*p.chip.y);
+    let lip=h+0.077*(plates.a-0.5)-0.048*bench;
+    let strata=smoothstep(0.14,0.258,lip)*(1.-smoothstep(0.91,1.08,lip));
+    let trim=smoothstep(0.10,0.187,lip)*(1.-smoothstep(0.21,0.305,lip));
+    let snowline=mantle*(0.12+0.26*bench)+0.02;
+    let cap=saturate(1.-smoothstep(snowline-0.048,snowline+0.056,lip)+0.58*bench*bench);
+    let frost=vec3f(0.722,0.827,0.91)+vec3f(0.156)*bench;
+    wall=mix(wall,frost,cap*mantle);
+    let caprock=mix(stone*clamp(1.18+ledge+raw*0.51,0.49,1.51),frost,0.90*mantle);
+    // Back slopes are largely hidden in isometric projection. Native TMP
+    // luminance preserves the thin skyline and distinguishes ramp caps.
+    let rear=stone*clamp(0.87+raw*1.32+ledge*0.57,0.19,1.42);
+    let back=mix(rear,frost,mantle*smoothstep(0.29,0.68,luma+0.19*ledge));
+    let oldrock=select(0.,1.-s.cover.w,s.kind==2u);
+    let apron=mix(base,back,oldrock*(1.-0.8*push)*0.90);
+    let toe=mix(apron,caprock,trim*push*0.98);
+    return mix(toe,wall,strata*push);
+}
+
+// Bedrock and ground cover share the same drainage and light field.
+// A low shadow receives less direct light but keeps cool skylight.
+fn geo_outcrop(s:GeoSample) -> vec3f {
+    let p=lf_plot(s);
+    let rock=u32(geo.geology.y);
+    let biome=u32(geo.climate.z);
+    let custom=geo.geology.z;
+    let lod=s.lod;
+    let seed=geo.drift.xy;
+    let m=p.mass-0.5;
+    let g=p.grit-0.5;
+    let c=p.chip-0.5;
+    let z=s.terrain.r*255.-128.;
+    let slope=saturate(1.21*length(p.grade.xy)+0.15*s.terrain.g);
+    let lee=p.grade.a;
+    let hollow=max(0.,-p.grade.z);
+    let ridge=max(0.,p.grade.z);
+    let fleck=geo_grain(floor(p.px*0.91)).y-0.5;
+    let gate=smoothstep(0.19,0.91,p.hydro.r+0.19*g.y+0.12*c.b);
+    let trickle=smoothstep(0.23,0.66,p.hydro.g+0.20*g.w+0.15*c.r);
+    let crown=p.hydro.b;
+    let bowl=p.hydro.w;
+    let wet=saturate(s.cover.y+trickle*0.18+0.11*bowl-0.056*max(crown,0.));
+    let paths=s.cover.z;
+    let wall=p.wall;
+    let face=wall.w;
+    let water=smoothstep(-0.17,2.08,s.bank.x);
+    let rim=face*(1.-smoothstep(0.01,0.228,abs(wall.x-0.16)+c.w*0.087+g.x*0.144));
+    let drop=wall.x+0.21*g.x+0.09*c.g;
+    let foot=face*smoothstep(0.69,1.025,drop)*(1.-smoothstep(1.05,1.82,drop));
+    let weathering=g.g*0.45+0.33*m.x+0.39*c.w+0.14*fleck;
+    let exposure=0.414*slope+0.274*ridge+0.10*hollow+0.18*s.terrain.b+0.091*crown;
+    let bare=exposure+0.62*p.mass.b+weathering*1.17+0.18*g.w+0.42*rim;
+    let plates=p.joint;
+    let shelf=smoothstep(0.69,0.981,bare+0.39*(plates.g-0.50)-0.21*trickle)*water;
+    let outcrop=max(shelf,0.48*foot)*(1.-0.985*gate);
+    let stone=mix(lf_lithology(rock,p),s.stone.rgb,custom*0.79);
+    let glow=smoothstep(0.52,0.91,plates.r*0.84+0.52*p.chip.y);
+    let chip=lf_tex((s.world+0.11*p.grit.xy)*geo.detail.y/4.71+seed,5,lod+0.58);
+    let ledges=0.39+(plates.r*0.87+chip.r*0.54)+0.17*c.y+0.21*fleck;
+    let crack=1.-smoothstep(0.,0.155,plates.b);
+    var crag=stone*(ledges-0.16*crack)*mix(vec3f(1.),s.stone.rgb*2.03,0.21);
+    crag+=vec3f(0.034,0.033,0.027)*(glow-crack);
+    let deposit=0.48*m.y+0.36*m.w+0.17*g.x-0.19*hollow;
+    let sediment=0.69*deposit+0.31*weathering+0.26*p.mass.b+0.23*slope+0.13*ridge;
+    let dry=smoothstep(0.22,0.59,sediment+0.32*(0.58-wet)+0.21*(0.54-s.edges.b));
+    let tracks=max(paths,max(0.63*foot,gate*0.93));
+    let winter=saturate(geo.climate.x*1.23);
+    let shade=clamp(1.+0.19*p.grade.x+0.048*p.grade.y-0.11*hollow+0.059*ridge+0.061*crown,0.74,1.20);
+    let detail=0.133*g.w+0.147*c.r+0.13*c.w+0.082*fleck;
+    let loam=s.soil.rgb*(1.+0.17*m.y+0.16*g.y+0.13*detail);
+    let topsoil=max(0.81*dry,tracks);
+    let coverage=smoothstep(0.22,0.66,p.mass.x*0.44+p.mass.y*0.41+p.grit.a*0.27+0.21*wet-clamp(z*0.017,0.,0.17));
+    let groundcover=(1.-dry)*(1.-tracks)*(1.-shelf)*(1.-winter);
+    var color=s.grass.rgb;
+    if biome==0u || biome==4u {
+        let steppe=mix(vec3f(0.689,0.615,0.343),vec3f(0.388,0.472,0.202),coverage);
+        let green=mix(steppe,vec3f(0.152,0.307,0.213),smoothstep(0.55,0.98,wet*0.54+0.18*lee+0.27*hollow+0.56*p.mass.b+g.w*0.27+0.19*trickle));
+        let turf=mix(green*(0.99+detail+0.137*m.r),s.grass.rgb,0.32+custom*0.58);
+        let dust=mix(loam,loam*vec3f(1.17,1.08,0.97)+vec3f(0.094,0.115,0.081),dry*0.74);
+        color=mix(turf,dust,topsoil);
+        if groundcover>0.021 {
+            color=lf_turf(color,p,s,groundcover*0.91);
+        }
+        if biome==4u {
+            let sand=smoothstep(0.06,0.69,0.52-0.113*s.bank.x+0.41*g.r+0.21*m.b);
+            color=mix(color,vec3f(0.849,0.749,0.529)*(1.+detail),sand*0.82);
+        }
+    } else if biome==1u {
+        color=mix(vec3f(0.248,0.297,0.284),vec3f(0.608,0.532,0.365),coverage)*(1.+detail);
+        color=mix(color,s.grass.rgb,0.37+custom*0.53);
+        color=mix(color,loam,topsoil);
+        crag=crag*vec3f(0.77,0.89,1.033);
+    } else if biome==2u {
+        let sand=saturate(0.32+0.54*p.mass.y+0.32*g.w+0.12*fleck);
+        let bed=lf_dunes(p,sand);
+        let pavement=smoothstep(0.32,0.83,slope*0.42+deposit*0.97+p.grit.b*0.20+0.35*trickle);
+        color=mix(bed,loam*vec3f(1.227,1.16,1.112),pavement);
+        color=mix(color,s.grass.rgb,0.13+custom*0.68)*(1.+0.063*fleck);
+    } else {
+        let tuff=mix(vec3f(0.152,0.153,0.186),vec3f(0.36,0.284,0.242),p.mass.b);
+        let crust=tuff*(0.84+detail+0.51*plates.r-0.41*crack+0.156*c.w);
+        color=mix(crust,s.grass.rgb,0.18+custom*0.63);
+    }
+
+    color=mix(color,crag,outcrop);
+    // Broken sun-facing shelves retain snow. Scoured rock on the lee cut
+    // breaks the snowfield as accumulation retreats in the spring.
+    let load=geo.climate.x+0.017*clamp(z,-4.,8.)+0.49*deposit+0.17*g.y+0.23*c.g+0.10*fleck
+        -0.27*min(1.,outcrop+0.44*ridge)+0.19*hollow+0.10*glow-0.11*crack-0.135*tracks;
+    let snow=smoothstep(0.29,0.61,load)*saturate(geo.climate.x*4.5);
+    let snowbed=mix(vec3f(0.718,0.798,0.875),vec3f(0.935,0.949,0.954),saturate(0.64+0.56*m.r+0.38*g.x+0.55*p.grade.x-0.31*lee));
+    let powder=mix(snowbed,s.frost.rgb,0.18+0.60*custom)*(1.+0.15*detail+0.034*fleck);
+    let runoff=saturate(hollow+0.39*p.mass.b+0.35*m.x+0.17*p.grit.a+0.54*trickle);
+    let puddle=smoothstep(0.95,1.28,wet+0.27*runoff+0.22*g.w+0.25*m.w-0.62*slope);
+    color*=1.-wet*wet*(0.147+0.064*runoff);
+    color=mix(color,vec3f(0.302,0.402,0.448)+0.20*color+vec3f(0.102)*c.y,puddle*0.78);
+    color=mix(color,powder,snow);
+    if biome==3u {
+        // Lava retreats from the waterline. Broad flows run downhill
+        // through cooler rafts of crust. The small cracks share this field.
+        let tongue=lf_tex(lf_turn(s.world/27.)+0.034*(p.grit.xy-0.5)+seed,4,lod);
+        let run=abs(0.83*(tongue.x-0.5)+0.24*m.y+0.147*g.x+0.067*c.g);
+        let pocket=smoothstep(0.29,0.82,p.mass.y*0.47+0.36*p.grit.b+0.14*hollow+0.31*bowl+0.19*trickle-0.12*crown);
+        let flow=(1.-smoothstep(0.006,0.080,run))*pocket;
+        let hot=saturate(flow*1.14+0.14*crack+0.125*fleck+0.24*chip.r-0.163*chip.g);
+        let fissure=1.-smoothstep(-0.03,0.134+0.29*flow,min(plates.b,chip.b+0.1));
+        let sparks=smoothstep(0.19,0.68,hot+0.72*fissure-0.24*plates.g+0.24*c.y);
+        let fire=mix(vec3f(0.557,0.043,0.008),vec3f(1.,0.269,0.018),smoothstep(0.,0.58,hot));
+        let core=mix(fire,vec3f(1.,0.902,0.433),smoothstep(0.57,1.,hot));
+        let heat=(1.-snow)*smoothstep(0.81,2.85,s.bank.x)*(1.-gate);
+        let inherited=smoothstep(0.08,0.44,s.legacy.r-s.legacy.g);
+        color=mix(color,s.legacy,heat*0.59*inherited*max(0.27,pocket));
+        color+=vec3f(0.28,0.04,0.01)*flow*heat;
+        color=mix(color,core,sparks*heat*max(flow,fissure*pocket)*0.99);
+    }
+    color*=mix(vec3f(1.),vec3f(0.59,0.67,0.752),lee*0.81);
+    color*=mix(shade,min(1.035,shade),snow);
+    if face>0.005 || s.kind==2u {
+        color=lf_cut(s,p,color,rock,stone,winter);
+    }
+    let mantle=geo.detail.w;
+    let drift=saturate(0.17+0.7*p.chip.y+0.61*g.w);
+    let debris=smoothstep(0.12,0.85,0.41*ridge+0.67*outcrop+0.53*p.mass.z+0.20*weathering+0.57*foot);
+    let talus=saturate(debris+1.07*foot+0.26*rim+0.27*(1.-water))*(1.-paths*0.81);
+    let rocks=saturate(mantle*3.25)*(0.94-0.79*snow)*talus*(1.-0.93*gate);
+    if rocks>0.012 {
+        let spread=(p.px+vec2f(77.,39.)*m.rg+vec2f(10.,6.)*g.rg)*geo.detail.y;
+        let shadow=1.-0.49*lee-0.17*hollow;
+        let tint=stone*max(0.51,shadow);
+        let edge=1.-face*smoothstep(0.17,0.43,wall.x)*(1.-smoothstep(0.83,1.03,wall.x));
+        color=lf_scree(color,spread/vec2f(543.,477.)+seed,tint,rocks*edge, snow,lod);
+        color=lf_scree(color,spread/vec2f(243.,211.)-seed,tint,rocks*drift*edge,snow,lod+0.93);
+    }
+    // Compact exposed dirt and snow along the native two-lane ascent.
+    if gate>0.001 {
+        let trail=mix(loam*1.34,vec3f(0.681,0.534,0.354),0.44);
+        let dry_trail=select(trail,vec3f(0.317,0.282,0.265),biome==3u);
+        let crust=mix(dry_trail,vec3f(0.596,0.667,0.699),winter);
+        let path_light=0.95+0.14*gate+detail*1.23+0.24*g.x-0.11*trickle-0.21*lee;
+        color=mix(color,crust*path_light,gate*0.91);
+    }
+    // Existing tidal delineation and airfield approaches remain definitive.
+    let keep=max(0.86*paths,1.-smoothstep(0.02,1.91,s.bank.x));
+    let match_style=mix(color,s.legacy,custom*0.12);
+    return mix(match_style,s.legacy,keep);
+}

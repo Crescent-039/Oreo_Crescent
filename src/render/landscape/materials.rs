@@ -5,6 +5,11 @@ use crate::map::landscape::{Biome, Surface};
 
 pub(super) const SIZE: u32 = 512;
 pub(super) const LEVELS: u32 = 10;
+mod geology;
+
+pub(super) fn layers(enabled: bool) -> u32 {
+    if enabled { 8 } else { 4 }
+}
 const DDS_LIMIT: usize = 24 << 20;
 const PIXELS: u64 = 4096 * 4096;
 
@@ -156,7 +161,7 @@ pub(super) fn upload(
         size: wgpu::Extent3d {
             width: SIZE,
             height: SIZE,
-            depth_or_array_layers: 4,
+            depth_or_array_layers: layers(style.geology_strength() > 0),
         },
         mip_level_count: LEVELS,
         sample_count: 1,
@@ -165,9 +170,14 @@ pub(super) fn upload(
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    for (index, custom) in style.layers.ordered().into_iter().enumerate() {
-        let mut data = generated(style, index);
-        if let Some(name) = custom {
+    let custom = style.layers.ordered();
+    for index in 0..layers(style.geology_strength() > 0) as usize {
+        let mut data = if index < 4 {
+            generated(style, index)
+        } else {
+            geology::detail(style.seed, index)
+        };
+        if let Some(&Some(name)) = custom.get(index) {
             match load(assets, name) {
                 Ok(v) => {
                     for (dst, src) in data.chunks_exact_mut(4).zip(v.chunks_exact(4)) {

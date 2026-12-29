@@ -11,9 +11,12 @@ pub(super) struct Pipelines {
     pub(super) mask: Option<wgpu::RenderPipeline>,
 }
 
-fn shader_source() -> String {
+const EMBEDDED: &str = include_str!("../../../RenderFilters/Core/oreo_landforms.wgsl");
+const PLAIN: &str = "fn geo_outcrop(s: GeoSample) -> vec3f { return s.legacy; }";
+
+fn shader_source(detail: &str) -> String {
     let text = format!(
-        "{ZDEPTH_SHADER}\n{}\n{}",
+        "{ZDEPTH_SHADER}\n{}\n{}\n{detail}",
         include_str!("ramp.wgsl"),
         concat!(
             include_str!("marks.wgsl"),
@@ -29,24 +32,50 @@ fn shader_source() -> String {
 #[cfg(all(test, tests_render_a_r))]
 #[test]
 fn terrain_and_water_validate_as_one_shader_module() {
-    let source = shader_source();
-    let module = naga::front::wgsl::parse_str(&source)
+    for layer in [PLAIN, EMBEDDED] {
+        let source = shader_source(layer);
+        let module = naga::front::wgsl::parse_str(&source)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
         .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
-    naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::empty(),
-    )
-    .validate(&module)
-    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
-    for name in ["vs_tide", "fs_tide", "fs_tide_mask", "fs_landscape"] {
-        assert!(
-            module.entry_points.iter().any(|entry| entry.name == name),
-            "{name}"
-        );
+        for name in ["vs_tide", "fs_tide", "fs_tide_mask", "fs_landscape"] {
+            assert!(
+                module.entry_points.iter().any(|entry| entry.name == name),
+                "{name}"
+            );
+        }
     }
 }
 
-pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines {
+pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer, geology: bool) -> Pipelines {
+    if !geology {
+        return make_pipelines(device, batch, PLAIN);
+    }
+    // A designer can iterate the climate artwork without rebuilding the
+    // executable. Resolve from the installed Core directory at map load,
+    // never from the map itself. Keep the bundled version as a fallback.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    if let Ok(source) =
+        crate::render::filter_sources::ShaderFiles::new(None).read("oreo_landforms.wgsl")
+    {
+        if let Some(p) =
+            crate::render::display_pipeline(device, "Landscape geology override", || {
+                Ok(make_pipelines(device, batch, &source))
+            })
+        {
+            log::info!("Landscape geology loaded from oreo_landforms.wgsl");
+            return p;
+        }
+        log::warn!("Using embedded landscape geology");
+    }
+    make_pipelines(device, batch, EMBEDDED)
+}
+
+fn make_pipelines(device: &wgpu::Device, batch: &BatchRenderer, detail: &str) -> Pipelines {
     let tex = |binding, view_dimension| wgpu::BindGroupLayoutEntry {
         binding,
         visibility: if binding == 1 {
@@ -102,7 +131,7 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Landscape material shader"),
         source: wgpu::ShaderSource::Wgsl(
-            crate::render::webgl::camera_source(device, shader_source()).into(),
+            crate::render::webgl::camera_source(device, shader_source(detail)).into(),
         ),
     });
     let make =

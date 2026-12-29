@@ -6,6 +6,13 @@ use crate::map::theater::{TheaterData, TilesetBounds};
 use crate::render::tile_atlas::in_tileset;
 use crate::rules::terrain_rules::LandType;
 
+mod relief;
+mod watershed;
+
+pub(super) fn layers(geology: bool) -> u32 {
+    if geology { 6 } else { 3 }
+}
+
 // Values are shared with landscape.wgsl. No "special" terrain is repainted
 // simply because its gameplay land type happens to be Clear.
 const PRESERVE: u8 = 0;
@@ -25,6 +32,7 @@ struct GroundSample {
     rough: u8,
     vegetation: u8,
     mapped: bool,
+    ramp_cap: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -116,6 +124,9 @@ fn classify(c: &ResolvedTerrainCell, ids: &TileIds, water: WaterTiles, name: &st
         rough,
         vegetation,
         mapped: true,
+        ramp_cap: ids.slope_set_pieces >= 0
+            && tile >= ids.slope_set_pieces
+            && tile - ids.slope_set_pieces < 10,
     }
 }
 
@@ -308,8 +319,9 @@ fn project(data: &mut [u8], cells: &[GroundSample], w: usize) {
         return;
     }
     let h = cells.len() / w;
-    let original = data.to_vec();
     let plane = cells.len() * 4;
+    let lanes = data.len() / cells.len();
+    let original = data.to_vec();
     let shift = |c: GroundSample| -2 * i32::from(c.height) - i32::from(c.slope != 0);
     for (i, &cell) in cells.iter().enumerate() {
         let x = i % w;
@@ -329,7 +341,9 @@ fn project(data: &mut [u8], cells: &[GroundSample], w: usize) {
             let dst = (i as i32 + offset * (w + 1) as i32) as usize;
             let a = hi - offset * 4;
             let b = offset * 4 - lo;
-            for lane in [0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11] {
+            // The geology field uses the same projection as the other
+            // continuous controls. Never interpolate the categorical ID.
+            for lane in (0..lanes).filter(|&v| v != 3) {
                 let base = lane / 4 * plane + lane % 4;
                 let left = i32::from(original[base + i * 4]);
                 let right = i32::from(original[base + next * 4]);
@@ -339,7 +353,11 @@ fn project(data: &mut [u8], cells: &[GroundSample], w: usize) {
     }
 }
 
-pub(super) fn build(terrain: &ResolvedTerrainGrid, theater: &TheaterData) -> Vec<u8> {
+pub(super) fn build(
+    terrain: &ResolvedTerrainGrid,
+    theater: &TheaterData,
+    geology: bool,
+) -> Vec<u8> {
     let ids = TileIds::resolve(theater);
     let water = WaterTiles {
         open: theater.water_surface_tiles(),
@@ -373,7 +391,8 @@ pub(super) fn build(terrain: &ResolvedTerrainGrid, theater: &TheaterData) -> Vec
     let coast = coastline(&cells, w);
     let roads = distance(&cells, w, |k| k == ROAD || k == DIRT || k == PAVEMENT);
     let natural = distance(&cells, w, |k| k == PRESERVE);
-    let mut data = vec![0u8; w * h * 12];
+    let mut data = Vec::with_capacity(w * h * 4 * layers(geology) as usize);
+    data.resize(w * h * 12, 0);
     let (surface, other) = data.split_at_mut(w * h * 4);
     let (margins, shape) = other.split_at_mut(w * h * 4);
     for (i, c) in cells.iter().enumerate() {
@@ -389,7 +408,16 @@ pub(super) fn build(terrain: &ResolvedTerrainGrid, theater: &TheaterData) -> Vec
         surface[i * 4..i * 4 + 4].copy_from_slice(&[level, slope, c.rough, c.kind]);
         margins[i * 4..i * 4 + 4].copy_from_slice(&[coast[i], roads[i], c.vegetation, natural[i]]);
     }
+    if geology {
+        relief::append_relief(&mut data, &cells, w);
+        watershed::append(&mut data, &cells, w);
+    }
     project(&mut data, &cells, w);
+    if geology {
+        // Vertical profiles already live in the projected plane.
+        relief::append_faces(&mut data, &cells, w);
+    }
+    debug_assert_eq!(data.len(), w * h * 4 * layers(geology) as usize);
     log::info!(
         "Landscape map {w}x{h} [protected,ground,rock,road,shore,water,paved,dirt] {counts:?}"
     );

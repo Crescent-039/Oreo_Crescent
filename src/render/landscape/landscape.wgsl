@@ -3,6 +3,27 @@ struct SurfaceParams {
     detail: vec4f, // contribution, reciprocal scale, variation, gravel
     climate: vec4f, // snow, moisture, biome, contact samples/cell
     drift: vec4f,
+    geology: vec4f, // amount, rock family, authored layers, reserved
+};
+
+// Projected map coordinates stay continuous across TMPs. Contact marks,
+// map visibility and depth are always resolved by the host shader.
+struct GeoSample {
+    world: vec2f,
+    field_uv: vec2f,
+    kind: u32,
+    lod: f32,
+    legacy: vec3f,
+    art: vec3f,
+    terrain: vec4f,
+    edges: vec4f,
+    shape: vec4f,
+    bank: vec4f,
+    grass: vec4f,
+    soil: vec4f,
+    stone: vec4f,
+    frost: vec4f,
+    cover: vec4f, // local snowfall coverage, rain, path influence, native ground
 };
 @group(2) @binding(1) var geo_field: texture_2d_array<f32>;
 @group(2) @binding(2) var geo_material: texture_2d_array<f32>;
@@ -151,6 +172,11 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
         albedo=mix(paved,albedo,max(turf,terminal));
     } else if (input.fx_flags >> 24u)!=0u {
         albedo*=clamp(0.95+0.07*luma,0.93,1.03);
+    }
+    if geo.geology.x>0.0 && (kind==1u || kind==2u || kind==4u) {
+        let s=GeoSample(absolute,coord,kind,lod,albedo,art,terrain,edges,shape,bank,
+            grass,soil,stone,frost,vec4f(snow,rain,paths,background));
+        albedo=mix(albedo,geo_outcrop(s),geo.geology.x);
     }
     if kind!=3u && kind!=6u && kind!=5u {
         // Fade on both sides of a protected strip before a hard class

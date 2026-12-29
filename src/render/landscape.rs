@@ -10,7 +10,7 @@ mod pipeline;
 mod ramp_tests;
 
 use crate::assets::asset_manager::AssetManager;
-use crate::map::landscape::{Biome, Surface, Weather};
+use crate::map::landscape::{Biome, RockStyle, Surface, Weather};
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::map::theater::TheaterData;
 use crate::render::batch::BatchRenderer;
@@ -97,7 +97,7 @@ fn climate(s: &Surface, frame: u32) -> WeatherState {
     }
 }
 
-fn uniforms(s: &Surface, w: WeatherState) -> [f32; 12] {
+fn uniforms(s: &Surface, w: WeatherState) -> [f32; 16] {
     let biome = match s.biome {
         Biome::Meadow => 0.,
         Biome::Tundra => 1.,
@@ -117,6 +117,15 @@ fn uniforms(s: &Surface, w: WeatherState) -> [f32; 12] {
         (s.seed % 257) as f32 / 257.0,
         (s.seed / 257) as f32 / 256.0,
         0.,
+        0.,
+        f32::from(s.geology_strength()) / 100.,
+        match s.rock() {
+            RockStyle::Granite => 0.,
+            RockStyle::Sandstone => 1.,
+            RockStyle::Glacier => 2.,
+            RockStyle::Basalt => 3.,
+        },
+        f32::from(s.layers != Default::default()),
         0.,
     ]
 }
@@ -156,12 +165,13 @@ impl Landscape {
         water: Option<&wgpu::TextureView>,
     ) -> Option<Self> {
         let style = profile.recipe;
+        let geology = style.geology_strength() > 0;
         let size = [terrain.width() as u32, terrain.height() as u32];
 
         if size.contains(&0)
             || size.into_iter().max().unwrap_or(0) > u32::from(crate::map::landscape::MAX_GRID_SIDE)
             || size[0].max(size[1]).max(materials::SIZE) > device.limits().max_texture_dimension_2d
-            || device.limits().max_texture_array_layers < 4
+            || device.limits().max_texture_array_layers < materials::layers(geology)
         {
             log::warn!("OreoTerrain skipped: projected field {size:?} outside device limits");
             return None;
@@ -181,10 +191,10 @@ impl Landscape {
         let field_size = wgpu::Extent3d {
             width: size[0],
             height: size[1],
-            depth_or_array_layers: 3,
+            depth_or_array_layers: field::layers(geology),
         };
         let map = texture("Landscape heights and signed distances", field_size);
-        let data = field::build(terrain, theater);
+        let data = field::build(terrain, theater, geology);
         queue.write_texture(
             map.as_image_copy(),
             &data,
@@ -203,7 +213,7 @@ impl Landscape {
         let weather = climate(&style, 0);
         let constants = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Landscape weather"),
-            size: 48,
+            size: 64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -221,7 +231,7 @@ impl Landscape {
                 &placeholder
             }
         };
-        let pipeline = pipeline::create(device, batch);
+        let pipeline = pipeline::create(device, batch, geology);
         let base_views = [
             water.clone(),
             map.create_view(&Default::default()),
