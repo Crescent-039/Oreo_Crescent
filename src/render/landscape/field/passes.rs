@@ -90,6 +90,10 @@ pub(super) fn clear_sight(cells: &[GroundSample], w: usize, habitat: &mut [u8]) 
                 }
                 let at = 2 * (dx + dy) as i32 + level(pass) - level(c);
                 if (-1..=12).contains(&at) {
+                    // A named root stores its scale, not forest density, in R.
+                    if crate::map::landscape::Tree::is_habitat(habitat[root * 4 + 1]) {
+                        habitat[root * 4 + 1] = 0;
+                    }
                     habitat[root * 4] = 0;
                 }
             }

@@ -306,7 +306,7 @@ impl<'a> Source<'a> {
     /// The only bytes a style edit replaces are this section's settings.
     /// Keep comments and reject unknown settings rather than discarding them.
     pub(super) fn surface(&self, surface: Option<&Surface>) -> Result<Vec<u8>> {
-        use vera20k_core::map::landscape::SECTION;
+        use vera20k_core::map::landscape::{SECTION, Scenery, Tree};
         let mut body = Vec::new();
         let mut switched = false;
         for line in self.body(SECTION).split_inclusive(|&v| v == b'\n') {
@@ -362,7 +362,8 @@ impl<'a> Source<'a> {
                         | "detailbudget"
                         | "croprows"
                         | "dayoffset"
-                ) || vera20k_core::map::landscape::Scenery::key(key),
+                ) || Scenery::key(key)
+                    || Tree::key(key),
                 "cannot safely replace unknown [{SECTION}] key {key}"
             );
             if surface.is_none() {

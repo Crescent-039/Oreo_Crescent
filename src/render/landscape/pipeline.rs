@@ -116,6 +116,8 @@ fn shader_source() -> String {
             "\n",
             include_str!("atmosphere.wgsl"),
             "\n",
+            include_str!("park.wgsl"),
+            "\n",
             include_str!("canopy.wgsl"),
             "\n",
             include_str!("receivers.wgsl"),

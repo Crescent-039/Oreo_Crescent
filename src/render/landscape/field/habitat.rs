@@ -3,7 +3,7 @@
 mod eddies;
 mod stands;
 use super::*;
-use crate::map::landscape::Surface;
+use crate::map::landscape::{Surface, Tree};
 use std::collections::VecDeque;
 
 // Geodesic distance to the outlet for each connected water body. A Euclidean
@@ -88,6 +88,38 @@ fn exclude_decks(cells: &[GroundSample], w: usize, i: usize) -> bool {
     })
 }
 
+// Authoring bypasses the road and bank buffers, never the physical cell.
+// Keep the two flow channels even on dry land, for filtered shore samples.
+fn plant(plane: &mut [u8], cells: &[GroundSample], w: usize, trees: &[Tree]) {
+    let mut placed = 0;
+    for tree in trees {
+        let [x, y] = tree.at.map(usize::from);
+        if x >= w || y >= cells.len() / w {
+            continue;
+        }
+        let i = y * w + x;
+        let site = cells[i];
+        if !site.mapped
+            || site.kind != GROUND
+            || site.slope != 0
+            || site.vegetation == 0
+            || site.cap
+            || site.blocked
+            || exclude_decks(cells, w, i)
+        {
+            continue;
+        }
+        plane[i * 4..i * 4 + 2].copy_from_slice(&[tree.scale, tree.habitat()]);
+        placed += 1;
+    }
+    if !trees.is_empty() {
+        log::info!(
+            "Landscape tree sites: {placed}/{} before pass and waterfall clearance",
+            trees.len()
+        );
+    }
+}
+
 pub(super) fn extend(
     data: &mut Vec<u8>,
     cells: &[GroundSample],
@@ -103,7 +135,8 @@ pub(super) fn extend(
         .map(|f| eddies::bend(cells, w, coast, f, style));
     let n = cells.len();
     let greenery = style.forest != 0 || style.understory != 0;
-    let mut sites_map = vec![stands::Site::default(); n];
+    // A garden without automatic growth needs no per-cell species survey.
+    let mut sites_map = vec![stands::Site::default(); if greenery { n } else { 0 }];
     let mut histogram = [0usize; 256];
     let mut sites = 0usize;
     if greenery {
@@ -140,9 +173,11 @@ pub(super) fn extend(
         }
     }
     let mut count = 0;
+    let start = data.len();
     data.reserve(n * 4);
     for (i, c) in cells.iter().enumerate() {
-        let rank = sites_map[i].rank;
+        let site = sites_map.get(i).copied().unwrap_or_default();
+        let rank = site.rank;
         let wooded = if rank > 0 && style.forest > 0 {
             let offset = i32::from(rank) - boundary as i32;
             if offset >= 0 {
@@ -176,7 +211,7 @@ pub(super) fn extend(
         // Flow is only sampled on water. Keep the coastal band neutral
         // so bilinear filtering at the shore never carries forest data.
         let [dx, dy] = if habitat == 4 && rank > 0 && greenery {
-            [sites_map[i].needles, sites_map[i].exposure]
+            [site.needles, site.exposure]
         } else {
             flow.as_ref().map_or([128, 128], |v| v[i])
         };
@@ -185,8 +220,16 @@ pub(super) fn extend(
         } else {
             wooded
         };
+        // A manually planted map with Forest=Understory=0 should only
+        // track impacts on real roots. Code 2 is bare ground, not water.
+        let habitat = if !greenery && !style.trees.is_empty() && habitat != 0 {
+            2
+        } else {
+            habitat
+        };
         data.extend_from_slice(&[intensity, habitat, dx, dy]);
     }
+    plant(&mut data[start..], cells, w, &style.trees);
     log::info!(
         "Landscape ecology: {count}/{sites} woodland cells, target {}%, current {}",
         style.forest,
@@ -197,6 +240,65 @@ pub(super) fn extend(
 #[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::*;
+    fn planted(at: [u16; 2]) -> Tree {
+        Tree {
+            id: "GWT08B".parse().unwrap(),
+            at,
+            scale: 125,
+        }
+    }
+
+    fn lawn() -> GroundSample {
+        GroundSample {
+            kind: GROUND,
+            mapped: true,
+            vegetation: 130,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn named_roots_can_border_roads_and_rivers_without_generating_neighbours() {
+        let cells = [lawn(); 36];
+        let mut style = Surface::default();
+        assert_eq!(planes(&style), 3);
+        style.trees.push(planted([3, 2]));
+        assert_eq!(planes(&style), 4);
+        let mut data = vec![42; 36 * 12];
+        extend(&mut data, &cells, &[160; 36], &[96; 36], 6, &style);
+        assert_eq!(&data[..36 * 12], &[42; 36 * 12]);
+        for (i, px) in data[36 * 12..].chunks_exact(4).enumerate() {
+            if i == 15 {
+                assert_eq!(px, [125, 93, 128, 128]);
+            } else {
+                assert!(!matches!(px[1], 1 | 3 | 4) && !Tree::is_habitat(px[1]));
+            }
+        }
+    }
+
+    #[test]
+    fn named_roots_respect_occupancy_and_do_not_overwrite_filtered_flow() {
+        let mut cells = [lawn(); 10 * 6];
+        cells[11].slope = 1;
+        cells[12].blocked = true;
+        cells[13].cap = true;
+        cells[14].vegetation = 0;
+        cells[15].mapped = false;
+        cells[16].kind = ROAD;
+        cells[17].kind = SHORE;
+        cells[18].kind = SEA;
+        cells[41].bridge = true;
+        let trees: Vec<_> = (1..=9)
+            .map(|x| planted([x, 1]))
+            .chain([[1, 4], [2, 4], [10, 3], [4, 6]].map(planted))
+            .collect();
+        let mut plane = [0, 4, 17, 201].repeat(cells.len());
+        let mut expected = plane.clone();
+        expected[19 * 4..19 * 4 + 2].copy_from_slice(&[125, 93]);
+        plant(&mut plane, &cells, 10, &trees);
+        assert_eq!(plane, expected);
+    }
+
     #[test]
     fn no_reeds_on_a_low_bridge_or_its_rail() {
         let mut cells = vec![

@@ -109,6 +109,31 @@ fn regional_writer_keeps_raw_extensions_cross_links_and_crlf() -> Result<()> {
 }
 
 #[test]
+fn random_decoration_respects_named_roots_even_while_the_layer_is_paused() -> Result<()> {
+    let (mut raw, _) = generate(&example())?;
+    let options = json!({"region":[45,42,20,21],"count":1,"seed":486});
+    let baseline = existing(&image_with(raw.clone())?, options.clone(), "decorate")?;
+    let map = MapFile::from_bytes(&baseline.bytes)?;
+    let tree = map
+        .terrain_objects
+        .first()
+        .context("expected a seed site")?;
+    let (x, y) = (tree.rx, tree.ry);
+    for enabled in ["yes", "no"] {
+        let prefix = raw.len();
+        raw.extend_from_slice(
+            format!("[OreoTerrain]\nEnabled={enabled}\nTree.0=GWT08B,{x},{y}\n").as_bytes(),
+        );
+        let styled = existing(&image_with(raw.clone())?, options.clone(), "decorate")?;
+        let next = MapFile::from_bytes(&styled.bytes)?;
+        assert_eq!(next.terrain_objects.len(), 1);
+        assert!(next.terrain_objects.iter().all(|t| (t.rx, t.ry) != (x, y)));
+        raw.truncate(prefix);
+    }
+    Ok(())
+}
+
+#[test]
 fn generator_protects_starts_paths_and_full_footprints() -> Result<()> {
     let image = image_with(generate(&example())?.0)?;
     let region = [45, 42, 20, 21];
@@ -286,6 +311,10 @@ fn every_emitted_setting_is_safe_to_resurface_pause_and_restore() -> Result<()> 
             _ => json!(1),
         };
     }
+    style["trees"] = json!([
+        {"id":"GWT01A","at":[36,34],"scale":100},
+        {"id":"GWT16D","at":[37,34],"scale":150}
+    ]);
     style["weather"] = json!("sandstorm");
     style["snow"] = json!(6);
     style["layers"] = json!({"base":"Base.dds", "rock":"Rock.dds",

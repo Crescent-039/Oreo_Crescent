@@ -282,7 +282,8 @@ pub(super) fn clear_roots(
                 let i = y * w + x;
                 let c = cells[i];
                 let mask = &mut habitat[4 * i..4 * i + 4];
-                if !matches!(mask[1], 1 | 3 | 4)
+                let planted = crate::map::landscape::Tree::is_habitat(mask[1]);
+                if !(planted || matches!(mask[1], 1 | 3 | 4))
                     || !matches!(c.kind, GROUND | SHORE)
                     || !c.mapped
                     || c.blocked
@@ -292,7 +293,11 @@ pub(super) fn clear_roots(
                     continue;
                 }
                 let z = f32::from(c.height) - level + 0.5 * centre_step(c.slope) as f32;
-                let [jx, jy] = root_offset(x as u32, y as u32, seed);
+                let [jx, jy] = if planted {
+                    [0., 0.]
+                } else {
+                    root_offset(x as u32, y as u32, seed)
+                };
                 let u = x as f32 + 0.5 + jx - cx - 0.5 * z;
                 let v = y as f32 + 0.5 + jy - cy - 0.5 * z;
                 let (d, q) = if axis > 0. { (u, v) } else { (v, u) };

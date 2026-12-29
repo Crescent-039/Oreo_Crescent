@@ -1,13 +1,14 @@
 //! Procedural botanical atlas. Build each crown in 3-D, project at the
 //! battlefield angle, keep bare branches separate from seasonal foliage.
 //! Red = incident light, green = leaf cohort, blue = snow retention.
-//! The wood plane reuses green for leafless broken timber. Two more
+//! Wood G stores fallen timber (wild page) or flowers (park page). Two more
 //! planes retain projected distance and shading normals for each surface.
 //! All attributes are stored with coverage, for filtered subpixel twigs.
 mod conifers;
 mod deciduous;
 mod fracture;
 mod growth;
+mod park;
 
 use std::f32::consts::TAU;
 const SIDE: usize = 128;
@@ -206,6 +207,7 @@ impl Seedling {
     fn grow(index: usize) -> Self {
         let mut v = Self::new(index as u32);
         match index / 8 {
+            8..=15 => v.park(index - 64),
             0 | 1 | 4 => v.deciduous(index),
             2 | 3 => v.conifer(index),
             5 if index >= 44 => v.fern(),
@@ -213,46 +215,131 @@ impl Seedling {
             6 => v.tuft(true),
             _ => v.tuft(false),
         }
-        if index < 40 {
+        if !(40..64).contains(&index) {
             v.skylight();
+            if index >= 64 {
+                v.leaf_relief();
+            }
+            if (80..84).contains(&index) {
+                v.blossoms();
+            }
         }
         v
     }
 }
 
-pub(super) fn layers() -> Vec<u8> {
-    let mut atlas = vec![0u8; PLANE * 4 * LAYERS as usize];
-    for tile in 0..64 {
-        let sapling = Seedling::grow(tile);
-        // The last three rows are tufts, which never occlude a body.
-        if tile < 40 {
-            let start = PLANE * 2 + tile / 8 * SIDE * SIZE as usize + tile % 8 * SIDE;
-            for i in 0..AREA {
-                let at = (start + i / SIDE * SIZE as usize + i % SIDE) * 4;
-                atlas[at..at + 4].copy_from_slice(&sapling.relief(i));
-                let normals = at + PLANE * 4;
-                atlas[normals..normals + 4].copy_from_slice(&sapling.normals(i));
-            }
-        }
-        for layer in 0..2 {
-            for y in 0..SIDE {
-                let row = layer * AREA + y * SIDE;
-                let offset =
-                    PLANE * layer + (tile / 8 * SIDE + y) * SIZE as usize + tile % 8 * SIDE;
-                atlas[offset * 4..(offset + SIDE) * 4]
-                    .copy_from_slice(bytemuck::cast_slice(&sapling.pixels[row..row + SIDE]));
-            }
-        }
+/// A garden with only named specimens needs the fracture mask, but no
+/// wild canopies. Maps with only ground cover never allocate a park page.
+pub(super) fn layer_count(style: &super::Surface) -> u32 {
+    if !style.has_vegetation() {
+        2
+    } else if style.trees.is_empty() && (style.forest == 0 || style.ecology == 0) {
+        LAYERS
+    } else if style.forest == 0 && style.understory == 0 {
+        1 + LAYERS
+    } else {
+        2 * LAYERS
     }
-    fracture::pack(&mut atlas[..PLANE * 4]);
+}
+
+pub(super) fn maximum_span(style: &super::Surface) -> f32 {
+    // 85 px natural crown with at most 1.187 maturity and a 113/110
+    // species scale. Authored roots always sit at the tile centre.
+    let natural = if style.forest > 0 { 104. } else { 0. };
+    let scale = style.trees.iter().map(|t| t.scale).max().unwrap_or(0);
+    (1.13 * f32::from(scale)).max(natural)
+}
+
+pub(super) fn tile_view(view: [f32; 4], span: f32, cast: f32, falling: bool) -> [f32; 4] {
+    use crate::render::terrain_instances::CULL_MARGIN;
+    let [x, y, w, h] = view;
+    // Bound planted()'s projected quad, including a bending tip at 0.298
+    // sway. A falling trunk rotates through the ground and sun projections.
+    // Ordinary noon views stay in the original 120 px walk.
+    let extra = |factor: f32| (factor * span - CULL_MARGIN).max(0.).ceil();
+    let reach = |sun: f32| {
+        let s = sun.max(0.);
+        if falling {
+            extra(0.82 + 1.06 * s.hypot(1.))
+        } else {
+            extra(0.79f32.max(0.69 + 1.06 * s))
+        }
+    };
+    let left = reach(cast);
+    let right = reach(-cast);
+    let top = extra(if falling { 1.49 } else { 0.45 });
+    let bottom = extra(if falling { 2.04 } else { 0.94 });
+    [x - left, y - top, w + left + right, h + top + bottom]
+}
+
+fn page(first: usize) -> Vec<u8> {
+    // Generate one eight-tile row per job. RNG, projection and sky coverage
+    // are private to each tile and never depend on scheduling or camera.
+    let mut atlas = vec![0u8; PLANE * 4 * LAYERS as usize];
+    let [bark, leaves, relief, normals] = atlas.as_chunks_mut::<{ PLANE * 4 }>().0 else {
+        unreachable!()
+    };
+    const ROW: usize = SIDE * SIZE as usize * 4;
+    let build = |y: usize, wood: &mut [u8], leaf: &mut [u8], range: &mut [u8], light: &mut [u8]| {
+        for x in 0..8 {
+            let tile = first + y * 8 + x;
+            let sapling = Seedling::grow(tile);
+            for row in 0..SIDE {
+                let i = row * SIDE;
+                let at = (row * SIZE as usize + x * SIDE) * 4;
+                wood[at..at + SIDE * 4]
+                    .copy_from_slice(bytemuck::cast_slice(&sapling.pixels[i..i + SIDE]));
+                leaf[at..at + SIDE * 4].copy_from_slice(bytemuck::cast_slice(
+                    &sapling.pixels[AREA + i..AREA + i + SIDE],
+                ));
+                if (40..64).contains(&tile) {
+                    continue;
+                }
+                for j in 0..SIDE {
+                    let k = at + j * 4;
+                    range[k..k + 4].copy_from_slice(&sapling.relief(i + j));
+                    light[k..k + 4].copy_from_slice(&sapling.normals(i + j));
+                }
+            }
+        }
+    };
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    {
+        use rayon::prelude::*;
+        (
+            bark.par_chunks_mut(ROW),
+            leaves.par_chunks_mut(ROW),
+            relief.par_chunks_mut(ROW),
+            normals.par_chunks_mut(ROW),
+        )
+            .into_par_iter()
+            .enumerate()
+            .for_each(|(y, (w, l, r, n))| build(y, w, l, r, n));
+    }
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    for y in 0..8 {
+        let row = y * ROW..(y + 1) * ROW;
+        build(
+            y,
+            &mut bark[row.clone()],
+            &mut leaves[row.clone()],
+            &mut relief[row.clone()],
+            &mut normals[row],
+        );
+    }
+    if first == 0 {
+        fracture::pack(bark);
+    }
     atlas
 }
 
 pub(super) fn texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    active: bool,
+    style: &super::Surface,
 ) -> wgpu::TextureView {
+    let active = style.has_vegetation();
+    let count = layer_count(style);
     let side = if active { SIZE } else { 1 };
     let levels = if active { 5 } else { 1 };
     let tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -260,7 +347,7 @@ pub(super) fn texture(
         size: wgpu::Extent3d {
             width: side,
             height: side,
-            depth_or_array_layers: if active { LAYERS } else { 2 },
+            depth_or_array_layers: count,
         },
         mip_level_count: levels,
         sample_count: 1,
@@ -269,8 +356,7 @@ pub(super) fn texture(
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    if active {
-        let raw = layers();
+    let upload = |start: u32, raw: Vec<u8>| {
         for (layer, plane) in raw.chunks_exact(PLANE * 4).enumerate() {
             let mut data = plane.to_vec();
             for mip in 0..levels {
@@ -282,7 +368,7 @@ pub(super) fn texture(
                         origin: wgpu::Origin3d {
                             x: 0,
                             y: 0,
-                            z: layer as u32,
+                            z: start + layer as u32,
                         },
                         aspect: wgpu::TextureAspect::All,
                     },
@@ -300,6 +386,18 @@ pub(super) fn texture(
                 );
                 super::materials::minify(&mut data, width as usize);
             }
+        }
+    };
+    if active {
+        if count == LAYERS + 1 {
+            let mut timber = vec![0; PLANE * 4];
+            fracture::pack(&mut timber);
+            upload(0, timber);
+        } else {
+            upload(0, page(0));
+        }
+        if count > LAYERS {
+            upload(count - LAYERS, page(64));
         }
     }
     tex.create_view(&Default::default())
@@ -364,5 +462,87 @@ mod tests {
             );
             assert_eq!(tree.pixels, Seedling::grow(k).pixels);
         }
+    }
+
+    #[test]
+    fn offscreen_roots_keep_their_tall_tips_and_directional_shadows() {
+        let view = [1000., 2000., 1680., 1010.];
+        assert_eq!(tile_view(view, 104., 0.34, false), view);
+        let [x, y, w, h] = tile_view(view, 169.5, 1.98, false);
+        assert!(x < 800. && y == 2000. && h >= 1045.);
+        let reverse = tile_view(view, 169.5, -1.98, false);
+        assert!(reverse[0] > x && reverse[2] == w && reverse[3] == h);
+        let tumble = tile_view(view, 169.5, -1.98, true);
+        assert!(tumble[1] < y && tumble[3] > h);
+    }
+    #[test]
+    fn garden_pages_are_only_allocated_for_woody_plants() {
+        use crate::map::landscape::{Surface, Tree};
+        let mut s = Surface::default();
+        assert_eq!(layer_count(&s), 2);
+        s.understory = 75;
+        assert_eq!(layer_count(&s), 4);
+        s.forest = 65;
+        s.ecology = 0;
+        assert_eq!(layer_count(&s), 4);
+        s.forest = 0;
+        s.trees.push(Tree {
+            id: "GWT05D".parse().unwrap(),
+            at: [86, 86],
+            scale: 100,
+        });
+        assert_eq!(layer_count(&s), 8);
+        s.understory = 0;
+        assert_eq!(layer_count(&s), 5);
+        s.forest = 36;
+        assert_eq!(layer_count(&s), 8);
+    }
+
+    #[test]
+    fn each_garden_form_has_its_own_silhouette_depth_and_boundaries() {
+        let mut footprints = std::collections::HashSet::new();
+        let mut clipped = Vec::new();
+        for slot in 64..128 {
+            let sapling = Seedling::grow(slot);
+            let mut outline = [0u8; SIDE];
+            let mut edges = [0usize; 4];
+            let mut blossoms = 0;
+            assert!(sapling.pixels[119 * SIDE + 64][3] > 140, "root {slot}");
+            for i in 0..AREA {
+                let [_, petal, _, wood] = sapling.pixels[i];
+                let [_, _, _, cover] = sapling.pixels[i + AREA];
+                let [_, w, _, a] = sapling.relief(i);
+                assert_eq!((w, a), (wood, cover));
+                assert!(petal <= cover);
+                blossoms += usize::from(petal > 80);
+                let (x, y) = (i % SIDE, i / SIDE);
+                if wood.max(cover) > 105 {
+                    for (i, hit) in [x <= 2, y <= 2, x >= 125, y >= 125].into_iter().enumerate() {
+                        edges[i] += usize::from(hit);
+                    }
+                }
+                if cover > 127 {
+                    outline[y] += 1;
+                }
+            }
+            let count = outline.iter().map(|&w| usize::from(w)).sum::<usize>();
+            assert!(count > 330 && count < 9750, "stamp {slot}, {count}");
+            assert!(footprints.insert(outline), "same shape {slot}");
+            assert_eq!(
+                blossoms > 100,
+                (80..84).contains(&slot),
+                "flowers {slot} ({blossoms})"
+            );
+            if edges != [0; 4] {
+                clipped.push((slot, edges));
+            }
+            if slot % 4 == 2 {
+                assert_eq!(sapling.pixels, Seedling::grow(slot).pixels);
+            }
+        }
+        assert!(
+            clipped.is_empty(),
+            "garden shapes touch the page gutter: {clipped:?}"
+        );
     }
 }

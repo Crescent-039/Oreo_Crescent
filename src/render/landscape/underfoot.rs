@@ -50,7 +50,7 @@ impl GroundCover {
         let cells: Vec<Pixel> = habitat
             .chunks_exact(4)
             .map(|v| {
-                if matches!(v[1], 1 | 3 | 4) {
+                if matches!(v[1], 1 | 3 | 4) || crate::map::landscape::Tree::is_habitat(v[1]) {
                     EMPTY
                 } else {
                     BARREN
@@ -135,6 +135,10 @@ impl GroundCover {
                 self.write(i, CLEARED);
             }
         }
+    }
+
+    pub(super) fn toppling(&self) -> bool {
+        !self.falling.is_empty()
     }
 
     pub(super) fn clock_uniform(&self) -> [f32; 4] {
@@ -426,6 +430,21 @@ mod tests {
     fn move_to(c: &mut GroundCover, frame: u32, pos: [i32; 2]) {
         assert!(c.begin(frame));
         c.vehicle(7, pos, |_, _| true);
+    }
+
+    #[test]
+    fn planted_rows_fall_with_traffic_and_foundations_clear_the_same_roots() {
+        use crate::map::landscape::Tree;
+        for id in Tree::HABITAT_START..=Tree::HABITAT_END {
+            let mut c = GroundCover::new([6, 6], &[100, id, 128, 128].repeat(36), &[]);
+            move_to(&mut c, 1, [384, 384]);
+            move_to(&mut c, 2, [640, 384]);
+            assert_eq!(c.cells[8], direction([1, 0]));
+            c.build(8, [2, 1], 4, [(0, 0), (1, 0)].into_iter());
+            assert_eq!(&c.cells[8..10], &[CLEARED, CLEARED]);
+            c.begin(20);
+            assert_eq!(c.cells[8], CLEARED);
+        }
     }
 
     #[test]

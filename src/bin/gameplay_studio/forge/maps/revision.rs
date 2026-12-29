@@ -275,6 +275,14 @@ fn objects(map: &MapFile, stock: Option<&Catalog>) -> Result<BTreeSet<Point>> {
     Ok(blocked)
 }
 
+// Only seed-driven decoration avoids these visual roots. They do not
+// reserve simulation cells or block direct edits to terrain and objects.
+fn reserve_plantings(fixed: &mut BTreeSet<Point>, style: Option<&Surface>) {
+    if let Some(style) = style {
+        fixed.extend(style.trees.iter().map(|tree| tree.at));
+    }
+}
+
 /// Place scenery against the passability of the finished layout. Keep
 /// authored units, routes and actual ore deposits clear of obstructions.
 pub(super) fn populate_scenery(
@@ -289,6 +297,7 @@ pub(super) fn populate_scenery(
         survey::Grid::from_map(map, Some(stock))?.preserve_paths(&starts, &s.constraints)?;
     paths.append(&mut lanes);
     let mut fixed = reserved(map, &starts)?;
+    reserve_plantings(&mut fixed, s.surface.as_ref());
     let r = u16::from(form.base_radius);
     for &[x, y] in &starts {
         fixed.extend(layout::rect(
@@ -431,11 +440,14 @@ fn produce(
     ensure!((2..=30).contains(&cap), "expected 2..30 starts");
     let starts = start_list(&original, cap as u8)?;
     let grid = survey::Grid::from_map(&original, stock)?;
-    let protected = reserved(&original, &starts)?;
+    let mut protected = reserved(&original, &starts)?;
     let occupied = objects(&original, stock)?;
     let mut next = MapFile::from_bytes(&bytes)?;
     let mut decoration = Value::Null;
     if mode == "decorate" {
+        // Keep paused styles viable when the author enables them again.
+        let style = Surface::configured(&original.ini).map_err(|e| anyhow!("surface: {e}"))?;
+        reserve_plantings(&mut protected, style.as_ref());
         let paths = grid.preserve_paths(&starts, &limits)?;
         decoration = decorate::plant(
             &mut next,

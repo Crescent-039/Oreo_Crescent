@@ -15,7 +15,14 @@ fn crowns_occlude_the_rear_sprite_but_fallen_wood_and_shadows_do_not() {
     batch.write_camera(queue, camera(size));
     let p = pipeline::create(device, &batch, &[]);
     let canopies = occlusion::Canopies::new(device, &batch);
-    let book = canopy::texture(device, queue, true);
+    let book = canopy::texture(
+        device,
+        queue,
+        &Surface {
+            forest: 100,
+            ..Default::default()
+        },
+    );
     let placeholder = gpu.target([1, 1], format).create_view(&Default::default());
     let field = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("One woodland cell"),
@@ -89,6 +96,7 @@ fn crowns_occlude_the_rear_sprite_but_fallen_wood_and_shadows_do_not() {
     let depth = gpu.target(size, wgpu::TextureFormat::Depth32Float);
     let cv = color.create_view(&Default::default());
     let dv = depth.create_view(&Default::default());
+    let background = std::cell::Cell::new(wgpu::Color::BLACK);
     let draw = |adjust: Option<f32>, state, z, src: &wgpu::BindGroup, side: Option<(bool, u32)>| {
         write(4, state);
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -97,7 +105,7 @@ fn crowns_occlude_the_rear_sprite_but_fallen_wood_and_shadows_do_not() {
             &cv,
             &dv,
             z,
-            wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+            wgpu::LoadOp::Clear(background.get()),
         );
         let mut body = sprite([0., 0.], size.map(|v| v as f32), adjust.unwrap_or(0.));
         if let Some((_, gradient)) = side {
@@ -294,4 +302,49 @@ fn crowns_occlude_the_rear_sprite_but_fallen_wood_and_shadows_do_not() {
         "Tree depth: {summer} solid summer pixels, {winter} bare, {} rows, 0 after falling",
         rows.len()
     );
+
+    // Test the second atlas page with random growth disabled. Each family
+    // masks only pixels it owns, and leaves no depth after a fall or build.
+    constants[12] = 0.;
+    constants[23] = 0.;
+    queue.write_buffer(&u, 0, bytemuck::cast_slice(&constants));
+    for stamp in 64u8..128 {
+        write(3, [100, stamp, 128, 128]);
+        let (p, z) = render(None, upright);
+        let (behind, _) = render(Some(300.), upright);
+        assert_eq!(render(Some(-300.), upright).0, actor_only);
+        let mut hits = 0;
+        for (i, &d) in z.iter().enumerate() {
+            if d != 65535 {
+                hits += 1;
+                assert_eq!(behind[i], p[i], "rear body through {stamp}");
+            } else {
+                assert_eq!(behind[i], actor_only[i], "gap in {stamp}");
+            }
+        }
+        assert!(hits > 140, "stamp {stamp}, {hits} hits");
+        assert_eq!(render(None, down).1, clear_depth);
+        assert_eq!(render(Some(300.), empty).0, actor_only);
+    }
+
+    // Tall redwood, 150%. The root is at row 180. Against a receiver
+    // 30 rows in front of it, only the far end of the cast should pass.
+    // A root-constant Z cuts the entire patch off at row 198.
+    write(3, [150, 101, 128, 128]);
+    constants[atmosphere::SUN..atmosphere::SUN + 4].copy_from_slice(&[0.55, 0.80, 1., 1.]);
+    queue.write_buffer(&u, 0, bytemuck::cast_slice(&constants));
+    background.set(wgpu::Color::WHITE);
+    let receiver = 32768 - 210;
+    let (cast, floor) = wall(None, upright, receiver);
+    let (cliff, _) = wall(None, upright, 32768 - 275);
+    let rows = |n: usize| size[0] as usize * n;
+    let shaded = cast[rows(212)..]
+        .iter()
+        .filter(|color| color[0] < 220)
+        .count();
+    assert!(shaded > 100, "long shadow only covers {shaded} pixels");
+    assert!(floor[rows(212)..].iter().all(|&z| z == receiver));
+    assert!(cast[rows(195)..rows(206)].iter().all(|p| p[0] == 255));
+    assert!(cliff[rows(212)..].iter().all(|p| p[0] == 255));
+    eprintln!("Park: all 64 forms, {shaded} far shadow pixels");
 }

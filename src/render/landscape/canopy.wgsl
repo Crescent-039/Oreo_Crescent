@@ -17,20 +17,21 @@ fn planted(idx:u32,instance:Instance,shadow:bool,raised:bool)->VertexOutput{
     v.position=vec4f(2.,2.,0.,1.);
     let mask=textureLoad(geo_field,vec2i(v.map_cell),3,0);
     let habitat=u32(round(mask.g*255.));
+    let named=habitat>=64u && habitat<128u;
     let slope=(v.fx_flags>>24u)&31u;
-    if habitat==0u || habitat==2u || slope>4u || (instance.fx_flags&256u)!=0u {return v;}
+    if habitat==0u || habitat==2u || slope>4u || (named && slope!=0u) || (instance.fx_flags&256u)!=0u {return v;}
     let seed=geo.drift.xy;
     let p=v.map_cell;
     let n=geo_grain(p+round(seed*300.));
     let k=min(vec3f(0.99999),geo_grain(p.yx+vec2f(201.,345.)+round(seed.yx*141.)));
     let fringe=habitat==3u || habitat==1u;
     let wet=habitat==1u;
-    let forest=smoothstep(0.14,0.86,mask.r);
+    let forest=select(smoothstep(0.14,0.86,mask.r),0.,named);
     let community=geo.finish.y;
     let inland=habitat==4u && mask.r>0.;
     let windward=select(0.5,mask.a,inland);
     let edge=4.*forest*(1.-forest);
-    let adult=geo.plants.x>0. && n.x<forest*(0.74+community*(0.055*forest-0.12*edge)) && !wet && slope==0u;
+    let adult=named || (geo.plants.x>0. && n.x<forest*(0.74+community*(0.055*forest-0.12*edge)) && !wet && slope==0u);
     let bush=!adult && !wet && k.x<(0.15+forest*0.32+community*(0.26*edge-0.083))*geo.plants.y;
     let weed=!adult && !bush;
     if (shadow || raised) && weed {return v;}
@@ -38,7 +39,7 @@ fn planted(idx:u32,instance:Instance,shadow:bool,raised:bool)->VertexOutput{
     let tufts=select(select(0.54,0.46,fringe),0.09+0.96*mask.r,wet);
     if weed && (geo.plants.y==0. || lod==0. || n.z>geo.plants.y*tufts) {return v;}
     var opening=1.;
-    if !weed {
+    if !weed && !named {
         for(var i=0;i<8;i++){
             let base=geo.homes[i].xy;
             let q=abs(p-base);
@@ -66,6 +67,16 @@ fn planted(idx:u32,instance:Instance,shadow:bool,raised:bool)->VertexOutput{
     let juvenile=n.z<0.18+community*(0.19*edge-0.085*forest);
     let mature=1.+community*(0.082*forest-0.125*edge-0.21*(windward-0.5));
     var width=(select(53.,61.,stamp>=16.)+k.x*24.)*mature*select(1.,0.55+0.23*n.y,juvenile);
+    if named {
+        stamp=f32(habitat);
+        width=specimen_span(park_family(stamp))*round(mask.r*255.)*0.01;
+    } else if adult && n.y<community*select(0.84,1.29,fringe) {
+        // Draw independent form bits after admitting this root. Reusing
+        // n.y here would exclude whole variants at lower ecology settings.
+        let pick=geo_grain(p+vec2f(613.,727.)+round(seed*109.)).z;
+        stamp=woodland_species(stamp,fringe,habit,k,n,stand,pick);
+        width*=specimen_span(park_family(stamp))/110.;
+    }
     if bush {stamp=32.+min(7.,floor(n.z*8.));width=22.+k.y*23.;}
     if weed {
         let fern=n.x<community*(0.09+0.73*edge+0.44*forest);
@@ -97,12 +108,14 @@ fn planted(idx:u32,instance:Instance,shadow:bool,raised:bool)->VertexOutput{
     if !shadow && raised!=(!weed && age<0.67) {return v;}
     let shade=select(0.,1.,shadow);
     let shelter=mix(1.,(0.60+windward*0.92)*(1.-forest*0.19),community);
-    let breeze=gale(p)*shelter*(0.71+0.45*k.z)*select(1.,0.83,stamp>=16. && stamp<32.);
+    let species=park_family(stamp);
+    let stiff=(stamp>=16. && stamp<32.) || species==6u || species==7u || species==14u || species==15u;
+    let breeze=gale(p)*shelter*(0.71+0.45*k.z)*select(1.,0.83,stiff);
     var gust=0.;
     if !down && geo.motion.x>0. {gust=pressure_at(p);}
     let motion=clamp(breeze+gust,-0.298,0.298)*(1.-smoothstep(0.,0.42,age));
     let at=instance.position-instance.diamond_offset+vec2f(30.,15.);
-    let jitter=vec2f(k.x-0.5,n.y-0.5);
+    let jitter=select(vec2f(k.x-0.5,n.y-0.5),vec2f(0.),named);
     let foot=at+vec2f(29.*(jitter.x-jitter.y),14.*(jitter.x+jitter.y)-select(7.5,0.,slope==0u));
     var corners=array<vec2f,6>(vec2f(0,0),vec2f(1,0),vec2f(0,1),vec2f(0,1),vec2f(1,0),vec2f(1,1));
     let uv=corners[vertex];
@@ -111,7 +124,7 @@ fn planted(idx:u32,instance:Instance,shadow:bool,raised:bool)->VertexOutput{
     var delta=vec2f((rel.x-0.5)*width,-rise*width);
     let solar_cast=geo.sun.xy*vec2f(1.,0.5)/0.888;
     if shadow {delta=vec2f(delta.x*0.86,0.)+rise*width*solar_cast;}
-    var row=foot.y+elevation*15.+select(10.,18.,shadow);
+    var row=foot.y+elevation*15.+10.;
     var upright=1.;
     if down {
         // Tip a vertical trunk into the real ground plane about its root.
@@ -134,14 +147,20 @@ fn planted(idx:u32,instance:Instance,shadow:bool,raised:bool)->VertexOutput{
         let across=vec2f(-along.y,along.x);
         let base=select(vec2f(1.,0.),vec2f(0.86,0.),shadow);
         let side=mix(base,across,select(1.,smoothstep(0.,0.92,lean),shadow));
-        let spread=mix(1.,select(0.66,0.46,bush||weed),lean);
-        let reach=mix(1.,select(0.94,0.80,bush||weed),lean);
+        let debris=fragment_scale(species,u32(stamp)%4u);
+        let broken=mix(vec2f(1.),debris,smoothstep(0.47,0.79,age));
+        let spread=mix(1.,select(0.66,0.46,bush||weed),lean)*broken.x;
+        let reach=mix(1.,select(0.94,0.80,bush||weed),lean)*broken.y;
         let fullness=select(0.34,0.10,shadow);
         delta=width*((rel.x-0.5)*side*spread+rise*axis*reach);
         delta+=width*(rise-0.58)*along*max(0.,fullness-span)*reach;
         if shadow {delta+=vec2f(0.75,1.4)*lean;}
         row+=ground.y*width*rise*reach+lean*side.y*width*(rel.x-0.5)*spread;
     }
+    // A cast is a decal on the ground. Advancing to the projected row
+    // keeps its far end above flat terrain, including long morning shadows.
+    // Keep the relief test against higher banks and never write depth.
+    if shadow {row=foot.y+elevation*15.+delta.y+3.;}
     let pixel=(foot+delta-camera.camera_pos)*camera.zoom;
     v.position=vec4f(pixel/camera.screen_size*vec2f(2.,-2.)+vec2f(-1.,1.),
         stored_native_depth(32768+native_z_origin_row(camera.camera_pos.y+camera.native_z_origin_y,camera.native_z_pan)-i32(round(row))),1.);
@@ -162,7 +181,9 @@ fn planted(idx:u32,instance:Instance,shadow:bool,raised:bool)->VertexOutput{
     // Plant fragments need the stamp's world scale, not the cell index.
     // Keep the root depth fixed in wind. Only UV and sampled relief move.
     v.map_cell=vec2f(width/128.,upright);
-    v.z_adjust=stamp;
+    // Named IDs start at 64. Keep the source in the sign of this flat
+    // varying so a wild tree can inherit its surrounding grove's palette.
+    v.z_adjust=select(stamp,-stamp,named);
     v.canvas_top=max(0.,log2(124./max(0.5,camera.zoom*width))-0.32);
     let maturity=select(n.y,min(1.,n.y*(1.+community*(0.10*(windward-0.48)-0.16*edge))),adult && !juvenile);
     v.shore_corners=vec4f(motion,maturity,select(1.,lod,weed)*opacity,shade+age*0.25);
@@ -186,16 +207,29 @@ struct PlantHit {
 };
 fn plant_pixel(input:VertexOutput,solid:bool)->PlantHit{
     if tactical_a_raw_at(input.position.xy)<=5u {discard;}
-    let id=input.z_adjust;
-    let evergreen=id>=16. && id<32.;
-    let tuft=id>=40.;
+    let id=abs(input.z_adjust);
+    let family=park_family(id);
+    let form=u32(id)%4u;
+    let garden=family!=0u;
+    let evergreen=(id>=16. && id<32.) || evergreen_species(family);
+    let tuft=id>=40. && id<64.;
     let phase=input.shore_corners.y;
     let sway=input.shore_corners.x;
     let h=max(0.,119./128.-input.uv.y);
     let flutter=sin(h*17.+geo.drift.z*7.34+phase*6.28);
-    let u=input.uv.x-h*h*sway*(1.+flutter*0.062);
+    var flex=h*h*(1.+flutter*0.062);
+    if family==8u || family==9u {
+        // Hanging whips lag behind the upper fork. Pin the true trunk
+        // and the last few pixels above ground, even during a storm.
+        let strands=smoothstep(0.02,0.17,abs(input.uv.x-0.5))*smoothstep(0.,0.12,h);
+        let ripple=sin(geo.drift.z*4.8+phase*9.1+input.uv.x*15.+h*5.);
+        flex+=strands*(1.-smoothstep(0.28,0.64,h))*(0.24+0.071*ripple);
+    }
+    let u=input.uv.x-flex*sway;
     if u<0.014 || u>0.986 || input.uv.y<0.014 || input.uv.y>0.986 {discard;}
-    let origin=vec2f(id-floor(id/8.)*8.,floor(id/8.));
+    let slot=u32(id)%64u;
+    let origin=vec2f(f32(slot%8u),f32(slot/8u));
+    let page=select(0,i32(textureNumLayers(plant_book))-4,garden);
     let shadow=input.shore_corners.w>0.5;
     let level=min(input.canvas_top+select(0.,0.62+1.10*h,shadow),3.65);
     // Trilinear filtering uses both adjacent levels. At LOD 4 an entire
@@ -208,15 +242,17 @@ fn plant_pixel(input:VertexOutput,solid:bool)->PlantHit{
     var wood=vec4f(0.);
     var leaves=vec4f(0.);
     if split<1. {
-        wood=textureSampleLevel(plant_book,geo_sampler,uv,0,level);
-        leaves=textureSampleLevel(plant_book,geo_sampler,uv,1,level);
+        wood=textureSampleLevel(plant_book,geo_sampler,uv,page,level);
+        leaves=textureSampleLevel(plant_book,geo_sampler,uv,page+1,level);
         // Strip the canopy on the way down, including conifer needles.
         if !tuft {leaves*=1.-smoothstep(0.19,0.67,pressed);}
     }
     if split>0. {
         // The wood layer's spare G channel holds 32 pairs of fragments:
         // premultiplied bark lighting above, matching silhouettes below.
-        let debris_uv=(vec2f(origin.x,origin.y%4.)+tc)/8.;
+        let spire=family==6u || family==7u || family==10u || family==11u || family==14u;
+        let timber_row=select(origin.y%4.,origin.y%2.+select(0.,2.,spire),garden);
+        let debris_uv=(vec2f(origin.x,timber_row)+tc)/8.;
         let lit=textureSampleLevel(plant_book,geo_sampler,debris_uv,0,level).g;
         let mask=textureSampleLevel(plant_book,geo_sampler,debris_uv+vec2f(0.,0.5),0,level).g;
         wood=mix(wood,vec4f(lit,0.,lit*0.55,mask),split);
@@ -244,7 +280,7 @@ fn plant_pixel(input:VertexOutput,solid:bool)->PlantHit{
     let faded=select(1.,1.-smoothstep(0.22,0.93,frost),tuft);
     let visibility=faded*input.shore_corners.z*geo.detail.x*(1.-pressed*select(0.08,0.46,tuft));
     if shadow {
-        return PlantHit(vec4f(0.009,0.012,0.013,alpha*visibility*(0.23+0.34*geo.sun.z)),input.position.z,vec3f(0.),0.);
+        return PlantHit(vec4f(0.009,0.012,0.013,alpha*visibility*(0.26+0.39*geo.sun.z)),input.position.z,vec3f(0.),0.);
     }
     let standing=!tuft && pressed<0.67;
     // A covered leaf is a surface, just like bark. Only the filtered
@@ -258,11 +294,11 @@ fn plant_pixel(input:VertexOutput,solid:bool)->PlantHit{
     if standing {
         // Recover view-ray distance from the SAME wind-displaced footprint
         // as the visible twigs. Seasonal holes expose the branch depth.
-        let relief=textureSampleLevel(plant_book,geo_sampler,uv,2,level);
+        let relief=textureSampleLevel(plant_book,geo_sampler,uv,page+2,level);
         let ray=vec2f(relief.x,relief.z)/max(vec2f(0.001),relief.yw)*160.-64.;
         let d=mix(ray.x,ray.y,leaf_ratio);
         if geo.finish.x>0. {
-            let pair=textureSampleLevel(plant_book,geo_sampler,uv,3,level);
+            let pair=textureSampleLevel(plant_book,geo_sampler,uv,page+3,level);
             let front=mix(pair.xy/max(0.001,relief.y),pair.zw/max(0.001,relief.w),leaf_ratio)*2.-1.;
             normal=normalize(vec3f(front,sqrt(max(0.036,1.-dot(front,front)))));
         }
@@ -296,16 +332,37 @@ fn plant_pixel(input:VertexOutput,solid:bool)->PlantHit{
         if id>=44. && id<48. {green=mix(vec3f(0.14,0.245,0.113),vec3f(0.391,0.491,0.166),phase);}
         green=mix(green,vec3f(0.53,0.394,0.21),autumn*0.71);
     }
+    if garden {
+        let cultivar=garden_pigment(family,form,hue,lum);
+        // Natural stands share some of the site's foliage colours. Isolated
+        // specimens and avenue rows keep their selected cultivar exactly.
+        let local=select(0.37,0.56,evergreen);
+        green=mix(cultivar,green,select(local,0.,input.z_adjust<0.));
+    }
     let exposed=smoothstep(0.31,0.84,lum);
     let light=0.30+1.35*lum+0.18*exposed;
     var col=green*light+vec3f(0.016,0.024,0.039)*(1.-lum)+vec3f(0.10,0.069,0.014)*exposed;
+    if garden {
+        let cool=vec3f(0.009,0.020,0.030);
+        let tip=vec3f(0.052,0.043,0.009);
+        col=green*(0.245+1.125*lum+0.066*exposed)+cool*(1.-lum)+tip*exposed;
+        if family==5u {
+            let amount=saturate(wood.g/max(0.01,leaves.a));
+            let bloom=saturate(0.91+0.24*spring-1.53*autumn-2.*winter-0.49*frost);
+            col=mix(col,flower_cluster(form,lum,amount),bloom*smoothstep(0.05,0.72,amount));
+        }
+        // Roll off only the sunniest tips before the terrain and day grade.
+        // Scaling all three channels together preserves the hue of yellow leaves.
+        let peak=max(col.r,max(col.g,col.b));
+        col*=1./(1.+0.69*max(0.,peak-0.67));
+    }
     col*=1.-geo.climate.y*0.095;
     if id<16. && phase>0.69 {
         let bud=spring*smoothstep(0.77,0.96,needles.g)*(0.1+0.53*exposed);
         col=mix(col,vec3f(0.86,0.78,0.64),bud);
     }
     var grain=mix(vec3f(0.263,0.209,0.159),vec3f(0.427,0.355,0.291),phase)*(bark.r*1.73);
-    if id>=12. && id<16. {grain=mix(grain,vec3f(0.73,0.708,0.618),smoothstep(0.43,0.97,bark.r));}
+    if (id>=12. && id<16.) || family==13u {grain=mix(grain,vec3f(0.73,0.708,0.618),smoothstep(0.43,0.97,bark.r));}
     if split>0. {
         let raw=mix(vec3f(0.56,0.345,0.15),vec3f(0.91,0.695,0.39),phase);
         let log_color=mix(vec3f(0.112,0.062,0.028),vec3f(0.51,0.319,0.173),saturate(bark.r*1.33));

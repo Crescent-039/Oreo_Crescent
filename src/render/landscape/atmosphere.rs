@@ -298,6 +298,9 @@ impl WeatherFrame {
             output[32 + i * 4] = x;
             output[33 + i * 4] = y;
         }
+        // homes[0].z is reserved for the physical plane's mixed-site flag.
+        // Avoid four taps per pixel on maps without hand-planted roots.
+        output[34] = s.trees.len() as f32;
         for (i, &(_, [x, y, level], born)) in self.rings.iter().enumerate() {
             let age = frame.saturating_sub(born) as f32 / LIFETIME as f32;
             output[64 + i * 4..68 + i * 4].copy_from_slice(&[

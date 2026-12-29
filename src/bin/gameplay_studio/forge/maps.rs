@@ -517,6 +517,7 @@ pub(super) fn describe() -> Value {
                 "relief","ecology","erosion","craters","weathering","shoreDetail","slopeContrast","sunShadows",
                 "airDepth","waterMotion","contactFx","detailBudget","dayOffset","cropRows"],"seed":"u16, inherits map seed","scale":"20..400 percent",
             "scenery":{"kinds":["rail","drain","hedge","quay","falls"],"shape":"up to 32 {kind,from:[rx,ry],to:[rx,ry]} lines. One cell axis, 1..256 steps, falls up to 14. No collisions."},
+            "trees":"Up to 4096 {id,at:[rx,ry],scale?} roots on distinct flat, unobstructed land cells. ID GWT01A..GWT16D (16 families x A..D), scale 50..150%, default 100. Visual only, even with forest=0.",
             "slopeContrast":"0..100 signed grade, crest, toe and paired ramp shoulders",
             "sunShadows":"0..100 projected sunlight on buildings and models. An enabled external sun filter takes priority.",
             "airDepth":"0..100 aerial perspective, valley fog and weather scattering",

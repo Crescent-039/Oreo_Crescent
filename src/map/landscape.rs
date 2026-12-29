@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 
 mod scenery;
+mod trees;
 pub use scenery::{Feature, Scenery};
+pub use trees::{Tree, TreeId};
 pub const SECTION: &str = "OreoTerrain";
 /// This limit is in resolved cell coordinates, not the dimensions in [Map].
 pub const MAX_GRID_SIDE: u16 = 1024;
@@ -103,6 +105,9 @@ pub struct Surface {
     /// World-aligned visual lines on existing cells. No movement or collision changes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scenery: Vec<Scenery>,
+    /// Authored tree roots in resolved map cells, independent of forest density.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trees: Vec<Tree>,
 }
 
 impl Default for Surface {
@@ -149,6 +154,7 @@ impl Default for Surface {
             crop_rows: 0,
             day_offset: 0,
             scenery: vec![],
+            trees: vec![],
         }
     }
 }
@@ -156,6 +162,14 @@ impl Default for Surface {
 const DDS_KEYS: [&str; 4] = ["BaseDDS", "SoilDDS", "RockDDS", "SnowDDS"];
 
 impl Surface {
+    pub fn has_trees(&self) -> bool {
+        self.forest != 0 || !self.trees.is_empty()
+    }
+
+    pub fn has_vegetation(&self) -> bool {
+        self.has_trees() || self.understory != 0
+    }
+
     pub fn validate(&self) -> Result<(), &'static str> {
         if [
             self.strength,
@@ -215,6 +229,7 @@ impl Surface {
         for line in &self.scenery {
             line.check()?;
         }
+        Tree::check_all(&self.trees)?;
         for file in self.layers.ordered().into_iter().flatten() {
             if file.len() > 64
                 || file.len() <= 4
@@ -324,6 +339,7 @@ impl Surface {
             v.snow = Some(n.parse().map_err(|_| "invalid terrain Snow")?);
         }
         v.scenery = Scenery::parse(s)?;
+        v.trees = Tree::parse(s)?;
         v.tracks = s.read_bool("Tracks", true);
         v.scars = s.read_bool("Scars", true);
         v.validate()?;
@@ -404,6 +420,9 @@ impl Surface {
             let [x, y] = line.from;
             let [u, v] = line.to;
             let _ = writeln!(s, "Scenery.{i}={:?},{x},{y},{u},{v}", line.kind);
+        }
+        for (i, tree) in self.trees.iter().enumerate() {
+            tree.write(&mut s, i);
         }
         Ok(s)
     }

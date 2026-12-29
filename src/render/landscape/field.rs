@@ -444,7 +444,7 @@ fn apply_scenery(data: &mut [u8], cells: &mut [GroundSample], w: usize, style: &
 
 /// The fourth plane is only sampled by opted-in flow and plants.
 pub(super) fn planes(style: &super::Surface) -> u32 {
-    if style.current == 0 && style.forest == 0 && style.understory == 0 {
+    if style.current == 0 && !style.has_vegetation() {
         3
     } else {
         4
@@ -540,10 +540,10 @@ pub(super) fn build(
     let falls = falls::prepare(&mut data, &mut cells, w, style);
     if planes(style) == 4 {
         habitat::extend(&mut data, &cells, &coast, &roads, w, style);
-        if style.forest > 0 && style.slope_contrast > 0 {
+        if style.has_trees() && style.slope_contrast > 0 {
             passes::clear_sight(&cells, w, &mut data[w * h * 12..]);
         }
-        if !falls.is_empty() && (style.forest != 0 || style.understory != 0) {
+        if !falls.is_empty() && style.has_vegetation() {
             falls::clear_roots(&cells, w, &mut data[w * h * 12..], &falls, style.seed);
         }
     }

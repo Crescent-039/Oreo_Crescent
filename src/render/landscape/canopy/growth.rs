@@ -40,9 +40,28 @@ impl Seedling {
         let yaw = self.random.range(0., TAU);
         let shade = if pale { 0.82 } else { 0.48 };
         let mut a = origin;
+        // Fill the trunk collar before projecting the buttress tips. A thin
+        // nearer root can otherwise reserve the centre depth with fractional
+        // coverage and leave a pinhole in front of the thicker bole.
+        let collar = (radius * 0.72).ceil() as i32;
+        for y in -collar..=collar {
+            for x in -collar..=collar {
+                let dist = (x as f32).hypot(1.65 * y as f32);
+                self.pixel(
+                    64 + x,
+                    119 + y,
+                    0.,
+                    [shade * 0.64, 0., 0.04],
+                    radius * 0.72 + 0.5 - dist,
+                    false,
+                );
+            }
+        }
         // Short buttress roots. Keep the exact anchor for occlusion and falls.
         for j in 0..5 {
-            let r = self.random.range(1.4, 2.7) * radius;
+            // Keep the longest buttress of an old oak inside the exposed
+            // soil between the root anchor and the lower atlas gutter.
+            let r = (self.random.range(1.4, 2.7) * radius).min(10.5);
             let root = origin.step(yaw + j as f32 * 2.4, r, 0.);
             self.limb(
                 root,
@@ -76,7 +95,14 @@ impl Seedling {
 
     // Paint an oblique leaf blade. The pointed tips survive minification
     // only as subpixel coverage. Never dither in screen or camera space.
-    fn leaflet(&mut self, p: Pt, axis: [f32; 2], reach: f32, width: f32, tone: [f32; 3]) {
+    pub(super) fn leaflet(
+        &mut self,
+        p: Pt,
+        axis: [f32; 2],
+        reach: f32,
+        width: f32,
+        tone: [f32; 3],
+    ) {
         let [u, v, z] = p.project();
         let r = (reach + 0.54).ceil() as i32;
         for y in v.round() as i32 - r..=v.round() as i32 + r {

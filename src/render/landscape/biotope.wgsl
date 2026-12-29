@@ -1,11 +1,30 @@
 // Colour only. The terrain cache owns this pass, so all positions are projected
 // world positions and the only changing inputs are the cached climate and palette.
 // The fourth plane stores physical roots (not the projected land or its category).
+fn floor_site(cell:vec2i)->vec2f {
+    let site=textureLoad(geo_field,cell,3,0).rg;
+    // Named roots encode scale and species in RG. Use an ordinary
+    // understory value before filtering so a larger ID or scale cannot
+    // turn the neighbouring cells into a dense patch of forest.
+    return select(site,vec2f(0.40,4./255.),site.g>=63.5/255.);
+}
+
 fn woodland_at(p:vec2f, level:f32) -> f32 {
     if geo.plants.x<=0. || textureNumLayers(geo_field)<4u {return 0.;}
     let dims=vec2f(textureDimensions(geo_field));
-    let uv=clamp(p+level*0.5,vec2f(0.5),dims-0.5)/dims;
-    let roots=textureSampleLevel(geo_field,geo_sampler,uv,3,0.);
+    let center=clamp(p+level*0.5,vec2f(0.5),dims-0.5);
+    var roots:vec2f;
+    if geo.homes[0].z>0. {
+        let cell=center-0.5;
+        let lo=vec2i(cell);
+        let hi=min(lo+vec2i(1),vec2i(dims)-vec2i(1));
+        let t=fract(cell);
+        let a=mix(floor_site(lo),floor_site(vec2i(hi.x,lo.y)),t.x);
+        let b=mix(floor_site(vec2i(lo.x,hi.y)),floor_site(hi),t.x);
+        roots=mix(a,b,t.y);
+    } else {
+        roots=textureSampleLevel(geo_field,geo_sampler,center/dims,3,0.).rg;
+    }
     // The reed bed also uses R. Only terrestrial sites (codes 3 and 4)
     // contribute to the forest floor, with a soft transition at a clearing.
     return smoothstep(0.10,0.86,roots.r)*smoothstep(1.65,2.91,roots.g*255.);

@@ -192,6 +192,7 @@ fn uniforms(
 
 pub(crate) struct Landscape {
     style: Surface,
+    crown_span: f32,
     scarp_layer: u32,
     motion_cap: u8,
     applied_cap: u8,
@@ -231,6 +232,18 @@ impl Landscape {
         }
     }
 
+    /// The root tile can be invisible while its crown or long shadow is
+    /// on-screen. Only expand the tile walk, never the camera or picking.
+    pub(crate) fn foliage_view(&self, view: [f32; 4], frame: u32) -> [f32; 4] {
+        if self.crown_span == 0. {
+            return view;
+        }
+        let [x, _, _, power] = atmosphere::sunlight(&self.style, frame);
+        let cast = if power > 0. { x } else { 0.34 };
+        let falling = self.cover.as_ref().is_some_and(|c| c.toppling());
+        canopy::tile_view(view, self.crown_span, cast, falling)
+    }
+
     pub(crate) fn saved_cover(&self) -> Vec<[u32; 2]> {
         self.cover
             .as_ref()
@@ -268,14 +281,15 @@ impl Landscape {
         let style = profile.recipe;
         let size = [terrain.width() as u32, terrain.height() as u32];
 
-        let vegetation = style.forest != 0 || style.understory != 0;
+        let vegetation = style.has_vegetation();
         let planes = field::planes(&style);
         let ordinary_layers = planes + u32::from(vegetation);
         if size.contains(&0)
             || size.into_iter().max().unwrap_or(0) > u32::from(crate::map::landscape::MAX_GRID_SIDE)
             || size[0].max(size[1]).max(materials::SIZE) > device.limits().max_texture_dimension_2d
             || (vegetation && device.limits().max_texture_dimension_2d < canopy::SIZE)
-            || device.limits().max_texture_array_layers < ordinary_layers
+            || device.limits().max_texture_array_layers
+                < ordinary_layers.max(canopy::layer_count(&style))
         {
             log::warn!("OreoTerrain skipped: projected field {size:?} outside device limits");
             return None;
@@ -410,7 +424,7 @@ impl Landscape {
             map.create_view(&Default::default()),
             material,
             materials::sea(device, queue),
-            canopy::texture(device, queue, vegetation),
+            canopy::texture(device, queue, &style),
         ];
         let bindings = Self::bind(
             device,
@@ -429,6 +443,7 @@ impl Landscape {
             weather.wet
         );
         Some(Self {
+            crown_span: canopy::maximum_span(&style),
             style,
             scarp_layer,
             motion_cap: 100,
@@ -634,7 +649,7 @@ impl Landscape {
         atlas: &'a wgpu::BindGroup,
         tiles: (&'a wgpu::Buffer, u32),
     ) {
-        let plants = self.style.forest != 0 || self.style.understory != 0;
+        let plants = self.style.has_vegetation();
         let pools = self.style.scars
             && self.style.craters > 0
             && self.style.weathering > 0
