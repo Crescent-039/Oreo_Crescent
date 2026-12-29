@@ -20,6 +20,8 @@ pub(crate) struct Edge {
     pub plugin: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turn: Option<Turn>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dialogue: Option<Dialogue>,
     pub op: String,
     pub widget: Option<String>,
     pub item: Option<i32>,
@@ -43,6 +45,17 @@ pub(crate) struct Edge {
 pub(crate) struct Turn {
     pub policy: String,
     pub choice: Option<u16>,
+}
+
+/// Adaptive script for the isolated workshop player. Only visible radio
+/// controls are eligible. There are no command names or coordinates here.
+#[derive(Deserialize, Serialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Dialogue {
+    pub answers: std::collections::BTreeMap<u16, u8>,
+    pub delay: u32,
+    pub advance: bool,
+    pub skip: bool,
 }
 
 impl Script {
@@ -74,6 +87,37 @@ impl Script {
                 e.turn.is_some() == self.inputs[0].turn.is_some(),
                 "blind and scripted inputs cannot be mixed"
             );
+            if let Some(guide) = &e.dialogue {
+                ensure!(
+                    self.plugin == "ice.beacon"
+                        && self.inputs.len() == 1
+                        && e.op == "dialogue"
+                        && n == 1
+                        && e.turn.is_none()
+                        && e.plugin.is_none()
+                        && e.widget.is_none()
+                        && e.item.is_none()
+                        && e.point.is_none()
+                        && e.to.is_none()
+                        && e.to_item.is_none()
+                        && e.button.is_none()
+                        && e.key.is_none()
+                        && e.command.is_none()
+                        && e.arg.is_none()
+                        && e.enabled.is_none()
+                        && e.visible.is_none()
+                        && e.text.is_none()
+                        && e.min_selected.is_none()
+                        && (2..=120).contains(&guide.delay)
+                        && guide.answers.len() <= 512
+                        && guide
+                            .answers
+                            .iter()
+                            .all(|(p, a)| (1..=512).contains(p) && (1..=3).contains(a)),
+                    "invalid dialogue input plan"
+                );
+                continue;
+            }
             if let Some(turn) = &e.turn {
                 ensure!(
                     op == "turn"
@@ -241,4 +285,26 @@ fn disabled_input_checks_bindings_but_cannot_assert_a_submitted_argument() {
         script.inputs[0].enabled = Some(true);
         script.validate(2).unwrap();
     }
+}
+
+#[test]
+fn gameplay_studio_dialogue_plans_only_choose_visible_radio_buttons() {
+    use serde_json::json;
+    let mut plan = json!({"plugin":"ice.beacon","size":[1280,720],"inputs":[
+        {"frame":1,"op":"dialogue","dialogue":{"answers":{"12":2},"delay":7,"advance":true,"skip":false}}]});
+    let valid = |s: &serde_json::Value| {
+        serde_json::from_value::<Script>(s.clone()).is_ok_and(|p| p.validate(300).is_ok())
+    };
+    assert!(valid(&plan));
+    for (key, bad) in [
+        ("point", json!([30, 40])),
+        ("command", json!("win")),
+        ("key", json!("Q")),
+    ] {
+        let mut wrong = plan.clone();
+        wrong["inputs"][0][key] = bad;
+        assert!(!valid(&wrong));
+    }
+    plan["inputs"][0]["dialogue"]["answers"]["12"] = json!(4);
+    assert!(!valid(&plan));
 }

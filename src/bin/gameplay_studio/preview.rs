@@ -478,9 +478,10 @@ impl Workspace {
             let input = &result["probe"]["player"];
             let passed = input["passed"] == true
                 && input["size"] == json!(script.size)
-                && input["steps"]
-                    .as_array()
-                    .is_some_and(|r| r.len() == script.inputs.len());
+                && input["steps"].as_array().is_some_and(|r| {
+                    r.len() == script.inputs.len()
+                        || (input["adaptive"] == true && script.inputs[0].dialogue.is_some())
+                });
             // Input coverage and the game outcome are independent. Package
             // QA requires both. Campaign progress uses the real outcome.
             result["inputsPassed"] = json!(passed);
@@ -610,7 +611,7 @@ impl Workspace {
         }
         let live = matches!(measurement, Some(Measurement::Blind));
         if let Some(count) = frames {
-            ensure!((1..=3600).contains(&count), "--frames 取值 1 到 3600");
+            ensure!((1..=18000).contains(&count), "--frames 取值 1 到 18000");
             let mut probe = json!({"protocol":1,"frames":plan.map_or(count,|p|p.frames),"visual":plan.is_some_and(|p|p.visual),
                 "plugin":plan.map(|p|p.plugin.as_str()),"captures":plan.map_or(&[][..],|p|p.captures.as_slice()),
                 "player":player});

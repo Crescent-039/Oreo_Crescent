@@ -197,7 +197,7 @@ pub(crate) fn run(ws: &Workspace, op: &str, p: &Value) -> Result<Value> {
         }
         "play" => {
             object(p, "version slot? frames? inputs?")?;
-            let count = number(p, "frames", 1, 3600, 600)? as u32;
+            let count = number(p, "frames", 1, 18000, 600)? as u32;
             runner::play(ws, p, Launch::Test(count))
         }
         // Local Slint entry only. No RPC method maps to this branch.

@@ -325,7 +325,7 @@ pub(super) fn describe() -> Value {
             "items":[{"id":"shield","title":"Shield","cost":10,"kind":"gear","stats":{"armor":2}}]
         }},
         "story":{"variables":64,"endings":32,"commit":"first verified win only","conditions":"when[] requires all comparisons. Last ending is unconditional. finale closes the route."},
-        "limits":{"stages":128,"items":64,"difficulties":16,"frames":[1,3600],"bytes":LIMIT,
+        "limits":{"stages":128,"items":64,"difficulties":16,"frames":[1,18000],"bytes":LIMIT,
             "identifier":"[a-z][a-z0-9_-]{0,47}","statsPerEntry":32,"statsDistinct":64,"stat":[-1000000,1000000]},
         "profile":"Project, flow.id, season (defaults to 1), slot (defaults to default). Choose a separate slot for tests.",
         "selection":"Stages require the preceding stage by default. requires names earlier stages. [] starts a branch. Items may also need earlier items via needs.",

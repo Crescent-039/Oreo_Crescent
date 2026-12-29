@@ -175,9 +175,7 @@ fn battle(
                 .transpose()?;
             let result =
                 instance.play_compiled(map, n, bytes, &s.image, None, script.as_ref(), names)?;
-            if script.is_some() {
-                *player = Some(result["probe"]["player"].clone());
-            }
+            *player = Some(result["probe"].clone());
             return report(&result, map, Some(&s.campaign));
         }
         instance.launch_compiled(map, launch, bytes, &s.image, None, None, names)?;
@@ -199,7 +197,7 @@ fn battle(
     if let Some(n) = launch.frames() {
         let result = if let Some(inputs) = inputs {
             let result = instance.play_inputs(map, n, plugin, inputs)?;
-            *player = Some(result["probe"]["player"].clone());
+            *player = Some(result["probe"].clone());
             result
         } else {
             instance.play_test(map, n)?
@@ -304,14 +302,20 @@ pub(super) fn play(ws: &Workspace, p: &Value, launch: Launch) -> Result<Value> {
     let mut result = s.view(ws)?;
     result["ok"] = json!(settled);
     result["settled"] = json!(settled);
+    if let Some(probe) = player.as_ref() {
+        result["dialogue"] = probe["dialogue"].clone();
+        result["trace"] = probe["trace"].clone();
+    }
     if let Some(inputs) = p.get("inputs").and_then(Value::as_array) {
-        let evidence = player.unwrap_or(Value::Null);
+        let evidence = player.unwrap_or(Value::Null)["player"].clone();
         result["inputsPassed"] = json!(
             evidence["passed"] == true
                 && evidence["size"] == json!([1280, 720])
                 && evidence["steps"]
                     .as_array()
-                    .is_some_and(|rows| rows.len() == inputs.len())
+                    .is_some_and(|rows| rows.len() == inputs.len()
+                        || (evidence["adaptive"] == true
+                            && inputs.first().is_some_and(|v| v["op"] == "dialogue")))
         );
         result["player"] = evidence;
     }
