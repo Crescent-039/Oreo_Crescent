@@ -784,10 +784,15 @@ impl Desk {
             .iter()
             .find(|e| c.style() == e.0)
             .map_or("原地表", |v| v.1);
+        let title = if c.authored() && !existing {
+            format!("{} · {name}", s(&c.draft["name"]))
+        } else {
+            format!("地表 · {name}")
+        };
         p.panel(
             "地形预览",
             if existing { "SURFACE" } else { "TERRAIN" },
-            name,
+            &title,
             if preview {
                 "检查通过    ·    未写入"
             } else if report["unchanged"] == true {
@@ -820,11 +825,36 @@ impl Desk {
                     .iter()
                     .filter(|v| v["ok"] == true)
                     .count();
-                p.fact(
-                    "可用候选",
-                    &format!("{} / {}", passed, c.attempts),
-                    "符合地图约束的种子数量，展开明细可查看排序。",
-                );
+                if c.authored() {
+                    p.fact(
+                        "地图布局",
+                        &format!(
+                            "{} 人 · {} × {}",
+                            int(&report["players"]),
+                            int(&report["size"][0]),
+                            int(&report["size"][1])
+                        ),
+                        "固定起点、桥梁和地形。切换地表风格会保留布局。",
+                    );
+                }
+                if !c.authored() || c.attempts > 1 {
+                    p.fact(
+                        "可用候选",
+                        &format!("{} / {}", passed, c.attempts),
+                        "符合地图约束的种子数量，展开明细可查看排序。",
+                    );
+                }
+                if c.layout == Layout::Mistwater {
+                    p.fact(
+                        "山地与聚落",
+                        &format!(
+                            "{} 级 · {} 处",
+                            int(&report["terrain"]["maxLevel"]),
+                            arr(&c.draft["districts"]).len()
+                        ),
+                        "最高地面等级及聚落数。三层台地连接谷地，聚落包括村镇、农场与货场。",
+                    );
+                }
                 p.fact(
                     "选中种子",
                     &int(&report["seed"]).to_string(),

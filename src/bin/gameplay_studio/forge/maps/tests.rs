@@ -171,7 +171,7 @@ fn does_not_invent_theater_assets_or_a_shared_sea() {
 #[test]
 fn wheel_route_and_disjoint_route_require_actual_clearance() -> Result<()> {
     let r = recipe(&flat())?;
-    let mut map = initial(&r, None)?;
+    let (mut map, _) = initial(&r, None)?;
     let grid = survey::Grid::from_map(&map, None)?;
     let two = Limits {
         min_routes: Some(2),
@@ -217,7 +217,7 @@ fn route_limits_distinguish_the_surface_and_a_detour() -> Result<()> {
 #[test]
 fn sparse_water_and_unknown_clear_subtiles_are_not_assumed_walkable() -> Result<()> {
     let r = recipe(&flat())?;
-    let mut map = initial(&r, None)?;
+    let (mut map, _) = initial(&r, None)?;
     map.cells.pop();
     assert!(survey::Grid::from_map(&map, None).is_ok());
     map.header.fill = "Water".into();
@@ -429,6 +429,45 @@ fn mistwater_checks_passes_waterways_and_campaign_terrain() -> Result<()> {
     let scenery = report["surface"]["scenery"].as_array().context("scenery")?;
     assert_eq!(scenery.iter().filter(|s| s["kind"] == "falls").count(), 4);
     assert!(scenery.iter().any(|s| s["kind"] == "rail"));
+
+    // Neither a road's centre line nor its shoulders can remove crops.
+    let stock = Catalog::open(&path, "TEMPERATE")?;
+    let map = MapFile::from_bytes(&raw)?;
+    let fields = map
+        .cells
+        .iter()
+        .filter(|c| stock.input.ids.is_green_lat(c.tile_index))
+        .map(|c| [c.rx, c.ry])
+        .collect::<std::collections::BTreeSet<_>>();
+    for [l, t, w, h] in [
+        [0, 0, 12, 10],
+        [14, 0, 8, 10],
+        [0, 14, 9, 9],
+        [11, 14, 11, 9],
+    ] {
+        for [x, y] in layout::rect([l, t], [w, h]) {
+            for cell in [[243 + x, 340 + y], [375 + y, 231 + x]] {
+                assert!(fields.contains(&cell), "lost field at {cell:?}");
+            }
+        }
+    }
+
+    let (initial_map, lanes) = initial(&recipe(&spec)?, Some(&stock))?;
+    assert!(!lanes.is_empty());
+    assert_eq!(map.cells.len(), initial_map.cells.len());
+    // Low bridge decks are already overlays before automatic scenery.
+    let original: BTreeSet<_> = initial_map.overlays.iter().map(|o| [o.rx, o.ry]).collect();
+    let occupied: BTreeSet<_> = map
+        .overlays
+        .iter()
+        .map(|o| [o.rx, o.ry])
+        .filter(|p| !original.contains(p))
+        .chain(map.terrain_objects.iter().map(|t| [t.rx, t.ry]))
+        .collect();
+    assert!(occupied.is_disjoint(&lanes));
+    for p in [[274, 351], [244, 341], [395, 237], [390, 250]] {
+        assert!(lanes.contains(&p) && !occupied.contains(&p));
+    }
 
     // The same packed hills and districts remain valid as a solo mission.
     // Numbered waypoints in that mode are available to mission scripts.

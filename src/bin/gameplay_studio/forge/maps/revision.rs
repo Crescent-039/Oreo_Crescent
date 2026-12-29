@@ -282,10 +282,12 @@ pub(super) fn populate_scenery(
     stock: &Catalog,
     s: &Recipe,
     form: &terrain::Landform,
+    mut lanes: BTreeSet<Point>,
 ) -> Result<Value> {
     let starts = start_list(map, s.players)?;
-    let paths =
+    let mut paths =
         survey::Grid::from_map(map, Some(stock))?.preserve_paths(&starts, &s.constraints)?;
+    paths.append(&mut lanes);
     let mut fixed = reserved(map, &starts)?;
     let r = u16::from(form.base_radius);
     for &[x, y] in &starts {

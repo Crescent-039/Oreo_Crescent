@@ -54,6 +54,55 @@ pub(super) struct Grid {
     snow: bool,
 }
 
+/// Adjacent cardinal neighbours require equal elevations at both ends of
+/// their shared edge. Routing and the final playability audit must agree.
+pub(super) fn edge_matches(
+    k: usize,
+    j: usize,
+    (za, slope_a): (u8, u8),
+    (zb, slope_b): (u8, u8),
+) -> bool {
+    if slope_a == 0 && slope_b == 0 {
+        return za == zb;
+    }
+    // Cell corners ordered NW NE SE SW, units in one height level.
+    const HEIGHTS: [[u8; 4]; 19] = [
+        [0, 0, 0, 0],
+        [0, 1, 1, 0],
+        [0, 0, 1, 1],
+        [1, 0, 0, 1],
+        [1, 1, 0, 0],
+        [0, 0, 1, 0],
+        [0, 0, 0, 1],
+        [1, 0, 0, 0],
+        [0, 1, 0, 0],
+        [0, 1, 1, 1],
+        [1, 0, 1, 1],
+        [1, 1, 0, 1],
+        [1, 1, 1, 0],
+        [0, 1, 2, 1],
+        [1, 0, 1, 2],
+        [2, 1, 0, 1],
+        [1, 2, 1, 0],
+        [0, 1, 0, 1],
+        [1, 0, 1, 0],
+    ];
+    let (Some(from), Some(to)) = (HEIGHTS.get(slope_a as usize), HEIGHTS.get(slope_b as usize))
+    else {
+        return false;
+    };
+    let (f, t) = if k + 1 == j {
+        ([1, 2], [0, 3])
+    } else if k == j + 1 {
+        ([0, 3], [1, 2])
+    } else if k < j {
+        ([3, 2], [0, 1])
+    } else {
+        ([0, 1], [3, 2])
+    };
+    (0..2).all(|i| u16::from(za) + u16::from(from[f[i]]) == u16::from(zb) + u16::from(to[t[i]]))
+}
+
 impl Grid {
     pub(super) fn from_map(map: &MapFile, stock: Option<&Catalog>) -> Result<Self> {
         let (w, h) = (map.header.width, map.header.height);
@@ -306,48 +355,7 @@ impl Grid {
     fn can_step(&self, k: usize, j: usize) -> bool {
         let a = self.cells[k];
         let b = self.cells[j];
-        if !b.walk {
-            return false;
-        }
-        if a.slope == 0 && b.slope == 0 {
-            return a.z == b.z;
-        }
-        // Cell corners ordered NW NE SE SW, units in one height level.
-        const HEIGHTS: [[u8; 4]; 19] = [
-            [0, 0, 0, 0],
-            [0, 1, 1, 0],
-            [0, 0, 1, 1],
-            [1, 0, 0, 1],
-            [1, 1, 0, 0],
-            [0, 0, 1, 0],
-            [0, 0, 0, 1],
-            [1, 0, 0, 0],
-            [0, 1, 0, 0],
-            [0, 1, 1, 1],
-            [1, 0, 1, 1],
-            [1, 1, 0, 1],
-            [1, 1, 1, 0],
-            [0, 1, 2, 1],
-            [1, 0, 1, 2],
-            [2, 1, 0, 1],
-            [1, 2, 1, 0],
-            [0, 1, 0, 1],
-            [1, 0, 1, 0],
-        ];
-        let (Some(from), Some(to)) = (HEIGHTS.get(a.slope as usize), HEIGHTS.get(b.slope as usize))
-        else {
-            return false;
-        };
-        let (f, t) = if k + 1 == j {
-            ([1, 2], [0, 3])
-        } else if k == j + 1 {
-            ([0, 3], [1, 2])
-        } else if k < j {
-            ([3, 2], [0, 1])
-        } else {
-            ([0, 1], [3, 2])
-        };
-        (0..2).all(|i| a.z + from[f[i]] == b.z + to[t[i]])
+        b.walk && edge_matches(k, j, (a.z, a.slope), (b.z, b.slope))
     }
 
     fn search(&self, root: usize, skip: &[bool], stop: Option<usize>, sea: bool) -> Search {

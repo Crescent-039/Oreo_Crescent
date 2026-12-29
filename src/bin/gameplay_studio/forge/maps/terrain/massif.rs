@@ -107,14 +107,39 @@ impl Bench {
         }
         // Carve variable-depth reentrants in long faces. Aligned runs
         // avoid single-cell teeth and leave a straight landing at each pass.
-        let wall = |side: Side, a: i32, z: i32, key: u16| {
+        let wall = |side: Side, a: i32, z: i32, key: u16, cross: Option<(&[i32], &[i32])>| {
             let mut row = vec![0; (z - a + 1) as usize];
+            // Leave the lanes on either adjacent side a straight route
+            // inland, plus room for the cliff edge and a flat shoulder.
+            let mut limit = cuts.min(w.min(h) / 4);
+            for gate in &profile.gates {
+                let gap = match (side, gate.side) {
+                    (Side::N, Side::E | Side::W) => gate.first - t,
+                    (Side::S, Side::E | Side::W) => b + 1 - gate.end,
+                    (Side::W, Side::N | Side::S) => gate.first - l,
+                    (Side::E, Side::N | Side::S) => r + 1 - gate.end,
+                    _ => continue,
+                };
+                limit = limit.min(gap - 2);
+            }
             let mut i = a + corners.iter().max().copied().unwrap_or(2) + 2;
             let last = z - (i - a) + 1;
             while i + 3 <= last {
                 let hash = relief::key(i, z, seed ^ key);
                 let end = (i + 3 + (hash % 5) as i32).min(last);
-                let depth = ((hash >> 6) as i32 % (cuts + 1)).min(w.min(h) / 4);
+                let mut depth = ((hash >> 6) as i32 % (cuts + 1)).min(limit);
+                // A narrow corner can be cut off by two deep gullies.
+                // Fit each east/west run to the actual north/south cuts,
+                // leaving at least two rows or columns between their tips.
+                if let Some((north, south)) = cross {
+                    for d in 0..depth + 2 {
+                        let col = if side == Side::W { d } else { w - 1 - d } as usize;
+                        if north[col] + 2 > i - a || south[col] + 2 > z + 1 - end {
+                            depth = (d - 2).max(0);
+                            break;
+                        }
+                    }
+                }
                 if !profile
                     .gates
                     .iter()
@@ -126,10 +151,11 @@ impl Bench {
             }
             row
         };
-        let north = wall(Side::N, l, r, 0x2579);
-        let south = wall(Side::S, l, r, 0xae65);
-        let west = wall(Side::W, t, b, 0x9971);
-        let east = wall(Side::E, t, b, 0x81a3);
+        let north = wall(Side::N, l, r, 0x2579, None);
+        let south = wall(Side::S, l, r, 0xae65, None);
+        let cross = Some((north.as_slice(), south.as_slice()));
+        let west = wall(Side::W, t, b, 0x9971, cross);
+        let east = wall(Side::E, t, b, 0x81a3, cross);
         for y in t..=b {
             for x in l..=r {
                 let (u, v) = (x - l, y - t);
@@ -289,6 +315,74 @@ mod tests {
         assert_eq!(ridge(false, false), 9);
     }
 
+    fn check_bench(bench: &Bench) {
+        let [l, t, r, b] = bench.rect;
+        let mut seen = BTreeSet::new();
+        let mut todo = vec![((l + r) / 2, (t + b) / 2)];
+        while let Some((x, y)) = todo.pop() {
+            if bench.top(x, y) && seen.insert((x, y)) {
+                todo.extend([(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)]);
+            }
+        }
+        assert_eq!(seen.len(), bench.high.iter().filter(|&&h| h).count());
+        assert!(!bench.top(l, t) && !bench.top(r, b));
+        for gate in &bench.gates {
+            let at = |i, d| match gate.side {
+                Side::N => (i, t + d),
+                Side::S => (i, b - d),
+                Side::E => (r - d, i),
+                Side::W => (l + d, i),
+            };
+            for i in gate.first - 3..gate.end + 3 {
+                for d in 0..4 {
+                    let (x, y) = at(i, d);
+                    assert!(bench.top(x, y));
+                }
+            }
+            let span = match gate.side {
+                Side::N | Side::S => b - t + 1,
+                Side::E | Side::W => r - l + 1,
+            };
+            for i in gate.first..gate.end {
+                for d in 2..=span / 2 {
+                    let (x, y) = at(i, d);
+                    assert!(bench.top(x, y));
+                    assert_eq!(bench.piece(x, y), 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn deep_cuts_keep_offset_passes_and_support_the_next_tier() -> Result<()> {
+        let passes = [
+            Pass {
+                side: Side::N,
+                lanes: 2,
+                shift: -9,
+            },
+            Pass {
+                side: Side::S,
+                lanes: 2,
+                shift: 9,
+            },
+        ];
+        // The NE spur used to be a separate twelve-cell island.
+        let bench = Bench::make([120, 120, 151, 151], &passes, 8, 0, 1)?;
+        assert!(bench.top(148, 120));
+        check_bench(&bench);
+        // A lower tier must support the upper footprint, the two-cell
+        // ramp overhang and a four-cell shelf all the way around it.
+        let base = Bench::make([104, 104, 167, 167], &passes, 8, 0, 1)?;
+        for y in 114..=157 {
+            for x in 114..=157 {
+                assert!(base.top(x, y));
+                assert_eq!(base.piece(x, y), 0);
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn contours_have_unbroken_landings_and_no_disconnected_teeth() -> Result<()> {
         let passes = [Side::N, Side::E, Side::S, Side::W].map(|side| Pass {
@@ -298,28 +392,7 @@ mod tests {
         });
         for seed in 0..72 {
             let b = Bench::make([30, 40, 94, 89], &passes, 8, seed as i32 % 3, seed)?;
-            let mut seen = BTreeSet::new();
-            let mut todo = vec![(60, 60)];
-            while let Some((x, y)) = todo.pop() {
-                if b.top(x, y) && seen.insert((x, y)) {
-                    todo.extend([(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)]);
-                }
-            }
-            assert_eq!(seen.len(), b.high.iter().filter(|&&h| h).count());
-            assert!(!b.top(30, 40) && !b.top(94, 89));
-            for gate in &b.gates {
-                for i in gate.first - 3..gate.end + 3 {
-                    for d in 0..3 {
-                        let (x, y) = match gate.side {
-                            Side::N => (i, 40 + d),
-                            Side::S => (i, 89 - d),
-                            Side::E => (94 - d, i),
-                            Side::W => (30 + d, i),
-                        };
-                        assert!(b.top(x, y));
-                    }
-                }
-            }
+            check_bench(&b);
         }
         assert!(Bench::make([0, 0, 15, 15], &passes, 4, 0, 5).is_err());
         Ok(())

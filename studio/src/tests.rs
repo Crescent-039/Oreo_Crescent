@@ -248,12 +248,13 @@ fn desktop_emerald_valley() -> Result<()> {
     assert_eq!(w.get_work().caption, "LANDSCAPE   /   24");
     assert!(w.get_work().rows.iter().any(|r| r.key == "land/valley"));
     assert!(!w.get_work().rows.iter().any(|r| r.key == "land/mist"));
+    assert_eq!(w.get_work().side_heading, "雾岭水乡 · 草甸河谷");
     snapshot(window, "mistwater-narrow")?;
     window.set_size(PhysicalSize::new(1366, 810));
     snapshot(window, "mistwater-preview")?;
     act("select", "biome/tundra");
     wait(|p| {
-        p.side_heading == "积雪苔原"
+        p.side_heading == "雾岭水乡 · 积雪苔原"
             && p.has_image
             && p.actions.iter().any(|a| a.key == "prod/apply")
     });

@@ -52,11 +52,18 @@ struct Survey {
     beds: Vec<Bed>,
     pitch: usize,
     distance: Vec<u32>,
+    touched: Vec<usize>,
     parent: Vec<usize>,
     work: usize,
 }
 
 impl Survey {
+    fn linked(&self, i: usize, j: usize) -> bool {
+        let a = self.beds[i];
+        let b = self.beds[j];
+        b.fee != 0 && survey::edge_matches(i, j, (a.height, a.slope), (b.height, b.slope))
+    }
+
     fn locate(&self, [x, y]: Point) -> Result<usize> {
         let (x, y) = (x as usize, y as usize);
         ensure!(
@@ -70,7 +77,12 @@ impl Survey {
         let source = self.locate(from)?;
         let target = self.locate(to)?;
         let w = self.pitch;
-        self.distance.fill(u32::MAX);
+        // Costs from nodes that were queued, even if not expanded, must
+        // also be discarded. Short links need not clear the whole map.
+        for j in self.touched.drain(..) {
+            self.distance[j] = u32::MAX;
+        }
+        self.touched.push(source);
         self.distance[source] = 0;
         self.parent[source] = source;
         let mut open = BinaryHeap::from([Reverse((0u32, 0u32, source))]);
@@ -121,15 +133,16 @@ impl Survey {
                     if diagonal {
                         // A diagonal cannot cut the corner of a building,
                         // a cliff face, a bank, or the foot of a pass.
-                        let a = self.beds[(i as isize + dx) as usize];
-                        let b = self.beds[(i as isize + dy * w as isize) as usize];
-                        if [a, b].iter().any(|q| {
-                            q.fee == 0
-                                || q.height.abs_diff(start.height) > 1
-                                || q.height.abs_diff(next.height) > 1
-                        }) {
+                        let a = (i as isize + dx) as usize;
+                        let b = (i as isize + dy * w as isize) as usize;
+                        if ![a, b]
+                            .into_iter()
+                            .all(|via| self.linked(i, via) && self.linked(via, j))
+                        {
                             continue;
                         }
+                    } else if !self.linked(i, j) {
+                        continue;
                     }
                     let turn = if old != 0 && old != d { 7 } else { 0 };
                     let grade = u32::from(start.height.abs_diff(next.height)) * 15;
@@ -140,6 +153,9 @@ impl Survey {
                     };
                     let g = cost + traverse + grade + turn;
                     if g < self.distance[j] {
+                        if self.distance[j] == u32::MAX {
+                            self.touched.push(j);
+                        }
                         self.distance[j] = g;
                         self.parent[j] = i;
                         open.push(Reverse((g + estimate(j), g, j)));
@@ -195,6 +211,13 @@ impl Canvas<'_> {
             };
         }
         let mut keep = layout::reservations(s, self.stock)?;
+        // A single road shoulder can split a parcel into disconnected
+        // pieces and let the forest replace the crop. Protect both widths.
+        for patch in &s.terrain {
+            if let Patch::Cropland { rect } = *patch {
+                keep.push(bounds(rect)?);
+            }
+        }
         for p in self.map.waypoints.values() {
             let [x, y] = [i32::from(p.rx), i32::from(p.ry)];
             keep.push([x - 11, y - 11, x + 11, y + 11]);
@@ -209,6 +232,7 @@ impl Canvas<'_> {
         let mut survey = Survey {
             beds,
             pitch: w,
+            touched: Vec::new(),
             distance: vec![u32::MAX; w * w],
             parent: vec![0; w * w],
             work: 2_000_000,
@@ -227,6 +251,7 @@ impl Canvas<'_> {
                 for i in path {
                     let ax = (i % w) as isize;
                     let ay = (i / w) as isize;
+                    self.lanes.insert([ax as u16, ay as u16]);
                     let center = survey.beds[i];
                     for dy in -radius..=radius {
                         for dx in -radius..=radius {
@@ -272,6 +297,7 @@ impl Canvas<'_> {
             let slot = self.index(x, y)?;
             // The survey admitted only clear terrain, without a structure
             // or resource reservation. A path may traverse a raised bench.
+            self.lanes.insert([x as u16, y as u16]);
             self.used[slot] = self.op;
             self.set(x, y, tile, 0, survey.beds[i].height)?;
         }
@@ -283,6 +309,34 @@ impl Canvas<'_> {
 mod tests {
     use super::*;
     #[test]
+    fn roads_need_matching_edges_and_cannot_switch_sides_of_a_ramp() {
+        let mut s = Survey {
+            pitch: 12,
+            beds: vec![
+                Bed {
+                    fee: 14,
+                    ..Bed::default()
+                };
+                144
+            ],
+            touched: Vec::new(),
+            distance: vec![u32::MAX; 144],
+            parent: vec![0; 144],
+            work: 2048,
+        };
+        let i = 5 * 12 + 5;
+        s.beds[i].height = 1;
+        assert!(s.route([4, 5], [5, 5]).is_err());
+        assert!(s.route([4, 4], [5, 5]).is_err());
+        s.beds[i - 1].slope = 3;
+        assert!(s.route([3, 5], [5, 5]).is_err());
+        s.beds[i - 1].slope = 1;
+        assert_eq!(s.route([3, 5], [5, 5]).unwrap(), vec![i, i - 1, i - 2]);
+        let path = s.route([4, 4], [5, 5]).unwrap();
+        assert!(path.contains(&(i - 2)) && path.len() >= 4);
+    }
+
+    #[test]
     fn follows_an_existing_bridge_and_never_cuts_a_blocked_corner() {
         let mut s = Survey {
             pitch: 12,
@@ -293,6 +347,7 @@ mod tests {
                 };
                 144
             ],
+            touched: Vec::new(),
             distance: vec![u32::MAX; 144],
             parent: vec![0; 144],
             work: 1024,

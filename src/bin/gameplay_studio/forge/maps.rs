@@ -212,7 +212,7 @@ fn recipe(v: &Value) -> Result<Recipe> {
     Ok(s)
 }
 
-fn initial(s: &Recipe, data: Option<&Catalog>) -> Result<MapFile> {
+fn initial(s: &Recipe, data: Option<&Catalog>) -> Result<(MapFile, BTreeSet<Point>)> {
     let opts = RmgOptions {
         theater: s.theater as i32,
         seed: s.seed.into(),
@@ -222,7 +222,8 @@ fn initial(s: &Recipe, data: Option<&Catalog>) -> Result<MapFile> {
     if let Some(random) = &s.random {
         return data
             .context("random terrain requires --data")?
-            .random_map(opts, random);
+            .random_map(opts, random)
+            .map(|map| (map, BTreeSet::new()));
     }
     let [width, height] = s.size.context("size required")?;
     let mut map = rmg::emit::empty_map_file(&opts, width.into(), height.into());
@@ -245,8 +246,8 @@ fn initial(s: &Recipe, data: Option<&Catalog>) -> Result<MapFile> {
         }
     }
     layout::place_starts(&mut map, s)?;
-    terrain::paint(&mut map, s, data)?;
-    Ok(map)
+    let lanes = terrain::paint(&mut map, s, data)?;
+    Ok((map, lanes))
 }
 
 pub(super) fn generate(spec: &Value) -> Result<(Vec<u8>, Value)> {
@@ -285,7 +286,7 @@ fn require_playable(report: &Value) -> Result<()> {
 // Keep the invalid survey private. A bounded search may use it to propose
 // new starts, but export and transactions must pass the original constraints.
 fn measure_with_stock(s: Recipe, stock: Option<&Catalog>) -> Result<(Vec<u8>, Value)> {
-    let mut map = initial(&s, stock)?;
+    let (mut map, lanes) = initial(&s, stock)?;
     layout::populate(&mut map, &s, stock)?;
     let scenery = if let Some(form) = &s.landform {
         Some(revision::populate_scenery(
@@ -293,6 +294,7 @@ fn measure_with_stock(s: Recipe, stock: Option<&Catalog>) -> Result<(Vec<u8>, Va
             stock.context("landform requires --data")?,
             &s,
             form,
+            lanes,
         )?)
     } else {
         None

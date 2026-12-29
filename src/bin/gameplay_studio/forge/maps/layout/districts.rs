@@ -67,13 +67,13 @@ impl District {
             }
         };
         let rect = |x, y, w, h| self.rect(x, y, w, h);
-        let lane = |x, y, w, h| Patch::Sand {
+        let lane = |x, y, w, h| Patch::Lane {
             rect: rect(x, y, w, h),
         };
         let slabs = |x, y, w, h| Patch::Pave {
             rect: rect(x, y, w, h),
         };
-        let field = |x, y, w, h| Patch::Green {
+        let field = |x, y, w, h| Patch::Cropland {
             rect: rect(x, y, w, h),
         };
         match self.kind {

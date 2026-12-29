@@ -25,11 +25,33 @@ pub(super) enum Side {
 pub(super) enum Patch {
     Water { rect: [u16; 4] },
     Green { rect: [u16; 4] },
-    Rough { rect: [u16; 4] },
-    Sand { rect: [u16; 4] },
-    Pave { rect: [u16; 4] },
-    Hill { rect: [u16; 4], levels: u8 },
-    Plateau { rect: [u16; 4], ramps: Vec<Side> },
+    // These internal district lots stay clear of solid props. Regular
+    // authored meadows and naturally green ground still accept roads.
+    #[serde(skip)]
+    Lane {
+        rect: [u16; 4],
+    },
+    #[serde(skip)]
+    Cropland {
+        rect: [u16; 4],
+    },
+    Rough {
+        rect: [u16; 4],
+    },
+    Sand {
+        rect: [u16; 4],
+    },
+    Pave {
+        rect: [u16; 4],
+    },
+    Hill {
+        rect: [u16; 4],
+        levels: u8,
+    },
+    Plateau {
+        rect: [u16; 4],
+        ramps: Vec<Side>,
+    },
     Massif {
         rect: [u16; 4],
         #[serde(default = "massif::one")]
@@ -50,7 +72,11 @@ pub(super) struct Road {
     bridge: bool,
 }
 
-pub(super) fn paint(map: &mut MapFile, s: &Recipe, data: Option<&Catalog>) -> Result<()> {
+pub(super) fn paint(
+    map: &mut MapFile,
+    s: &Recipe,
+    data: Option<&Catalog>,
+) -> Result<BTreeSet<Point>> {
     paint_all(
         map,
         &s.terrain,
@@ -68,7 +94,7 @@ pub(super) fn paint_parts(
     seed: u16,
     data: Option<&Catalog>,
 ) -> Result<()> {
-    paint_all(map, terrain, roads, seed, data, None)
+    paint_all(map, terrain, roads, seed, data, None).map(drop)
 }
 
 fn paint_all(
@@ -78,9 +104,9 @@ fn paint_all(
     seed: u16,
     data: Option<&Catalog>,
     procedural: Option<(&Recipe, &Landform)>,
-) -> Result<()> {
+) -> Result<BTreeSet<Point>> {
     if procedural.is_none() && terrain.is_empty() && roads.is_empty() {
-        return Ok(());
+        return Ok(BTreeSet::new());
     }
     let stock = data.context("terrain and roads require --data")?;
     let cells = map
@@ -99,6 +125,7 @@ fn paint_all(
         seed,
         op: 0,
         decks: BTreeSet::new(),
+        lanes: BTreeSet::new(),
     };
     let features = features::Features::build(
         board.map,
@@ -136,7 +163,7 @@ fn paint_all(
                 .map_or(0, |s| s.slope)
         },
     );
-    Ok(())
+    Ok(board.lanes)
 }
 
 struct Canvas<'a> {
@@ -147,6 +174,9 @@ struct Canvas<'a> {
     cells: BTreeMap<(i32, i32), usize>,
     used: Vec<usize>,
     decks: BTreeSet<usize>,
+    // Authoring only. Leave routed links free of solid scenery, including
+    // shoulders and the unpainted portions on existing ramps and decks.
+    lanes: BTreeSet<Point>,
     seed: u16,
     op: usize,
 }
@@ -247,12 +277,14 @@ impl Canvas<'_> {
             } => self.massif(bounds(rect)?, tiers, cuts, passes),
             Patch::Pave { rect }
             | Patch::Green { rect }
+            | Patch::Cropland { rect }
+            | Patch::Lane { rect }
             | Patch::Rough { rect }
             | Patch::Sand { rect } => {
                 let tile = match p {
                     Patch::Pave { .. } => self.ids.pave,
-                    Patch::Green { .. } => self.ids.green,
-                    Patch::Sand { .. } => self.ids.sand,
+                    Patch::Green { .. } | Patch::Cropland { .. } => self.ids.green,
+                    Patch::Sand { .. } | Patch::Lane { .. } => self.ids.sand,
                     _ => self.ids.rough,
                 };
                 ensure!(tile >= 0, "theater lacks that ground type");
@@ -265,6 +297,9 @@ impl Canvas<'_> {
                 for x in l..=r {
                     for y in t..=b {
                         self.set(x, y, tile, 0, 0)?;
+                        if matches!(p, Patch::Lane { .. } | Patch::Cropland { .. }) {
+                            self.lanes.insert([x as u16, y as u16]);
+                        }
                     }
                 }
                 Ok(())
