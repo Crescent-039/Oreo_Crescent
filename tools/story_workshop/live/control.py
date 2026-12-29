@@ -9,7 +9,7 @@ import threading
 import time
 from authoring import (Problem, need, compile_draft, defaults, parse, scan, snapshot, text,
                        normal_file, signature, MAX_SOURCE)
-from studio import Player, OUTPUT, checked, materialize, release, write
+from studio import Player, OUTPUT, checked, materialize, write
 
 COMMANDS = {"jump": "nodes", "done": "goals", "fail": "goals", "hide": "goals", "restart": "goals",
             "bubble": "bubbles", "track": "tracks", "cancelTrack": "tracks", "clip": "clips",
@@ -18,7 +18,7 @@ COMMANDS = {"jump": "nodes", "done": "goals", "fail": "goals", "hide": "goals", 
 SIMPLE = ("again", "next", "skip", "cancel", "cut")
 HOT = re.compile(r"Plugins/[^/]+/(?:logic\.lua|ui\.lua|ui\.json|game\.json|story-hud\.lua)\Z")
 SOURCE = re.compile(r"(?:Missions/[a-z][a-z0-9_-]*/[A-Za-z0-9_.-]+\.(?:json|lua)|"
-                    r"Shared/[A-Za-z0-9_.-]+\.lua|Plugins/[A-Za-z0-9_-]+/(?:logic|ui)\.lua|"
+                    r"Library/characters\.json|QA\.json|Shared/[A-Za-z0-9_.-]+\.lua|Plugins/[A-Za-z0-9_-]+/(?:logic|ui)\.lua|"
                     r"Plugins/[A-Za-z0-9_-]+/(?:game|ui)\.json|flow\.json|Story\.json)\Z")
 ERRORS = {"history mismatch": "改动会影响已经执行的逻辑或指令消耗。已保留本局，请选择预设重开。",
           "vision changes": "视野规则已变化，请重开关卡。",
@@ -132,9 +132,23 @@ def editable(files):
     return sorted(k for k in files if SOURCE.fullmatch(k) and ".." not in k and len(files[k]) <= MAX_SOURCE)
 
 
+def preflight(kit, files, *, plan=False):
+    from audit import inspect
+    report = inspect(files, kit)
+    error = next((i for i in report["issues"] if i["severity"] == "error"), None)
+    if error:
+        raise Problem(f'{error["file"]} 第 {error["line"]} 行 · {error["message"]}')
+    if plan:
+        from journey import policy
+        policy(files, {s["stage"]: s for s in report["stages"]})
+    return report
+
+
 def validate_book(kit, files):
     """Every stage gets its own VM registration, even if not in today's preview."""
+    preflight(kit, files, plan=True)
     _, levels, _ = defaults(files)
+    first = None
     for stage in levels:
         try:
             candidate = compile_draft(files, stage, dev=True)
@@ -142,7 +156,12 @@ def validate_book(kit, files):
             checked(kit, candidate)
         except Exception as exc:
             raise Problem(f"关卡 {stage} · {exc}") from exc
-    return compile_draft(files)
+        public = compile_draft(files, stage, single=True)
+        if first is None:
+            first = public
+        else:
+            checked(kit, public)
+    return first
 
 
 class Lab:
@@ -175,12 +194,12 @@ class Lab:
         self.select(name)
         return self.note("已新建独立脚本战役 · " + name)
 
-    def add_stage(self, name, title, previous):
+    def add_stage(self, name, title, previous, volume=""):
         """Check a new level first. Publish its flow entry last, after the level exists."""
         from starter import chapter
         need(not self.player.running, "请先结束排练")
         raw = snapshot(self.project)[1]
-        changes = chapter(raw, name, title, previous)
+        changes = chapter(raw, name, title, previous, volume)
         folder = self.project / "Missions"
         target = folder / name
         need(not target.exists(), "该关卡文件夹已经存在，请更换编号")
@@ -226,6 +245,8 @@ class Lab:
         project = project_dir(self.kit, name)
         need(not self.player.running, "切换工程前请结束排练")
         self.project = project
+        self.test = None
+        self.overrides = {}
         self.active = self.pending = self.cache = self.seen = self.last_build = None
         self.stage = self.difficulty = None
         self.points = []
@@ -247,7 +268,7 @@ class Lab:
         self.cache = cache
         self.seen = cache[0]
         self.debounce = None
-        draft = compile_draft(cache[1], stage, difficulty, dev=True)
+        draft = compile_draft(cache[1], stage, difficulty, dev=True, story=self.overrides.get(stage))
         points_for(draft.meta, draft.meta["breakpoints"])
         return draft
 
@@ -394,10 +415,11 @@ class Lab:
 
     def export(self):
         files = snapshot(self.project)[1]
-        draft = validate_book(self.kit, files)
-        path, pkg = release(self.kit, self.project, draft)
-        self.last_build = dict(file=str(path), sha=pkg["id"], bytes=path.stat().st_size, stages=len(draft.meta["stages"]))
-        return self.note("已导出并校验 · " + path.name)
+        from book import publish
+        preflight(self.kit, files)
+        self.last_build = publish(self.kit, self.project, files, points=points_for)
+        b = self.last_build
+        return self.note(f"已校验 {b['stages']} 关 · 复用 {b['reused']} 关 · " + Path(b["file"]).name)
 
     def source(self, name):
         need(isinstance(name, str) and SOURCE.fullmatch(name) and ".." not in name, "只能编辑工程内现有的 JSON 或 Lua")
@@ -420,6 +442,12 @@ class Lab:
         need(len(data) <= MAX_SOURCE, "文件超过 256 KiB")
         raw = snapshot(self.project)[1]
         selected = self.stage
+        structured = args.get("structured") is True
+        if structured:
+            need(name in ("flow.json", "Library/characters.json", "QA.json"), "不支持此配置文件")
+            need(not self.player.running, "请先结束当前排练，再保存战役结构")
+        if structured or name == "QA.json":
+            preflight(self.kit, {**raw, name: data}, plan=True)
         if name.startswith("Missions/"):
             selected = name.split("/")[1]
         candidate = compile_draft({**raw, name: data}, selected, self.difficulty, dev=True)
@@ -435,7 +463,7 @@ class Lab:
             write(self.project / name, data)
             self.note("已保存 · " + name)
         msg = "文件已保存"
-        if self.watch:
+        if self.watch or structured:
             try:
                 msg = self.apply(True)
             except Exception as exc:
@@ -457,7 +485,39 @@ class Lab:
                     pending=self.pending.meta if self.pending else {}, version=self.edition,
                     files=editable(self.cache[1]) if self.cache else [], auto=self.watch,
                     state=self.player.poll() if self.player.running else {}, change=self.change,
+                    qa=self.test.state() if self.test else {}, overrides=self.overrides.get(self.stage, {}),
                     points=self.points, log=list(self.log)[:20], error=self.error, build=self.last_build)
+
+    @property
+    def testing(self):
+        return bool(self.test and self.test.busy)
+
+    def test_campaign(self, req):
+        from qa import Job
+        need(not self.testing, "全战役测试正在进行")
+        need(not self.player.running, "请先结束当前排练，以免争用游戏资源")
+        case = None
+        if req.get("index") is not None:
+            need(self.test is not None, "没有实机测试记录")
+            case = self.test.recipe(req["index"])
+        files = snapshot(self.project)[1]
+        if case and signature(files) != case["revision"]:
+            need(req.get("current") is True, "工程已经变化。请用当前版本重新测试这条路线。")
+        self.test = Job(self.kit, self.project, files, replay=case)
+        self.test.begin()
+        return self.note("后台静音测试已开始，使用独立测试档位")
+
+    def preview_story(self, req):
+        need(not self.player.running, "请先停止本次排练")
+        sid = req.get("stage")
+        values = req.get("values")
+        need(sid == self.stage and isinstance(values, dict), "排练关卡已变化，请刷新")
+        files = snapshot(self.project)[1]
+        candidate = compile_draft(files, sid, self.difficulty, dev=True, story=values)
+        checked(self.kit, candidate)
+        self.overrides[sid] = values
+        self.refresh(True)
+        return self.note("已设置本次排练的起始剧情" if values else "已恢复本关排练初始值")
 
     def command(self, req):
         need(isinstance(req, dict), "请求格式错误")
@@ -469,6 +529,27 @@ class Lab:
                     for key in ("meta", "pending", "files", "projects"):
                         state.pop(key, None)
                 return state
+            if action == "audit":
+                from audit import condensed, inspect
+                return condensed(inspect(snapshot(self.project)[1], self.kit))
+            if action == "historyQA":
+                from records import history
+                return history(self.kit, self.project)
+            if action == "showQA":
+                from records import Record
+                need(not self.testing, "当前测试尚未结束")
+                self.test = Record(self.kit, self.project, req.get("id"))
+                return self.note("已打开报告 · " + self.test.report["created"])
+            if action == "qa":
+                return self.test_campaign(req)
+            if action == "cancelQA":
+                need(self.testing, "当前没有测试")
+                self.test.cancel()
+                return self.note("本场结束后停止，不再开启新对局")
+            if action in ("select", "new", "chapter", "start", "export", "check", "previewStory"):
+                need(not self.testing, "请等后台测试结束，或先停止测试")
+            if action == "previewStory":
+                return self.preview_story(req)
             if action == "load":
                 return self.source(req.get("file"))
             if action == "save":
@@ -476,7 +557,7 @@ class Lab:
             if action == "new":
                 return self.create(req.get("project"), req.get("title"))
             if action == "chapter":
-                return self.add_stage(req.get("id"), req.get("title"), req.get("previous"))
+                return self.add_stage(req.get("id"), req.get("title"), req.get("previous"), req.get("volume", ""))
             if action == "select":
                 self.select(req.get("project"))
                 return "工程已切换"

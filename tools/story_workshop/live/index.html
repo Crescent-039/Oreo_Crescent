@@ -5,6 +5,7 @@
 <title>Oreo · 剧情排练台</title>
 <link rel="stylesheet" href="panel.css"><link rel="icon" href="data:,">
 <script src="panel.js" defer></script>
+<script src="campaign-editor.js" defer></script>
 </head>
 <body>
 <svg aria-hidden="true" width="0" height="0" class="symbols"><defs>
@@ -41,12 +42,13 @@
 <div class="tools">
 <div class="tabs" role="navigation">
 <button data-tab="director" class="chosen">排练</button><button data-tab="battle">战场</button>
-<button data-tab="editor">源文件</button><button data-tab="history">运行记录</button>
+<button data-tab="campaign">战役</button><button data-tab="editor">源文件</button><button data-tab="history">运行记录</button>
 </div>
 <div class="grow"></div>
 <label class="switch"><input id="watch" type="checkbox" checked><i></i>保存即重载</label>
 <button id="apply" title="重新读取源文件并尝试安全重载"><svg><use href="#i-reload"/></svg>重载</button>
-<button id="check">检查全卷</button>
+<button id="check" title="逐关验证脚本注册与素材">预检</button>
+<button id="testAll" title="在独立档位逐关进行静音实机测试">全战役测试</button>
 <button id="export" class="accent"><svg><use href="#i-box"/></svg>导出战役包</button>
 </div>
 <section id="director" class="surface page">
@@ -127,6 +129,40 @@
 <div class="foot"><span class="hint" id="where"></span><span class="hint end" id="cursor"></span></div>
 </article>
 </section>
+<section id="campaign" class="page campaign" hidden>
+<article class="panel stack">
+<div class="head"><h2>战役目录</h2><button class="end light" id="scanBook">重新检查</button></div>
+<div id="bookStats" class="bookStats"></div>
+<div class="bookFilter row"><select id="volumes" class="grow" aria-label="按卷筛选"></select><a href="chapter" target="_blank" rel="noopener" id="chapterPreview" title="试读当前关卡，查看分支图和战场编排">本关试读 ↗</a></div>
+<div id="chapters" class="scroll grow"></div>
+<div class="bookFoot row"><button id="editFlow" class="accent">关卡与结局</button><button id="flowFile" class="light end">源文件 ↗</button></div>
+</article>
+<article class="panel stack">
+<div id="bookTabs" class="head"><button data-section="memory" class="chosen">跨关变量</button><button data-section="library">角色库</button><button data-section="inventory">资源检查</button></div>
+<div id="memory" class="scroll grow bookSection">
+<button id="editVariables" class="light editVariables">定义变量</button>
+<p id="memoryTitle" class="bookLead"></p><div id="fields"></div>
+<div class="bookActions"><button id="useStory" class="accent">应用到本关排练</button><button id="resetStory" class="light">恢复预设</button></div>
+<p class="hint" id="previewHint">起始值仅用于排练。正式战役只在首次胜利时保存剧情。</p>
+<div class="bookLead">结局判定</div><div id="endingRules"></div></div>
+<div id="library" class="scroll grow bookSection" hidden></div>
+<div id="inventory" class="scroll grow bookSection" hidden></div>
+</article>
+<article class="panel stack">
+<div class="head"><h2>全战役测试</h2><span id="qaState" class="tag">待测试</span><button id="editPlan" class="light end">测试方案</button></div>
+<div class="qaTop">
+<div id="qaHistory" class="row" hidden>
+<select id="pastRuns" class="grow" aria-label="过往测试记录"></select>
+<button id="openQA" class="light">读取</button>
+</div>
+<div class="row"><span id="qaMessage" class="grow" role="status"></span><button id="halt" class="danger" hidden>本场后停止</button></div>
+<div id="qaFacts" class="hint"></div><div class="row" id="qaLinks" hidden><a target="_blank" rel="noopener" href="report.html">查看完整报告 ↗</a><button id="copyReport" class="light">复制路径</button></div></div>
+<div id="oldRun" class="row" hidden><label for="battleIndex">按场次复测</label>
+<input id="battleIndex" type="number" min="1" value="1" step="1" required>
+<button id="retestIndex" class="light">从首关复测</button></div>
+<div id="qaRows" class="scroll grow"></div>
+</article>
+</section>
 <section id="history" class="page history" hidden>
 <article class="panel stack"><div class="head"><h2>操作与检查</h2></div><div class="scroll grow" id="logs"></div></article>
 <article class="panel stack"><div class="head"><h2>引擎字段</h2><input id="filter" type="search" class="end" placeholder="筛选字段" aria-label="筛选字段"></div><div class="scroll grow" id="all"></div></article>
@@ -137,6 +173,7 @@
 <dialog id="newBook">
 <div class="head"><h2>新建</h2></div>
 <div class="pad"><label>创建内容<select id="newKind"><option value="book">独立战役</option><option value="stage">为当前战役增加一关</option></select></label>
+<label id="volumeLine" hidden>所在卷<input id="volumeInput" maxlength="32" placeholder="可选，默认沿用前置关卡"></label>
 <label id="previousLine" hidden>通关后解锁本关的前置关卡<select id="previous"></select></label>
 <label><span id="newTitleLabel">战役标题</span><input id="newTitle" maxlength="20" placeholder="如　极夜通信"></label>
 <label><span id="newIdLabel">独立工程目录与战役 ID</span><input id="newId" maxlength="32" spellcheck="false" placeholder="如　polar-night"></label>
@@ -145,6 +182,19 @@
 <p id="newError" class="error"></p>
 <div class="row"><button id="cancelCreate">取消</button><button id="confirmCreate" class="primary end">创建并打开</button></div></div>
 </dialog>
+<dialog id="rulesDialog" aria-labelledby="rulesTitle">
+<div class="rulesShell">
+<div class="head"><h2 id="rulesTitle">战役设置</h2><span id="rulesPath" class="hint"></span>
+<button class="light end" id="rawRules">查看源文件 ↗</button></div>
+<div class="rulesBody">
+<div class="ruleIndex"><div id="ruleTypes" role="navigation"></div><div id="ruleItems" class="scroll grow"></div>
+<div id="addItem" hidden><label id="ruleIdName" for="ruleId">新增变量</label>
+<div class="row"><input id="ruleId" class="grow" placeholder="英文编号" autocomplete="off" spellcheck="false">
+<button class="accent" id="addRule">添加</button></div></div></div>
+<div id="ruleDetail" class="scroll"></div></div>
+<div class="rulesBottom"><span id="ruleStatus" role="status"></span><button id="cancelRules" class="light">取消</button>
+<button id="saveRules" class="primary">检查并保存</button></div>
+</div></dialog>
 <dialog id="settings">
 <div class="head"><h2>启动设置</h2></div><div class="pad">
 <label>窗口大小<select id="size"><option>1024x768</option><option selected>1280x720</option><option>1366x768</option><option>1600x900</option><option>1920x1080</option></select></label>

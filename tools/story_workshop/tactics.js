@@ -160,15 +160,15 @@ const StoryTactics = (() => {
     }
     return out;
   }
-  function rename(p,kind,before,after,scope) {
+  function rename(p,kind,before,after,scope,scripted=false) {
     const b=bank(p,scope),rows=b?.[kind],x=rows?.find(v=>v.id===before);
-    if(required(p,scope,kind,before))throw Error('关卡脚本使用了此编号。');
+    if(required(p,scope,kind,before,scripted))throw Error('关卡脚本使用了此编号。');
     if(!x||!key(after)||rows.some(y=>y!==x&&y.id===after))throw Error('请用字母开头的不重复编号，可包含数字、点、横线和下划线。');
     for(const e of references(p,kind,before,scope))e.o[e.prop]=after;
     x.id=after;
   }
   const fixed={cast:['hq','lead','second','last','doctor','left','right','reserve'],marks:['intake'],tracks:['stage','march','bringHome','reinforce']};
-  const required=(p,stage,kind,id)=>p.flow.plugin==='ice.beacon'&&!!bank(p,stage)&&!!fixed[kind]?.includes(id);
+  const required=(p,stage,kind,id,scripted=false)=>!scripted&&p.flow.plugin==='ice.beacon'&&!!bank(p,stage)&&!!fixed[kind]?.includes(id);
   function lint(p,meta={}) {
     if(p.tactics===undefined)return [];
     const out=[],stages=p.flow.stages,first=stages[0].id;
@@ -187,7 +187,7 @@ const StoryTactics = (() => {
     campaignChecks(p,report);
     if(size(p)>fileLimit)report(first,'marks','','战场配置超过单文件 256 KiB 上限，请精简或分卷');
     for(const stage of stages){
-      if(!bank(p,stage.id))report(stage.id,'marks','','本关尚未建立战场编排',p.flow.plugin!=='ice.beacon');
+      if(!bank(p,stage.id))report(stage.id,'marks','','本关尚未建立战场编排',meta.scripted||p.flow.plugin!=='ice.beacon');
       if(meta.maps&&!own(meta.maps,stage.map)&&stage.map!=='sample/breakwater.map')
         report(stage.id,'chapter','','没有读到地图 '+stage.map+'，请将地图放入 Maps 后重新打开工程',true);
     }
@@ -206,7 +206,7 @@ const StoryTactics = (() => {
       for(const k of Object.keys(tabs)){
         if(b[k].length>caps[k])issue(k,'',tabs[k]+'上限为 '+caps[k]+' 项');
         for(const x of b[k])if(x.title!==undefined&&(typeof x.title!=='string'||Array.from(x.title).length>48))issue(k,x.id,'名称请保持在 48 字内');
-        for(const id of fixed[k]||[])if(required(p,s.id,k,id)&&!b[k].some(v=>v.id===id))issue(k,'','关卡脚本需要 '+id);
+        for(const id of fixed[k]||[])if(required(p,s.id,k,id,meta.scripted)&&!b[k].some(v=>v.id===id))issue(k,'','关卡脚本需要 '+id);
       }
       if(weight(p.tactics['act_'+s.id])>4096)issue('tracks','','本关动作总量超出上限，请拆成小关');
       if(weight(b.events)>4096)issue('events','','本关事件总量超出上限，请拆成小关');
@@ -218,7 +218,7 @@ const StoryTactics = (() => {
         if(!/^#[0-9a-f]{6}$/i.test(g.color)||!int(g.opacity??100,1,100)||![g.animated,g.triggerOnly,g.initial].every(bit))err('请检查颜色、透明度和显示开关');
         if(g.goal!==undefined&&!goalIds.has(g.goal))err('找不到关联目标 '+g.goal);
         if((g.goal&&g.initial)||(g.triggerOnly&&(route||g.goal||g.initial)))err('纯触发区不显示，目标标绘由目标状态控制');
-        if(required(p,s.id,'marks',g.id)&&route)err('进站判定需要区域');
+        if(required(p,s.id,'marks',g.id,meta.scripted)&&route)err('进站判定需要区域');
         for(const [i,n] of g.points.entries()){
           if(!wp(n)){err('地图缺少路径点 '+n);continue}
           if(i===0)continue;
@@ -229,7 +229,7 @@ const StoryTactics = (() => {
       }
       for(const a of b.cast){
         if(!a.type){
-          if(required(p,s.id,'cast',a.id)&&['lead','second','last'].includes(a.id))
+          if(required(p,s.id,'cast',a.id,meta.scripted)&&['lead','second','last'].includes(a.id))
             issue('cast',a.id,'十七站需要在开局找到三辆运输车，请设置单位类型和序号');
           continue;
         }

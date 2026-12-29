@@ -97,3 +97,15 @@ function on_frame(t)
         end
     end
 end
+
+-- Only the private rehearsal plugin has this verb. Resolve a declared role in
+-- the current snapshot, never accept an entity handle from the authoring UI.
+Commands.register("testLoss",{min=1,max=32},function(e)
+    local role=channels.actors[e.arg]
+    local actor=role and tactics.unit(role)
+    if not actor or actor<=0 or (vera.get(actor,"Health") or 0)<=0 then return report(23,false) end
+    local warhead=vera.try_lookup("Warhead","AP")
+    if not warhead then return report(23,false) end
+    local _,rc=vera.action("Damage",actor,{id=warhead,value=1000000})
+    return report(23,rc==0)
+end)

@@ -79,14 +79,21 @@ function goTab(t,key){
 function first(){return tab==='nodes'?h().start:tab==='cast'?Object.keys(h().cast)[0]:tab==='bubbles'?phrases()[0]?.id:tab==='goals'?g().goals[0]?.id:'flow'}
 function status(){
   const dirty=changed();
-  $('chapter').textContent=project.flow.title;
+  $('chapter').textContent=boot.inspection?boot.inspection.title:project.flow.title;
   $('origin').textContent=(dirty?'●  未保存  ·  ':'')+(root?root.name:src?'内置样例':'已导入的副本');
   $('undo').disabled=!undo.length||locked;$('redo').disabled=!redo.length||locked;
   $('save').disabled=locked;
+  if(boot.inspection){
+    $('origin').textContent=(dirty?'临时更改 · ':'')+boot.inspection.project+' · 单关试读副本';
+    $('save').textContent='导出试读副本';
+    $('open').hidden=true;
+    $('more').hidden=true;
+  }
   $('battle').disabled=locked||!project.tactics;
   $('battle').title=project.tactics?'编排区域、路线、演员和战场对白':'当前工程未安装 story.tactics 模块';
   $('summary').textContent=h().nodes.length+' 节点　'+h().nodes.filter(n=>n.op==='choice').length+' 决策　'+phrases().length+' 气泡　'+g().goals.length+' 目标　'+h().nodes.filter(n=>n.voice).length+' 句配音';
   $('hint').textContent=root?'Ctrl + S  保存到已打开的工程':'单机离线编辑　打开 Storywatch 文件夹可直接保存';
+  if(boot.inspection)$('hint').textContent='此页仅供试读。正式修改请回到排练台，保存后刷新本页。';
   $('check').textContent=issues.length?'检查剧本  ·  '+issues.length:'✓  剧本检查';
   document.title=(dirty?'* ':'')+project.flow.title+' · Oreo 剧情工坊';
 }
@@ -474,7 +481,7 @@ function preview() {
     (tab==='nodes'&&now?.id!==h().start?gap(nav('goto','↖ 返回剧本起点','quiet',h().start)):'');
 }
 function problems(){
-  issues=S.lint(project,avail,{durations,points:maps[map().map]||{},maps});
+  issues=S.lint(project,avail,{durations,points:maps[map().map]||{},maps,scripted:boot.inspection?.scripted,entries:boot.inspection?.entries});
   const errors=issues.filter(e=>!e.warn).length;
   $('review').innerHTML='<h2>剧本检查</h2>'+(issues.length?issues.slice(0,4).map((e,i)=>nav('issue',e.message,'qa'+(e.warn?'':' bad'),i)).join('')+
     (issues.length>4?nav('check','查看全部 '+issues.length+' 条','quiet'):''):'<div class="solved">✓　当前剧本检查通过</div>')+
@@ -743,6 +750,10 @@ async function writeFile(file,data){
   try{await w.write(data);await w.close()}catch(e){try{await w.abort()}catch{}throw e}
 }
 async function save(){
+  if(boot.inspection){
+    exportJSON('chapter-preview.'+boot.inspection.stage+'.json',{format:'oreo-chapter-preview-1',project});
+    flash('已导出单关试读副本，不含 Lua、关卡解锁与正式进度。');return;
+  }
   if(!changed()){flash('还没有需要写入的修改。');return}
   if(!root&&!window.showDirectoryPicker){filesDialog();return}
   // User chooses the project. Refuse stale writes, including if an external
@@ -795,7 +806,7 @@ function help(){
     '<p><b>二　连接剧情</b><br>选择左侧节点，修改对白、下一节点或条件。“插入”会接在有唯一下一节点的当前条目后面。移动上下顺序只改变列表。在「气泡」创建战场短句，回到对白、选择、事件或等待节点选取。任务里的「战场标记」可为目标开启图标、进度和屏外指引。</p>'+
     '<p><b>三　战场编排</b><br>从关卡设置复制后续关卡，指定解锁条件与开场节点。标绘中点地图路径点画路线。演员绑定单位后，在动作中排队形、在事件中配触发条件与气泡。先处理红色检查提示，再保存工程。</p>'+
     '<p><b>四　试读和保存</b><br>试读时直接点选路径。等待信号时可以模拟成功或超时，不会改动游戏。撤销使用 Ctrl+Z，保存使用 Ctrl+S。配音只在点击试听时播放。</p>'+
-    '<p><b>五　排练与发布</b><br>保存会写回源工程。在剧情排练台打开同一工程，可以自动重载、设置断点和重开场景。含 Story.json 的工程请从排练台检查全卷并导出，这样才会组装分关对白和 Lua。旧战役包不会自动变化。</p><p class="note">本页离线运行。浏览器不支持目录写入时，可用“导入导出”逐一导出 JSON 文件。</p>');
+    '<p><b>五　排练与发布</b><br>保存会写回源工程。在剧情排练台打开同一工程，可以自动重载、设置断点和重开场景。含 Story.json 的工程请从排练台预检并导出，这样才会组装分关对白和 Lua。旧战役包不会自动变化。</p><p class="note">本页离线运行。浏览器不支持目录写入时，可用“导入导出”逐一导出 JSON 文件。</p>');
 }
 function testing(key,reset=false) {
   if(reset||!test)test={flags:new Map(Object.entries(h().flags||{})),trace:[]};
@@ -955,13 +966,13 @@ $('more').onclick=filesDialog;
 $('save').onclick=()=>guard(save);
 $('undo').onclick=()=>restore(undo,redo);
 $('redo').onclick=()=>restore(redo,undo);
-$('help').onclick=help;
+$('help').onclick=boot.inspection?()=>flash('这是本关的试读副本，可看分支图、编排和台词。更改只保留在本页，不写回源工程。'):help;
 $('check').onclick=showIssues;
 function battlefield(hit){
   if(locked||!project.tactics)return;
   stopAudio();
   StoryBoard.open({
-    project:()=>project,maps,hit,checkpoint,dirty:changed,lastStage,
+    project:()=>project,maps,hit,checkpoint,dirty:changed,lastStage,inspection:!!boot.inspection,scripted:!!boot.inspection?.scripted,
     remember:s=>{lastStage=s},
     refresh:()=>{points=maps[map().map]||{};problems();entries();status()},
     restore:redoing=>redoing?restore(redo,undo):restore(undo,redo),

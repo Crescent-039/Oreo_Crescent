@@ -316,3 +316,134 @@ dialog label{margin-bottom:12px}
  #logs,#all,#trace{min-height:175px}
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* The campaign shelf, per-mission inputs and isolated test log. */
+.campaign{grid-template-columns:minmax(212px,.8fr) minmax(315px,1.16fr) minmax(303px,1.08fr)}
+.campaign .head{border-bottom:1px solid var(--line)}
+.bookStats,.bookFilter,.bookFoot,.bookSection,.qaTop,.qaTip{padding:12px 16px}
+.bookFoot{padding-block:6px;border-top:1px solid var(--line)}
+.bookFilter{padding-top:0}
+.bookFilter select{width:100%}
+.bookStats,.qaTop{color:var(--muted);font-size:13px}
+#chapters{padding-inline:7px 1px}
+.chapter{border:1px solid transparent;background:transparent;display:flex;align-items:flex-start;justify-content:flex-start;text-align:left;width:100%;white-space:normal;line-height:1.5;padding:11px 9px;gap:10px;margin-bottom:4px}
+.chapter .ordinal{color:var(--dim);font:13px/1.6 var(--code)}
+.chapter strong,.bookRow strong,.bookVar strong{font-size:14px;font-weight:520;overflow-wrap:anywhere}
+.chapter.current{background:#163330;border-color:#29534f}
+.chapter.current strong,.chapter.current .ordinal,.bookPicks,.qaTop a{color:var(--aqua)}
+.chapter .hint,.bookReq,.bookRow .hint{margin-top:3px}
+.bookReq{font-size:12px;color:var(--gold)}
+#bookTabs{gap:4px;padding-inline:8px}
+#bookTabs button{flex:1;padding:5px 4px;background:none;color:var(--muted);border:0;min-height:29px}
+#bookTabs .chosen{color:var(--aqua);background:var(--aquaD)}
+.bookSection{padding-block:0 18px}
+.bookLead{font-size:13px;color:var(--aqua);margin:16px 0 8px}
+.bookRow,.bookVar{padding:10px 0;position:relative;overflow-wrap:anywhere;border-bottom:1px solid var(--line)}
+.bookVar{display:grid;grid-template-columns:1fr 92px;align-items:center;gap:10px;cursor:pointer}
+.bookVar input,.bookVar select{width:100%}
+.bookVar .hint{font:12px/1.5 var(--code)}
+.bookActions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 0 7px}
+.bookRow .light{min-height:25px;padding:2px 0;font-size:12px;color:var(--aqua)}
+.qaTop{border-bottom:1px solid var(--line);background:#0d1824}
+#qaFacts:not(:empty),#qaLinks{margin-top:8px}
+#qaMessage{color:var(--ink);overflow-wrap:anywhere}
+#qaRows{padding-inline:16px}
+#qaRows details{margin-top:6px}
+#qaRows summary{font-size:12px;cursor:pointer;color:var(--muted)}
+.qaTip{padding-inline:0}
+#qaLinks a,#qaLinks button{padding-inline:0;min-height:23px;font-size:12px}
+#qaLinks button{margin-left:auto}
+.campaign .bad strong,.campaign .failed{color:var(--red)}
+.campaign .warn strong,.campaign .partial,.campaign .stopping{color:var(--gold)}
+.campaign .passed,.campaign .good strong,.campaign .running{color:var(--aqua)}
+@media(max-width:1100px){
+ .campaign{grid-template-columns:minmax(198px,.72fr) minmax(274px,1.08fr) minmax(260px,1fr)}
+ .campaign .head{padding-inline:11px}
+ #qaRows,.bookSection,.bookStats,.bookFilter,.qaTop{padding-inline:11px}
+ .bookActions{gap:3px}
+ .bookActions button{padding-inline:7px}
+}
+@media(max-width:966px){
+ .campaign{grid-template-columns:minmax(185px,.75fr) minmax(280px,1.2fr);grid-template-rows:minmax(465px,62vh) minmax(300px,45vh)}
+ .campaign>article:last-child{grid-column:1/-1}
+}
+@media(max-width:670px){
+ .campaign{display:flex;flex-direction:column}
+ .campaign>article{height:520px;max-height:82vh}
+ .campaign>article:first-child{height:325px}
+}
+#qaHistory{margin-bottom:12px}
+#qaHistory button{padding-inline:5px;color:var(--aqua)}
+#oldRun{color:var(--muted);font-size:12px;padding:7px 15px;border-bottom:1px solid var(--line)}
+#oldRun input{width:68px}
+#oldRun button{margin-left:auto;color:var(--aqua)}
+
+/* Form editor for flow.json, the role library and QA.json */
+.bookSection button.editVariables{float:right;font-size:12px;margin-top:8px;min-height:30px;color:var(--aqua);padding-inline:2px}
+#rulesDialog{width:min(936px,96vw);max-width:96vw;max-height:95dvh;padding:0}
+.rulesShell{height:min(730px,92dvh);display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+#rulesDialog .head{padding:8px 18px;min-height:50px;border-bottom:1px solid var(--line)}
+#rulesPath{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rulesBody{display:grid;grid-template-columns:240px minmax(0,1fr);min-height:0}
+.ruleIndex{display:flex;flex-direction:column;min-height:0;background:#0e1824;border-right:1px solid var(--line)}
+#ruleTypes{display:flex;padding:13px 10px 8px;gap:4px}
+#ruleTypes button{min-height:32px;flex:1;font-size:13px}
+#ruleTypes .chosen{background:var(--aquaD);color:var(--aqua)}
+#ruleItems{padding:5px 4px 10px 10px}
+.ruleItem{width:100%;justify-content:flex-start;background:transparent;border-color:transparent;font-size:13px;text-align:left;padding:10px 9px;gap:12px;margin-bottom:3px;white-space:normal;line-height:1.4;overflow-wrap:anywhere}
+.ruleItem .ordinal{font:12px var(--code);color:var(--dim)}
+.ruleItem.current{color:var(--aqua);background:#142d33;border-color:#254955}
+#addItem{padding:14px;border-top:1px solid var(--line)}
+#addItem label{display:block;font-size:12px;color:var(--muted);margin-bottom:6px}
+#addItem input{font-family:var(--code)}
+#addItem .row{gap:6px}
+#addItem button{padding-inline:9px}
+#ruleDetail{padding:21px 25px;min-height:0;min-width:0;overflow-wrap:anywhere}
+#ruleDetail .ruleKey{font:13px var(--code);color:var(--aqua);margin:0 0 14px}
+#ruleDetail h3{font-size:15px;margin:18px 0 10px}
+#ruleDetail h3:first-child{margin-top:0}
+#ruleDetail .hint{line-height:1.75;margin:4px 0 12px;white-space:normal}
+#ruleDetail label{margin:0}
+.ruleGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:14px;align-items:center}
+#ruleDetail .ruleField{display:flex;flex-direction:column;min-width:0;gap:6px;margin-bottom:13px;font-size:12px;color:var(--muted)}
+#ruleDetail .ruleField :is(select,input,textarea){width:100%;color:var(--ink);font-size:14px}
+#ruleDetail textarea{font:14px/1.6 var(--ui);background:var(--base);padding:8px 12px;border:1px solid #314254;border-radius:6px;resize:vertical;min-height:70px}
+#ruleDetail textarea:focus{outline:1px solid var(--aqua)}
+#ruleDetail .ruleGrid .ruleActions{margin:5px 0 0}
+.ruleActions{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:8px 0}
+.ruleCheck{display:flex;gap:7px;align-items:center;font-size:13px;cursor:pointer;overflow-wrap:anywhere}
+.ruleCheck input{width:15px;height:15px;margin:0;flex:none;accent-color:var(--aqua)}
+.requires{display:grid;grid-template-columns:repeat(auto-fill,minmax(152px,1fr));gap:10px;max-height:190px;overflow:auto}
+.ruleCondition{display:grid;grid-template-columns:minmax(120px,1.6fr) minmax(100px,1fr) minmax(76px,1fr) auto;gap:8px;align-items:end;border-top:1px solid var(--line);padding-top:10px}
+.ruleCondition button{margin-bottom:13px}
+.ruleCode,.ruleInfo{padding:13px 16px;line-height:1.7;border-radius:6px;color:var(--aqua);background:#0b1621;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}
+.ruleCode{font-family:var(--code)}
+.ruleInfo{margin-top:16px}
+.ruleActions button{font-size:13px;color:var(--aqua)}
+#rulesDialog .removeRule{color:var(--red)}
+.rulesBottom{padding:12px 17px;display:flex;align-items:center;gap:9px;border-top:1px solid var(--line)}
+#ruleStatus{margin-right:auto;line-height:1.5;max-height:88px;overflow:auto;font-size:13px;overflow-wrap:anywhere}
+@media(max-width:780px){
+ .rulesBody{grid-template-columns:180px minmax(0,1fr)}
+ #ruleTypes button{min-width:0;padding:4px}
+ #ruleDetail{padding:17px 15px}
+ .ruleCondition,.ruleGrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:0 9px}
+ .ruleActions{gap:10px}
+}
+@media(max-width:590px){
+ .rulesShell{height:92dvh}
+ #rulesDialog .head{padding:5px 12px;min-height:42px}
+ #rulesPath{display:none}
+ .rulesBody{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}
+ .ruleIndex{border-bottom:1px solid var(--line);border-right:0}
+ #ruleTypes,#ruleItems{display:flex;flex:0 0 auto;padding:5px 9px;gap:5px}
+ #ruleItems:empty{display:none}
+ .ruleItem{display:inline-flex;width:auto;white-space:nowrap;margin-bottom:0;gap:6px;padding:7px 9px}
+ #addItem{padding:5px 10px}
+ #addItem label{display:none}
+ .rulesBottom{display:grid;grid-template-columns:1fr 1fr;padding:8px 12px}
+ #ruleStatus{grid-column:1/-1;max-height:58px}
+ #ruleStatus:empty{display:none}
+ #ruleDetail .ruleGrid .ruleActions{margin:0 0 12px}
+ .ruleGrid{grid-template-columns:minmax(0,1fr)}
+}

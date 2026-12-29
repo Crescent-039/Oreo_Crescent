@@ -37,20 +37,20 @@ footer{margin-top:48px;font-size:.82em;text-align:right}
 @media(max-width:900px){main{display:block;max-width:780px;padding:22px 14px 72px}aside{position:static;margin-bottom:2rem;max-height:none}aside a{display:inline-flex;margin-right:18px;border:0;padding:3px 0;gap:6px}aside b{margin-bottom:6px}h1{font-size:1.85rem}td,th{padding:9px}}
 @media print{main{display:block;padding:0;width:auto}aside,footer{display:none}body{background:white}h2,h3{break-after:avoid}tr{break-inside:avoid}pre{background:none}pre code,th{color:#192e35}}
 </style></head>
-<body id="top"><main><aside><div class="logo">Oreo</div><b>剧情排练台 · 创作手册</b><a href="#s1"><i>01</i>第一次排练</a><a href="#s2"><i>02</i>三种起点</a><a href="#s3"><i>03</i>工程放在哪里</a><a href="#s4"><i>04</i>保存、重载与回退</a><a href="#s5"><i>05</i>排练台怎么用</a><a href="#s6"><i>06</i>从一段 Lua 开始</a><a href="#s7"><i>07</i>Lua 指令速查</a><a href="#s8"><i>08</i>发行和验收</a></aside>
+<body id="top"><main><aside><div class="logo">Oreo</div><b>剧情排练台 · 创作手册</b><a href="#s1"><i>01</i>第一次排练</a><a href="#s2"><i>02</i>四种起点</a><a href="#s3"><i>03</i>工程放在哪里</a><a href="#s4"><i>04</i>保存、重载与回退</a><a href="#s5"><i>05</i>排练台怎么用</a><a href="#s6"><i>06</i>从一段 Lua 开始</a><a href="#s7"><i>07</i>Lua 指令速查</a><a href="#s8"><i>08</i>让上一关改变下一关</a><a href="#s9"><i>09</i>大型战役的分工方式</a><a href="#s10"><i>10</i>全战役测试</a><a href="#s11"><i>11</i>发行和验收</a></aside>
 <article><h1>Oreo 剧情排练台</h1>
 <p>从一段通讯开始，走到能存进度、能解锁下一关的战役。日常创作只用改工程里的 JSON、Lua、地图和素材。随包的 Oreo 与 OreoStudio 已包含排练接口，不需要另外安装 Rust 或 Python。</p>
 <h2 id="s1">第一次排练</h2>
 <ol>
 <li>将工具包完整解压到可写目录。检查 <code>config.toml</code> 中的 <code>ra2_dir</code> 是否指向本机原版《尤里的复仇》数据。路径建议用正斜杠。工具包不含零售游戏数据。</li>
 <li>双击 <code>00-启动排练台.cmd</code>，保持启动窗口开启。浏览器只连接本机。若浏览器没有自动弹出，复制窗口打印的本机地址。关闭服务后该地址失效。</li>
-<li>选择 <strong>零号回声 · Storywatch</strong>，把排练入口改成 <strong>第一次抉择 · 点灯或静默</strong>。搜索 <code>route</code>，点击该节点左侧的圆点，再点 <strong>从源文件启动</strong>。</li>
+<li>默认工程为 <strong>PolarChronicle</strong>。在第一关 <strong>十七站的来电</strong>，把排练入口改成 <strong>第一次抉择 · 点灯或静默</strong>。搜索 <code>route</code>，点击该节点左侧的圆点，再点 <strong>从源文件启动</strong>。</li>
 <li>命中断点后点 <strong>一帧</strong>，在 <strong>场景检查点</strong> 保存到 01。选择第一条回复，观察后续剧情。还原 01 后选第二条，比较不同的路线和目标。</li>
 <li>选中一个节点，点 <strong>编辑文本</strong>。只改台词，按 <strong>Ctrl+S</strong>。回到排练页检查字幕，暂停时游戏帧号应保持原值。需要找别的节点时点 <strong>定位当前</strong> 回到正在播放的位置。</li>
 <li>到 <strong>战场</strong> 页，必要时先 <strong>停播当前通话</strong>。执行 <code>approach</code> 观察风雪、镜头、北门喊话与变量 <code>parallelDone</code>。结束后点 <strong>退出</strong>，关闭本机服务和它启动的这一局。</li>
 </ol>
 <p>排练始终静音，使用独立的单机临时目录，不读写正式战役档位。F8 暂停或继续，F10 前进一个逻辑帧。快捷键在排练台页面获得焦点时生效。要试听配音，请使用剧情工坊的试听功能或有声战役入口。</p>
-<h2 id="s2">三种起点</h2>
+<h2 id="s2">四种起点</h2>
 <div class="wide"><table>
 <thead>
 <tr>
@@ -59,11 +59,15 @@ footer{margin-top:48px;font-size:.82em;text-align:right}
 </tr>
 </thead>
 <tbody><tr>
-<td><code>Storywatch</code> · 零号回声</td>
+<td><code>PolarChronicle</code> · 零号回声</td>
+<td>三关两卷。沿用十七站，接入通用脚本、跨关车队与救援结果，最终依次判定三个结局。首关有中文配音，后两关使用文字演出。</td>
+</tr>
+<tr>
+<td><code>Storywatch</code> · 十七站原型</td>
 <td>看完整的南极第十七站开局、两次抉择、车队、医生支线、战斗与胜负。使用专用守站逻辑。</td>
 </tr>
 <tr>
-<td><code>first-call</code> · 冰原呼叫</td>
+<td><code>first-call</code> · 第一次呼叫</td>
 <td>学通用脚本战役。先看 <code>Missions/first/mission.lua</code>，再看 <code>chapter.json</code>。第一关的两条回复和对白在 <code>Plugins/Radio/game.json</code>。</td>
 </tr>
 <tr>
@@ -72,18 +76,25 @@ footer{margin-top:48px;font-size:.82em;text-align:right}
 </tr>
 </tbody></table></div>
 <p><strong>自己开新战役</strong>。排练结束后点右上角 <strong>＋ 新建</strong>，选择 <strong>独立战役</strong>。填入战役名称和唯一的英文编号，例如 <code>polar-night</code>。工具会在 <code>Mods</code> 下建立独立目录，生成可通关的第一关，沿用示例地图和两位角色。使用新编号，避免与现有战役进度混用。保留 <code>Mods/Storywatch</code> 作为模板来源。</p>
-<p><strong>再增加一关</strong>。再次点 <strong>＋ 新建</strong>，改选 <strong>为当前战役增加一关</strong>。选前置关卡，填写关名和编号，例如 <code>east</code>。工具会更新战役目录和战场编排，打开 <code>Missions/east/mission.lua</code>。新关使用前置关卡的地图，默认播完一句话再等一秒就胜利，便于先验证解锁。正式发布前务必替换示例胜利条件。需要独立地图时，把地图放在新关目录，命名为 <code>map.map</code>。多前置条件可在剧情工坊调整。</p>
-<p><strong>两个编辑入口</strong>。剧情工坊负责共享节点、角色、目标、地图、战场编排和战役关系。请用「打开工程」选中相同的 <code>Mods/工程名</code>。排练台的「源文件」页可以编辑现有 JSON 和 Lua，包括各关的独立文件。新关和分关文件由排练台组装，独立剧情工坊里的内置样例和 JSON 副本不含整套外部脚本。换工程或添加关卡后，请在工坊重新打开该目录。手动增加的文件可用外部编辑器保存为 UTF-8。</p>
+<p><strong>再增加一关</strong>。再次点 <strong>＋ 新建</strong>，改选 <strong>为当前战役增加一关</strong>。选前置关卡，填写关名和编号，例如 <code>east</code>。工具会更新战役目录和战场编排，打开 <code>Missions/east/mission.lua</code>。新关使用前置关卡的地图，默认播完一句话再等一秒就胜利，便于先验证解锁。正式发布前务必替换示例胜利条件。需要独立地图时，把地图放在新关目录，命名为 <code>map.map</code>。卷名可自定。多前置条件在「战役 → 关卡与结局」调整。要在终章后续写，请先取消该关的终章设置并调整结局。</p>
+<p><strong>编辑和试读</strong>。在排练台的「战役」页修改解锁关系、变量、结局、角色和测试方案。「源文件」可改各关 JSON 与 Lua。切换关卡后点「本关试读」，用分支图、战场编排和对白试读查看本关组装结果。试读页只导出临时 JSON 副本，改动不会写回源文件。保存源文件后刷新试读页。独立的 02 剧情工坊适合维护共享插件和旧工程，打开目录时请选择相同的 <code>Mods/工程名</code>。手动增加的文件用 UTF-8 保存。</p>
 <h2 id="s3">工程放在哪里</h2>
 <pre><code class="language-text">Mods/polar-night/
   Story.json                 组装版本、共享模块顺序和默认玩法
   flow.json                  战役编号、顺序、难度、地图、奖励、解锁关系
+  QA.json                    难度、帧数、分支预算和异常场景
+  Library/characters.json    跨关角色表
+  Library/Media/             全战役可用的媒体
   Shared/common.lua          可复用的剧情段落
   Maps/polar.map             共享地图
   Plugins/                   Radio、Goals、Tactics、Beacon 四个常驻插件
   Missions/east/
     chapter.json             开场、排练预设、地点、编队、镜头与环境
     mission.lua              这关的剧情和胜负逻辑
+    radio.json               可选的独立对白配置
+    goals.json               可选的独立目标表
+    tactics.json             可选的独立战场编排
+    Media/                   本关专用媒体
     dialogue.json            本关新增的对白与选择节点
     timeline.json            按本关对白编号索引的分镜和天气
     events.json              本关的附加事件
@@ -97,7 +108,7 @@ footer{margin-top:48px;font-size:.82em;text-align:right}
 <li><code>Story.json</code> 可以写成 <code>{&quot;schema&quot;:1,&quot;defaultMode&quot;:&quot;script&quot;,&quot;shared&quot;:[&quot;common.lua&quot;]}</code>。声明的文件从 <code>Shared</code> 加载，按顺序注册，然后只运行选定关卡的模块。每个文件有自己的局部作用域，通过 <code>Story.scene</code> 共享命名段落。无需 <code>require</code> 或访问磁盘。</li>
 <li><code>script</code> 使用通用脚本。默认取第一位人类玩家，以找到的敌方单位所属阵营作为对手。可用 <code>enemyType</code> 指明用于选敌的单位类型。需要敌军增援或失败结算时，请在地图上放置可匹配的敌方单位。</li>
 <li><code>station</code> 使用十七站专用玩法，依赖这张地图的指挥部、车队和路径点。保留该模式可继续使用旧的示例，独立项目推荐 <code>script</code>。</li>
-<li><code>Plugins/Radio/game.json</code> 的节点全卷共享。关卡的 <code>dialogue.json</code> 在组装时追加，不能覆盖重名节点。建议以关卡编号加点号开头，如 <code>east.intro</code>。只写一条普通对白且不写 <code>next</code> 时，会自动接到一个结束节点。保持编号稳定，改台词无需改连接。</li>
+<li><code>Plugins/Radio/game.json</code> 的节点默认由所有关卡共享。关卡的 <code>dialogue.json</code> 在组装时追加，不能覆盖重名节点。建议以关卡编号加点号开头，如 <code>east.intro</code>。只写一条普通对白且不写 <code>next</code> 时，会自动接到一个结束节点。保持编号稳定，改台词无需改连接。</li>
 <li><code>timeline.json</code> 只引用本关新增的对白。共享节点的镜头请直接在剧情工坊里编辑。<code>events</code>、<code>actors</code>、<code>actions</code>、<code>marks</code> 与工坊中同关配置相加，同类编号不能重名。空表分别用 <code>[]</code> 或 <code>{}</code>，以模板为准。</li>
 </ul>
 <h2 id="s4">保存、重载与回退</h2>
@@ -122,7 +133,7 @@ footer{margin-top:48px;font-size:.82em;text-align:right}
 </tr>
 <tr>
 <td>其他关卡或解锁表</td>
-<td>用「检查全卷」检查全书，切换到目标关卡排练。正式菜单、结算和进度需要重新导出。</td>
+<td>用「预检」检查整个工程，切换到目标关卡排练。正式菜单、结算和进度需要重新导出。</td>
 </tr>
 </tbody></table></div>
 <p>内置编辑器使用 <strong>检查并保存</strong>。注册失败的改动保留在编辑框，磁盘保留上一版。已保存的源文件即使不能热替换，也会保留供下次开局使用。使用外部编辑器时，排练台等待文件写入稳定后再检查，发现错误会继续运行上个可用版本。批量改动多个文件时，可以先取消「保存即重载」，全部保存后再点「重载」。</p>
@@ -336,23 +347,173 @@ end)
 end)
 </code></pre>
 <p><code>resupply</code> 演示了编队。地点取自地图路径点，<code>north</code> 是 4，<code>road</code> 是 21。组内每一项代表一个单位，例如 <code>{&quot;side&quot;:&quot;us&quot;,&quot;type&quot;:&quot;LTNK&quot;,&quot;at&quot;:&quot;north&quot;}</code>。阵营可用 <code>us</code> 或 <code>enemy</code>。可选的 <code>role</code> 将生成的单位绑定到已有演员。实际单位是否生成、能否到达，需要在目标地图上验证。</p>
-<h2 id="s8">发行和验收</h2>
+<h2 id="s8">让上一关改变下一关</h2>
+<p>第一次可以在「战役」切到 <strong>静默走廊</strong>，把「跨关变量」里的「抵达十七站的车辆」分别设为 2 和 3，先关闭再打开「林医生抵达」。每次点 <strong>应用到本关排练</strong> 并重新开场，对比车队和医生的对话。点「恢复预设」可回到 <code>chapter.json</code> 的 <code>previewStory</code>。这里设置的是排练起点，实际游玩取自当前档位。</p>
+<h3>定义变量和结局</h3>
+<p>点「定义变量」添加变量。在「关卡与结局」指定前置关、卷名和条件，预览判定顺序。下例是可合并到 <code>flow.json</code> 的 <code>story</code> 字段片段，完整示例见 <code>Mods/PolarChronicle/flow.json</code>。</p>
+<pre><code class="language-json">{
+  &quot;story&quot;: {
+    &quot;variables&quot;: {
+      &quot;doctorSaved&quot;: {&quot;title&quot;:&quot;林医生抵达&quot;,&quot;default&quot;:false},
+      &quot;survivors&quot;: {&quot;title&quot;:&quot;通过走廊的车辆&quot;,&quot;default&quot;:0,&quot;min&quot;:0,&quot;max&quot;:3}
+    },
+    &quot;endings&quot;: [
+      {&quot;id&quot;:&quot;rescue&quot;,&quot;title&quot;:&quot;全员撤离&quot;,&quot;when&quot;:[
+        {&quot;key&quot;:&quot;doctorSaved&quot;,&quot;value&quot;:true},
+        {&quot;key&quot;:&quot;survivors&quot;,&quot;op&quot;:&quot;ge&quot;,&quot;value&quot;:3}
+      ]},
+      {&quot;id&quot;:&quot;home&quot;,&quot;title&quot;:&quot;归航&quot;}
+    ]
+  }
+}
+</code></pre>
+<ul>
+<li>最多 64 个变量。键名以英文字母开头，由英文字母、数字或下划线组成，最长 32 位。布尔变量写 <code>true</code> 或 <code>false</code>，整数范围限于负一百万到一百万。建议直接给出上下界。</li>
+<li>每关省略 <code>requires</code> 时默认要求上一关。<code>[]</code> 可另开起点。非空列表只能写已经排在前面的关卡，列表内所有关卡都要通关。附加 <code>when</code> 条件也要全部满足。默认用 <code>eq</code> 相等，<code>ne</code> 表示不等。整数还支持 <code>ge</code> 大于等于、<code>gt</code> 大于、<code>le</code> 小于等于和 <code>lt</code> 小于。</li>
+<li>例子中第三关的关卡条目有 <code>&quot;requires&quot;:[&quot;relay&quot;],&quot;when&quot;:[{&quot;key&quot;:&quot;survivors&quot;,&quot;op&quot;:&quot;ge&quot;,&quot;value&quot;:1}],&quot;hidden&quot;:true,&quot;finale&quot;:true</code>。未解锁时隐藏。首胜后终止这一条路线，允许重演已完成的关卡。分支相互排斥时，要为每条可行路线设置终章，避免无法通关。</li>
+<li>完成终章或全部关卡后，按顺序选取首个符合条件的结局。最多 32 个，最后一个为无条件兜底。把较严格的条件排在前面。</li>
+</ul>
+<h3>在脚本里接续部队和科技</h3>
+<pre><code class="language-lua">Story.scene(&quot;transfer&quot;, function()
+    Campaign.deploy(&quot;trucks&quot;,&quot;fleet&quot;)
+    Story.move(&quot;fleet&quot;,&quot;shelter&quot;)
+    Story.frames(120)
+    Campaign.keep(&quot;survivors&quot;,&quot;fleet&quot;)
+end)
+</code></pre>
+<p>先在 <code>chapter.json</code> 中配置 <code>groups.fleet</code> 和 <code>locations.shelter</code>。上例按 <code>trucks</code> 从编队模板中依次生成单位，120 帧后把编队存活数写入 <code>survivors</code>。这只演示人数继承。需要按实际抵达数结算时，可参考第二关的 <code>Campaign.set(&quot;survivors&quot;,Story.parked)</code>，它在执行时才统计停进西库的存活车辆。跨关时重新生成单位，不传递前一张地图的单位编号、血量或命令队列。</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Lua 接口</th>
+<th>在什么时候用</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>Campaign.has(key)</code>、<code>Campaign.initial(key)</code></td>
+<td>检查是否声明、读取本关入场值。布尔值为假也会保留。</td>
+</tr>
+<tr>
+<td><code>Campaign.get(key)</code>、<code>Campaign.replaying()</code></td>
+<td>读取当前值、判断是否重演。譬如第三关按 <code>decoder</code> 决定是否调来装甲支援。</td>
+</tr>
+<tr>
+<td><code>Campaign.set(key,value)</code>、<code>Campaign.add(key,n)</code></td>
+<td>按声明类型赋值、给整数加减。在段落内按时间线执行。超出上下界会报错。</td>
+</tr>
+<tr>
+<td><code>Campaign.set(&quot;evacuated&quot;,function() return Story.alive(&quot;fleet&quot;) end)</code></td>
+<td>延迟到指令执行时取值。直接传入 <code>Story.alive(&quot;fleet&quot;)</code> 会在编排该段落时取值。</td>
+</tr>
+</tbody></table></div>
+<p><strong>进度规则</strong>。只在正式战役验证本关首次胜利后写入变量、解锁和奖励。失败、退出和重演都不能改写这条剧情记录。重演从该关首次进入时的剧情变量起步，当前装备等其他进度仍可能不同。要改写早先的决定，请使用新档位或重置进度。玩家进度按战役包摘要、战役编号、赛季和档位隔离。重新发布产生不同摘要时不会自动迁移旧档，保留旧包可继续原进度。</p>
+<h2 id="s9">大型战役的分工方式</h2>
+<p>把「战役」目录按卷筛选。每关的对白、战场脚本和素材都可单独维护。推荐先从 <code>Missions/relay</code> 复制文件结构，用「＋ 新建」生成新编号，再替换具体内容。</p>
+<h3>独立一关</h3>
+<p>在该关文件夹里放入 <code>radio.json</code>，关闭默认继承。下面的 <code>ice</code> 必须是这关 <code>dialogue.json</code> 中的真实节点。<code>characters</code> 用于补入没有直接发言但需要保留的角色。</p>
+<pre><code class="language-json">{
+  &quot;inheritNodes&quot;: false,
+  &quot;inheritBubbles&quot;: false,
+  &quot;start&quot;: &quot;ice&quot;,
+  &quot;characters&quot;: [&quot;lu&quot;,&quot;qi&quot;],
+  &quot;flags&quot;: {&quot;grid&quot;:0},
+  &quot;skies&quot;: {},
+  &quot;bubbles&quot;: []
+}
+</code></pre>
+<ul>
+<li><code>goals.json</code> 直接写目标插件的 <code>hud</code> 内容。<code>tactics.json</code> 写 <code>sheet</code>、<code>cast</code>、<code>tracks</code>、<code>events</code>，分别定义本关标记和入口、演员、动作组和事件。此后仍会合入本关的额外事件、演员、动作组和标记。</li>
+<li><code>Story.json</code> 的 <code>shared</code> 列出所有关卡都需要的公共脚本。只供部分关卡使用的脚本仍放在 <code>Shared</code>，在相应关卡的 <code>chapter.json</code> 填 <code>&quot;shared&quot;:[&quot;IceRoad.lua&quot;]</code>。脚本按声明顺序装入。修改这类共享逻辑只影响引用它的关卡。</li>
+<li>「角色库」写入 <code>Library/characters.json</code>，最多登记 512 人。工具会按台词中的 <code>who</code> 和 <code>characters</code> 把角色选入本关。姓名、职务、颜色可以复用，<code>radio.json</code> 的 <code>cast</code> 可以在本关覆盖。头像选 <code>image</code> 指向 PNG 文件名，或用 <code>portrait</code> 绑定现有控件。两者选其一。</li>
+<li>图片、声音和过滤器统一按文件名引用。同名文件优先使用 <code>Missions/关卡/Media</code>，其次 <code>Library/Media</code>，最后才是工程根目录。目录内平铺文件，名称用英文字母、数字、点、短横线或下划线。工具识别带引号的 WAV、PNG、OGG、Opus、WebP 和 WGSL 文件名。动态拼出的文件名请在 <code>radio.json</code> 的 <code>include</code> 手动列出。全局保留的文件放到 <code>Story.json</code> 的 <code>include</code>。</li>
+<li>「资源检查」列出引用情况和未使用项。动态路径或条件装载可能无法从文本推断，先核实再删，排练台不会清理源文件。</li>
+</ul>
+<h3>按关打包</h3>
+<p>多关工程组装为一个分关战役包。进入关卡时按需载入，重复的地图与媒体只保存一次。首次导出会逐关验证，重复导出按内容校验 <code>StudioOutput/StoryCache</code> 里的缓存，最后校验整个包。改变共用的脚本、配置或编译器，可能需要重建多关。删除缓存不会丢失源文件。</p>
+<p>播放器保留旧版包的读取能力。新格式需要匹配的 Oreo 与 OreoStudio，请把本套程序和脚本作为一个版本使用。给玩家发包时保留必要的游戏配置和过滤器，创作源工程和开发工具请另存。</p>
+<h2 id="s10">全战役测试</h2>
 <ol>
-<li>保存全部源文件，执行 <strong>检查全卷</strong>。每一关分别注册一次，再检查合成后的正式版。此步骤能发现语法、注册、分镜和多数引用问题。仍需实际测试地图、胜负、时间和所有分支。</li>
+<li>结束当前排练，保存源文件。点 <strong>预检</strong>。在「战役 → 测试方案」选难度、对局预算和跳读对照方式。第一次可选「第一次呼叫」小工程熟悉流程。</li>
+<li>点 <strong>全战役测试</strong>。排练台按开始时的源文件快照打包，隐藏窗口、静音，用独立测试档位从头玩。它读取实际出现的选项，走完一条路线后回到新档尝试其他选择和已解锁关卡。逐关重开战役管理程序，检查存盘后的变量、通关记录、解锁和奖励。</li>
+<li>选择「本场后停止」可中断后续测试。发现错误、达到预算、存在未覆盖分支或人工停止，都不会声称全部通过。报告写在 <code>StudioOutput/StoryQA/Reports/批次/</code>。可离线打开 <code>report.html</code>，每场详细记录在 <code>matches</code> 下。</li>
+<li>点击问题回到相应关卡和源文件，查看节点与行号。修复后从「过往测试记录」读取同工程最近 50 份报告之一，选「按场次复测」。复测会用当前源文件从路线起点重新执行到指定场次。改过脚本后需核对差异，其他路线仍应重新全测。</li>
+</ol>
+<h3>设置测试方案</h3>
+<p><code>QA.json</code> 可以只写需要的字段。下面的示例适用于《零号回声》，覆盖主线、跳读、重演、退出和指挥部被提前摧毁。完整示例另含极夜失败及重试。</p>
+<pre><code class="language-json">{
+  &quot;schema&quot;: 1,
+  &quot;difficulty&quot;: &quot;story&quot;,
+  &quot;maxRuns&quot;: 64,
+  &quot;frames&quot;: 3100,
+  &quot;compareSkip&quot;: &quot;all&quot;,
+  &quot;replay&quot;: true,
+  &quot;checkpoints&quot;: true,
+  &quot;stages&quot;: {&quot;station&quot;:{&quot;checkpoint&quot;:250,&quot;repeatFrames&quot;:52}},
+  &quot;cases&quot;: [
+    {&quot;title&quot;:&quot;退出不结算&quot;,&quot;steps&quot;:[
+      {&quot;stage&quot;:&quot;station&quot;,&quot;frames&quot;:32,&quot;outcome&quot;:&quot;quit&quot;,&quot;story&quot;:{&quot;trucks&quot;:0}}
+    ]}
+  ],
+  &quot;incidents&quot;: [
+    {&quot;stage&quot;:&quot;station&quot;,&quot;node&quot;:&quot;route&quot;,&quot;choice&quot;:1,&quot;actor&quot;:&quot;hq&quot;,&quot;expect&quot;:&quot;lost&quot;,&quot;frames&quot;:480}
+  ]
+}
+</code></pre>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>字段</th>
+<th>作用</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>maxRuns</code>、<code>frames</code></td>
+<td>最多 1024 场正式包测试，每场 15 至 18000 逻辑帧。可在 <code>stages</code> 按关覆盖帧数。选择数量多时，先用短路线找问题。</td>
+</tr>
+<tr>
+<td><code>delay</code>、<code>advance</code></td>
+<td>对话操作间隔 2 至 120 帧。默认 15 帧并自动继续。关闭自动继续可检查依赖计时器的场景。</td>
+</tr>
+<tr>
+<td><code>compareSkip</code></td>
+<td><code>true</code> 对照第一条成功路线，<code>&quot;all&quot;</code> 对照每条成功路线，<code>false</code> 关闭。比较实际选项、剧情值、奖励和结局，播放时长可以不同。</td>
+</tr>
+<tr>
+<td><code>replay</code></td>
+<td>重演第一条成功路线的第一关，有可选回复时尝试改选，验证已保存的记录不被改写。</td>
+</tr>
+<tr>
+<td><code>cases</code></td>
+<td>逐步指定关卡、<code>answers</code>、难度、预期结果或部分变量。答案按选项出现的顺序从 1 起算。精确帧输入 <code>inputs</code> 不能和 <code>answers</code> 或跳读混用。</td>
+</tr>
+<tr>
+<td><code>checkpoints</code></td>
+<td>单独在排练环境保存战斗中间状态，推进、还原并再次推进，比较剧情、目标和所监控的战场字段。<code>checkpoint</code> 指保存帧，<code>repeatFrames</code> 指前进帧数。</td>
+</tr>
+<tr>
+<td><code>incidents</code></td>
+<td>在独立排练中模拟指定演员提前阵亡，检查能否进入预期后备节点。写明演员、起始节点和预期结果。</td>
+</tr>
+</tbody></table></div>
+<p>自动探索限于能被实际触发的对话和关卡选择。涉及带队绕路、限时站位或特定战斗操作时，补充用例或安排人工试玩。静态检查能找出明确的断链、丢失素材、目标和部分可疑信号，动态拼接名称仍要手动核实。检查点对照只覆盖所记录的字段。画面、配音、节奏、难度和平衡性请单独验收。</p>
+<h2 id="s11">发行和验收</h2>
+<ol>
+<li>保存全部源文件，执行 <strong>预检</strong>。检查各关的注册、分镜、依赖、目标和脚本引用。先修复错误，再用 <strong>全战役测试</strong> 验证游戏内行为。</li>
 <li>点 <strong>导出战役包</strong>。结果保存在 <code>Builds/工程名-摘要.oreopak</code>。摘要和完整路径会显示在界面里。导出不包含排练插件、源目录结构和断点。不会替换 <code>Campaigns/PolarEcho.oreopak</code>。</li>
-<li>从工具包根目录的 PowerShell 运行下面最后一行，将路径替换成实际生成的文件。前两行分别展示命令行检查和导出。不需要建立 Rust 工程。</li>
+<li>从工具包根目录的 PowerShell 运行下面最后一行，将路径替换成实际生成的文件。前三行分别示范检查、导出和运行全战役测试。不需要建立 Rust 工程。</li>
 </ol>
 <pre><code class="language-powershell">.\Tools\runtime\python.exe -I -S -B .\Tools\live\rehearse.py --project first-call --check
 .\Tools\runtime\python.exe -I -S -B .\Tools\live\rehearse.py --project first-call --export
+.\Tools\runtime\python.exe -I -S -B .\Tools\live\rehearse.py --project PolarChronicle --test-campaign
 .\OreoStudio.exe --campaign &quot;.\Builds\实际文件名.oreopak&quot; --game &quot;.\Oreo.exe&quot;
 </code></pre>
 <ol start="4">
 <li>回到战役菜单，从头验证正常播放、长按 Esc 跳过、限时不操作、失败重试、不同选项、下一关解锁、重开进度和首次通关奖励。把 <code>Mods/工程名</code> 全目录留作源工程，发布文件和源工程分别备份。</li>
 </ol>
-<p><strong>现有快捷入口</strong>。01 和 05 运行随包的《零号回声》，分别为有声和静音。02 是离线剧情工坊。03 和 06 对 Storywatch 重新组装并试玩或导出。07 和 08 对双线模板做同样操作。04 是原生工坊入口，仅查看基础插件，含分关 Lua 的工程请从 00 排练和导出。</p>
+<p><strong>现有快捷入口</strong>。01 和 05 运行随包的《零号回声》，分别为有声和静音。02 是离线剧情工坊。03 和 06 对 PolarChronicle 重新组装并试玩或导出。07 和 08 对双线模板做同样操作。04 是原生工坊入口，仅查看基础插件，含分关 Lua 的工程请从 00 排练和导出。09 在后台静音执行 PolarChronicle 的测试方案，完成后在窗口中打印报告位置。</p>
 <h3>容量和适用范围</h3>
 <ul>
-<li>一卷最多 128 关，16 种难度，512 个剧本节点，256 个指令镜头预设。按组合后的总数计算。每个插件的 Lua 或 JSON 文件还受 256 KiB 的组装上限和原生 SDK 限制。大型战役建议按卷拆分，尽量复用共享脚本。</li>
+<li>一部战役共用 128 关和 16 种难度的上限。卷名用来组织目录。每关组装后最多 512 个剧本节点、12 位对白角色和 256 个指令镜头预设。各插件的 Lua 或 JSON 文件仍有 256 KiB 上限。单关最多 2048 个文件，合计 512 MiB。</li>
 <li>每关最多追加到 96 个事件、32 个演员、32 个动作组、24 个战场标记。排练入口最多 64 个，每个最多 32 步。可监视变量最多 96 个，信号最多 128 个。</li>
 <li>脚本最多同时运行 16 个任务，排队 48 项，每帧最多推进 24 条新指令。每条序列最多 128 步，每次并行最多 8 条支路，嵌套最多 6 层。避免无限互相启动的段落。给等待加超时，为失败和跳过分别安排收尾。</li>
 <li>当前工具面向四个示例插件接口和单人战役。地图数据、Lua、对白、镜头、分支、目标和已支持的素材可以独立制作。新增底层渲染能力、引擎动作或 SDK 没有开放的模拟状态，仍需扩展引擎。排练接口不在正常游戏、联机或回放中启用。</li>

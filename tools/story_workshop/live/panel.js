@@ -89,6 +89,7 @@ async function pull(force=false){
     }
     if(oldSession!==state.session){oldSession=state.session;follow=true;}
     refresh(changed);
+    refreshCampaign(changed);
   }catch(e){
     if(which!==pollCount||closed)return;
     offline=true;label('status','连接中断');$('status').className='badge error';
@@ -423,6 +424,7 @@ function switchTab(name,autoLoad=true){
     const path='Missions/'+meta.stage+'/mission.lua';
     loadFile((state.files||[]).includes(path)?path:state.files?.[0]);
   }
+  if(name==='campaign'){refreshCampaign();loadCampaign();}
   if(name==='history')logs();
   if(name==='battle')renderBattle();
 }
@@ -437,7 +439,7 @@ function start(entry=null){
 }
 function chooseNew(){
   const add=$('newKind').value==='stage';
-  $('previousLine').hidden=!add;$('stageHint').hidden=!add;$('bookHint').hidden=add;
+  $('volumeLine').hidden=!add;$('previousLine').hidden=!add;$('stageHint').hidden=!add;$('bookHint').hidden=add;
   label('newTitleLabel',add?'关卡名称':'战役标题');
   label('newIdLabel',add?'本关目录与关卡 ID':'独立工程目录与战役 ID');
   $('newId').maxLength=add?24:32;$('newId').placeholder=add?'如　east-gate':'如　polar-night';
@@ -446,6 +448,7 @@ function chooseNew(){
 $('newKind').onchange=chooseNew;
 $('create').onclick=()=>{
   if(!confirmDraft())return;
+  $('volumeInput').value='';
   setOptions('previous',meta.stages||[],meta.stage);
   $('newKind').options[1].disabled=!meta.stage||(meta.stages||[]).length>=128;
   $('newKind').value='book';chooseNew();$('newBook').showModal();
@@ -454,7 +457,7 @@ $('cancelCreate').onclick=()=>$('newBook').close();
 $('confirmCreate').onclick=async()=>{
   const add=$('newKind').value==='stage',id=$('newId').value.trim(),title=$('newTitle').value.trim();
   $('confirmCreate').disabled=true;
-  const result=add?await execute('chapter',{id,title,previous:$('previous').value},'检查全卷并添加关卡'):
+  const result=add?await execute('chapter',{id,title,previous:$('previous').value,volume:$('volumeInput').value.trim()},'检查全卷并添加关卡'):
     await execute('new',{project:id,title},'生成独立战役');
   $('confirmCreate').disabled=false;
   if(result){
@@ -495,7 +498,7 @@ $('export').onclick=()=>{
   if(dirty())return report('请先保存或放弃草稿，导出只读取已保存的源文件。',true);
   execute('export',{},'组装全卷并独立校验',()=>{
     const pkg=state.build;
-    label('pkgInfo',pkg.stages+' 关 · '+(pkg.bytes/1048576).toFixed(2)+' MiB · 不含排练插件');
+    label('pkgInfo',pkg.volumes+' 卷 · '+pkg.stages+' 关 · 复用 '+pkg.reused+' 关 · '+(pkg.bytes/1048576).toFixed(2)+' MiB · 不含排练插件');
     label('pkgPath',pkg.file);label('hashText','SHA-256　'+pkg.sha);label('copy','复制路径');$('published').showModal();
   });
 };
@@ -562,6 +565,7 @@ $('locate').onclick=()=>{
   else $('source').focus();
 };
 document.addEventListener('keydown',e=>{
+  if($('rulesDialog').open)return;
   if(e.ctrlKey&&e.key.toLowerCase()==='s'&&tab==='editor'){e.preventDefault();save();}
   if(!state.live||document.querySelector('dialog[open]'))return;
   if(e.key==='F8'||e.key==='F10'){e.preventDefault();if(!e.repeat)$(e.key==='F8'?'pause':'step').click();}
@@ -569,13 +573,264 @@ document.addEventListener('keydown',e=>{
 $('exit').onclick=async()=>{
   if(busy||!confirmDraft()||state.live&&!confirm('退出排练台将结束本局并关闭游戏，确定退出？'))return;
   try{
+    if(state.qa?.running&&!confirm('退出将于本场结束后停止测试，保留已有报告。继续吗？'))return;
     await api('exit');closed=true;
     label('status','已退出');label('notice','本机服务已停止，可以关闭本页。');
     each('button,select,input,textarea',e=>e.disabled=true);
   }catch(e){report(e.message,true);}
 };
-window.addEventListener('beforeunload',e=>{if(dirty()){e.preventDefault();e.returnValue='';}});
+window.addEventListener('beforeunload',e=>{if(dirty()||$('rulesDialog').open&&$('rulesDialog').dataset.changed==='1'){e.preventDefault();e.returnValue='';}});
 window.addEventListener('pagehide',()=>{
   if(!closed)fetch('call',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json','X-Story-Editor':'1'},body:JSON.stringify({action:'leave'})}).catch(()=>{});
 });
 (async function tick(){await pull();if(!closed)setTimeout(tick,offline?2000:document.hidden?2400:state.live?310:850);})();
+
+// Campaign tools. Keep the independent test job and the editable rehearsal apart.
+let catalog=null,catalogProject='',auditSerial=0,auditKey='',formKey='',qaKey='',shelfKey='';
+const yesNo=v=>typeof v==='boolean'?v?'是':'否':v;
+const chapterName=id=>(meta.stages||[]).find(([k])=>k===id)?.[1]||id;
+const showRule=tests=>(tests||[]).map(c=>(catalog?.variables?.[c.key]?.title||c.key)+' '+
+  ({ge:'≥',le:'≤',lt:'<',gt:'>',ne:'≠',eq:'='}[c.op||'eq']||'=')+' '+yesNo(c.value)).join(' 且 ');
+const canEdit=path=>Boolean(path&&state.files?.includes(path));
+function goSource(path,line=0,needle=''){
+  if(!canEdit(path))return report('请在工程目录检查 '+path,true);
+  switchTab('editor',false);loadFile(path,needle,line);
+}
+function bookSection(name){
+  each('#bookTabs button',b=>b.classList.toggle('chosen',b.dataset.section===name));
+  each('.bookSection',item=>item.hidden=item.id!==name);
+}
+function entry(title,sub,cls=''){
+  const row=node('div','bookRow '+cls);
+  row.append(node('strong','',title));
+  if(sub)row.append(node('div','hint',sub));
+  return row;
+}
+function issueLink(v){
+  const cls=v.severity==='error'?'bad':'warn';
+  const row=entry(v.message,[chapterName(v.stage),v.file,v.node,v.line?'第 '+v.line+' 行':''].filter(Boolean).join(' · '),cls);
+  if(canEdit(v.file))row.append(button('定位 ↗',()=>goSource(v.file,v.line,v.line>1?'':v.node),'light'));
+  return row;
+}
+function listChapters(){
+  const box=$('chapters'),pick=$('volumes').value;
+  box.replaceChildren();
+  for(const [i,s] of (catalog?.stages||[]).entries()){
+    if(pick&&pick!=='v'+s.volume)continue;
+    const btn=button('',()=>{
+      if(!state.live&&!busy&&s.stage!==meta.stage){
+        $('stage').value=s.stage;changeStage();
+      }
+    },'chapter'+(meta.stage===s.stage?' current':''),s.stage);
+    btn.disabled=!!state.live;
+    btn.append(node('span','ordinal',pad(i+1)));
+    const detail=node('div');
+    detail.append(node('strong','',s.title),node('div','hint',[s.volume,s.hidden?'隐藏关':'',s.finale?'终章':'',s.nodes+' 节点'].filter(Boolean).join(' · ')));
+    const req=[...(s.requires||[]).map(chapterName),showRule(s.when)].filter(Boolean);
+    if(req.length)detail.append(node('div','bookReq','解锁　'+req.join(' ＋ ')));
+    btn.append(detail);box.append(btn);
+  }
+  if(!box.childElementCount)box.append(empty('暂无可读取的关卡，请检查资源。'));
+}
+function listMemory(){
+  const here=chapterName(meta.stage)||'本关';
+  label('memoryTitle',here+' · 排练起始值');
+  const box=$('fields'),endings=$('endingRules');
+  const key=JSON.stringify([state.project,meta.stage,meta.story,meta.storyVariables]);
+  if(key!==formKey){
+    formKey=key;box.replaceChildren();
+    for(const [k,v] of Object.entries(meta.storyVariables||{})){
+      const row=node('label','bookVar'),head=node('div'),flag=typeof v.default==='boolean';
+      const val=meta.story?.[k]??v.default;
+      const field=node(flag?'select':'input');
+      head.append(node('strong','',v.title),node('div','hint',k));
+      if(flag)setOptions(field,[['true','是'],['false','否']],String(val));
+      else{
+        field.type='number';field.min=v.min??-1000000;field.max=v.max??1000000;
+        field.step='1';field.required=true;field.value=val;
+        field.title='整数　'+field.min+' 至 '+field.max;
+      }
+      field.dataset.variable=k;
+      field.setAttribute('aria-label',v.title);
+      row.append(head,field);box.append(row);
+    }
+    if(!box.childElementCount)box.append(empty('在 flow.json 的 story.variables 中声明可跨关保存的剧情值。'));
+  }
+  endings.replaceChildren();
+  for(const [i,e] of (catalog?.endings||[]).entries()){
+    const row=entry(pad(i+1)+'　'+e.title,showRule(e.when)||'其余情况');
+    row.append(button('查看规则 ↗',()=>goSource('flow.json',0,e.id),'light'));
+    endings.append(row);
+  }
+  if(!endings.childElementCount)endings.append(node('p','hint','未设置多结局，按关卡通关处理。'));
+}
+function listLibrary(){
+  const box=$('library'),people={...(catalog?.cast||{}),...meta.roles};
+  box.replaceChildren();
+  if(canEdit('Library/characters.json')){
+    box.append(button('编辑角色库',()=>editCampaign('cast'),'light editVariables'));
+  }
+  box.append(node('p','bookLead','本关 '+Object.keys(meta.roles||{}).length+' 位 · 每关最多 12 位'));
+  for(const [k,v] of Object.entries(people)){
+    const refs=catalog.stages.filter(s=>s.roles.includes(k)).map(s=>s.title);
+    const el=entry(v.name||k,[k,v.role,refs.length?refs.join('、'):'未使用'].filter(Boolean).join(' · '));
+    const path=catalog.cast?.[k]?'Library/characters.json':'Plugins/Radio/game.json';
+    if(canEdit(path))el.append(button('角色资料 ↗',()=>goSource(path,0,k),'light'));
+    box.append(el);
+  }
+  if(!Object.keys(people).length)box.append(empty('角色库为空。'));
+}
+function listInventory(){
+  const box=$('inventory'),c=catalog.counts||{},issues=catalog.issues||[];
+  box.replaceChildren(node('p','bookLead',issues.length?'检查信息 · '+issues.length:'静态检查未发现异常'));
+  for(const i of issues)box.append(issueLink(i));
+  box.append(node('p','bookLead','未使用 · '+(c.unused||0)));
+  for(const r of catalog.unused||[]){
+    const row=entry(r.name,r.type+(r.bytes?' · '+(r.bytes/1024).toFixed(1)+' KiB':''));
+    if(canEdit(r.file))row.append(button('定位 ↗',()=>goSource(r.file,0,r.name),'light'));
+    box.append(row);
+  }
+  box.append(node('p','bookLead','已引用素材 · '+(c.media||0)));
+  for(const [file,stages] of Object.entries(catalog.used||{}))box.append(entry(file,stages.map(chapterName).join('、')));
+  for(const r of catalog.stages||[])if(r.filters?.length)box.append(entry(r.filters.join('、'),r.title+' · 外部滤镜'));
+  if((c.unused||0)>120||(c.media||0)>100)box.append(node('p','hint','列表已截取，详见测试报告。'));
+}
+async function loadCampaign(force=false){
+  const key=state.project+'|'+state.version;
+  if(!state.project||(!force&&key===auditKey))return;
+  auditKey=key;
+  const which=++auditSerial;
+  if(catalogProject!==state.project){
+    catalog=null;catalogProject=state.project;
+    $('volumes').replaceChildren();delete $('volumes').dataset.list;
+    for(const id of ['chapters','library','inventory','endingRules'])$(id).replaceChildren();
+    bookSection('memory');
+  }
+  label('bookStats','正在读取工程…');
+  try{
+    const v=await api('audit');
+    if(which!==auditSerial||catalogProject!==state.project)return;
+    catalog=v;
+    const c=v.counts||{},problems=(v.issues||[]).filter(i=>i.severity==='error').length;
+    label('bookStats',problems?problems+' 处错误 · 请查看资源检查':
+      (c.volumes||1)+' 卷　'+(c.stages||0)+' 关　'+(c.nodes||0)+' 节点　'+(c.choices||0)+' 抉择');
+    setOptions('volumes',[['','全部卷册'],...(v.volumes||[]).map(x=>['v'+x,x||'未分卷'])]);
+    listChapters();listMemory();listLibrary();listInventory();
+    qaKey='';refreshCampaign();
+    if(problems)bookSection('inventory');
+  }catch(e){
+    if(which===auditSerial){auditKey='';label('bookStats','读取失败');report(e.message,true);}
+  }
+}
+
+function refreshCampaign(changed=false){
+  const t=state.qa||{},active=!!t.running;
+  $('testAll').disabled=active||state.live;
+  label('testAll',active?'测试中 · '+(t.count||0):'全战役测试');
+  for(const id of ['project','create'])$(id).disabled=active||state.live;
+  for(const id of ['check','export','start'])$(id).disabled=active;
+  const hasFields=Object.keys(meta.storyVariables||{}).length;
+  $('useStory').disabled=active||state.live||!hasFields;
+  $('resetStory').disabled=active||state.live||!hasFields;
+  if(tab!=='campaign')return;
+  if(changed)loadCampaign();
+  const historyKey=[state.project,t.id,active].join('|');
+  if(shelfKey!==historyKey){
+    shelfKey=historyKey;$('qaHistory').hidden=true;
+    if(!active&&state.project)readHistory(historyKey,t.id);
+  }
+  $('oldRun').hidden=active||!(t.count>40);
+  $('battleIndex').max=t.count||1;
+  $('retestIndex').disabled=state.live;
+  each('#fields [data-variable],#chapters .chapter',el=>el.disabled=!!state.live);
+  const status=t.stopping?'stopping':t.status||'ready';
+  const names={ready:'待测试',running:'后台运行',stopping:'即将停止',cancelled:'已停止',stopped:'已停止',passed:'通过',failed:'未通过',partial:'有遗漏'};
+  label('qaState',names[status]||status);
+  $('qaState').className='tag '+status;
+  label('qaMessage',t.message||'用独立测试档位静音运行，不改动玩家进度。');
+  const stats=t.coverage,summary=[];
+  if(t.id){
+    summary.push((t.passed||0)+' / '+t.count+' 场符合预期',t.routes+' 条完整路线');
+    if(active&&t.queued)summary.push('待测 '+t.queued+' 条');
+    if(stats)summary.push('选项 '+stats.verifiedChoices+' / '+stats.choices,stats.endings.length+' 种结局');
+  }
+  label('qaFacts',summary.join('　'));
+  $('qaLinks').hidden=!t.file||active;
+  $('halt').hidden=!active;$('halt').disabled=!!t.stopping;
+  $('editPlan').disabled=!canEdit('QA.json');
+  $('editPlan').title=$('editPlan').disabled?'未设置 QA.json，将使用默认方案':'编辑 QA.json';
+  const key=JSON.stringify([state.project,t.id,status,t.count,t.passed,t.checks,t.issues,t.recent?.at(-1),state.live]);
+  if(qaKey===key)return;
+  qaKey=key;
+  const rows=$('qaRows'),prior=rows.scrollTop;
+  rows.replaceChildren();
+  if(!t.id){
+    for(const [title,sub] of [
+      ['01　检查工程引用','依赖关系、剧情节点、信号、角色和素材。'],
+      ['02　从首关开始实测','按实际出现的选择探索路线，逐关重开检查进度。'],
+      ['03　核对关键结果','按方案复查跳读、重玩、读档、关键角色阵亡和自定义情境。']
+    ])rows.append(entry(title,sub));
+    rows.append(node('p','hint qaTip','点击上方「全战役测试」开始。测试使用已保存的工程快照，耗时取决于路线数量。'));
+  }
+  for(const i of t.issues||[])rows.append(issueLink(i));
+  for(const r of [...(t.checks||[])].reverse())rows.append(entry(
+    (r.kind==='save'?'存读档':'阵亡分支')+'　'+chapterName(r.stage),r.ok?'通过':r.error||'检查中…',r.ok?'good':r.error?'bad':''));
+  for(const r of [...(t.recent||[])].reverse()){
+    const end=catalog?.endings?.find(e=>e.id===r.ending)?.title||r.ending;
+    const line=[r.label,({won:'胜利',lost:'战败'})[r.outcome]||r.outcome||'进行中',r.frames?r.frames+' 帧':'',end].filter(Boolean).join(' · ');
+    const row=entry(pad(r.index)+'　'+chapterName(r.stage),line,r.ok?'good':r.error?'bad':'');
+    if(r.error)row.append(node('p','hint error',r.error));
+    const picks=Object.entries(r.choices||{}).map(([k,v])=>catalog?.stages?.find(s=>s.stage===r.stage)?.choices?.[k]?.[v-1]||k+' '+v);
+    if(picks.length)row.append(node('p','hint bookPicks',picks.join(' → ')));
+    if(Object.keys(r.story||{}).length){
+      const details=node('details');
+      details.append(node('summary','','结算变量'));
+      for(const [k,v] of Object.entries(r.story))details.append(node('div','hint',(meta.storyVariables?.[k]?.title||k)+'　'+yesNo(v)));
+      row.append(details);
+    }
+    if(!active&&!state.live)row.append(button('复测路线',()=>testCampaign(r.index),'light','在当前已保存的工程上，从首关重走本场路线'));
+    rows.append(row);
+  }
+  if(t.count>40)rows.append(node('p','hint qaTip','这里列出最近 40 场。完整记录见报告。'));
+  rows.scrollTop=prior;
+}
+async function testCampaign(index=null){
+  if(busy||state.live||state.qa?.running)return;
+  if(dirty())return report('请先保存草稿，实机测试使用磁盘上的工程。',true);
+  switchTab('campaign');qaKey='';
+  await execute('qa',index?{index,current:true}:{},'准备独立测试档位');
+}
+async function readHistory(key,current){
+  try{
+    const list=await api('historyQA');
+    if(key!==shelfKey||!list.length)return;
+    const options=list.map(r=>[r.id,r.created+'　'+(r.mode==='reproduce'?'复测':'全战役')+' · '+r.passed+'/'+r.count]);
+    setOptions('pastRuns',options,current||list[0].id);
+    $('qaHistory').hidden=false;
+  }catch(e){if(key===shelfKey)report(e.message,true);}
+}
+$('openQA').onclick=()=>execute('showQA',{id:$('pastRuns').value},'读取实机记录');
+$('retestIndex').onclick=()=>{if($('battleIndex').reportValidity())testCampaign($('battleIndex').valueAsNumber);};
+each('#bookTabs button',b=>b.onclick=()=>bookSection(b.dataset.section));
+$('scanBook').onclick=()=>loadCampaign(true);
+$('volumes').onchange=listChapters;
+$('flowFile').onclick=()=>goSource('flow.json');
+$('editPlan').onclick=()=>editCampaign('plan');
+$('testAll').onclick=()=>testCampaign();
+$('halt').onclick=()=>execute('cancelQA',{},'等待本场结束');
+$('copyReport').onclick=async()=>{
+  try{await navigator.clipboard.writeText(state.qa.file);report('报告路径已复制');}
+  catch{prompt('报告路径',state.qa.file);}
+};
+$('useStory').onclick=()=>{
+  const values=Object.create(null);
+  for(const field of $('fields').querySelectorAll('[data-variable]')){
+    if(!field.reportValidity())return;
+    values[field.dataset.variable]=field.tagName==='SELECT'?field.value==='true':field.valueAsNumber;
+  }
+  execute('previewStory',{stage:meta.stage,values},'验证本关起始值');
+};
+$('resetStory').onclick=()=>{
+  formKey='';
+  execute('previewStory',{stage:meta.stage,values:{}},'恢复本关预设',listMemory);
+};

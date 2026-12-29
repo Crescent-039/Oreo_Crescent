@@ -27,10 +27,14 @@ def make(files, ident, title):
     data["mod.ini"] = f"[Mod]\nName={ident}\nVersion=1.0.0\n".encode()
     data["flow.json"] = pretty({
         "schema": 1, "id": ident, "season": 1, "title": title, "subtitle": "南极外站恢复了通讯。请向车队发送指令。",
+        "story": {"variables": {"order": {"title": "首关命令", "default": 0, "min": 0, "max": 2}}},
         "plugin": "ice.beacon", "menu": {"start": "进入任务", "retry": "再试一次", "replay": "重新演出"},
         "difficulties": [{"id": "normal", "title": "标准", "description": "完成首次通话。", "stats": {}}],
         "stages": [{"id": "first", "title": "第一次呼叫", "map": "project/polar.map", "objective": "回应来自外站的联络。",
                    "briefing": "听完通话并选择一条回复。可以随时按 J 继续。", "reward": 0}], "items": []})
+    data["Library/characters.json"] = pretty({k: people[k] for k in ("lu", "qi")})
+    data["QA.json"] = pretty({"schema": 1, "difficulty": "normal", "compareSkip": True, "replay": True,
+                              "checkpoints": True, "stages": {}, "cases": [], "incidents": []})
     data["Story.json"] = pretty({"schema": 1, "shared": ["common.lua"], "defaultMode": "script"})
     data["Plugins/Beacon/game.json"] = pretty({"mode": {"id": "beacon", "victory": "script", "vision": "revealed",
                                                         "baseBuilding": False, "production": False, "harvest": False}})
@@ -66,6 +70,7 @@ Story.scene("opening",function()
     Story.weather("snow")
     Story.say("intro",true)
     Story.waitUntil(function() return Story.get("answer")~=0 end,120,"retry")
+    Campaign.set("order",function() return Story.get("answer") end)
     Story.objective("respond","done")
     Story.wait(2)
     Story.finish(true)
@@ -82,7 +87,7 @@ end)
     return data
 
 
-def chapter(files, ident, title, previous):
+def chapter(files, ident, title, previous, volume=""):
     """Append a self-contained story level without cloning the station-specific rules."""
     from authoring import defaults, TACTICS, RADIO
     need(isinstance(ident, str) and re.fullmatch(r"[a-z][a-z0-9_-]{1,23}", ident)
@@ -91,14 +96,18 @@ def chapter(files, ident, title, previous):
          "关卡名称需要 1 到 20 字")
     title = title.strip()
     flow, stages, _ = defaults(files)
-    need(len(stages) < 128 and ident not in stages, "关卡已存在或本卷已满")
+    need(len(stages) < 128 and ident not in stages, "关卡已存在或战役已满 128 关")
     need(isinstance(previous, str) and previous in stages, "请选择一关作为前置关卡")
+    need(not stages[previous].get("finale"), "前置关卡是终章。请在 flow.json 调整 finale 后再接续新关卡。")
+    need(isinstance(volume, str) and len(volume) <= 48 and all(v.isprintable() for v in volume),
+         "卷名最多 48 字")
+    volume = volume.strip() or stages[previous].get("volume", "")
     base = "Missions/" + ident + "/"
     need(not any(name.lower().startswith(base) for name in files), "同名关卡目录中已有文件")
     tactics = read_config(files, TACTICS + "/game.json", {})
     need("act_" + ident not in tactics and "events_" + ident not in tactics and
          not any(row.get("id") == ident for row in tactics["hud"]["sheets"]), "已有同名战场编排")
-    speakers = read_config(files, RADIO + "/game.json", {})["hud"]["cast"]
+    speakers = read_config(files, "Library/characters.json", {}) or read_config(files, RADIO + "/game.json", {})["hud"]["cast"]
     need(speakers, "请在剧情工坊先建立一位发言人")
     speaker = next(iter(speakers))
     # The base map is only a starting point. A local map.map wins during assembly.
@@ -107,12 +116,15 @@ def chapter(files, ident, title, previous):
     need(local in files or "Maps/" + source.removeprefix("project/") in files, "前置关卡地图不可用")
     flow["stages"].append({"id": ident, "title": title, "map": source, "objective": "接听本关通讯。",
                            "briefing": "查看任务简报，按 J 继续。", "reward": 0, "requires": [previous]})
+    if volume:
+        flow["stages"][-1]["volume"] = volume
     tactics["hud"]["sheets"].append({"id": ident, "title": title, "marks": []})
     tactics["act_" + ident] = {"cast": [], "tracks": []}
     tactics["events_" + ident] = []
     page = ident + ".intro"
     scene = ident + ".opening"
     new = {"flow.json": pretty(flow), TACTICS + "/game.json": pretty(tactics),
+           base + "radio.json": pretty({"inheritNodes": False, "inheritBubbles": False, "start": page}),
            base + "chapter.json": pretty({"mode": "script", "autoEntry": False, "startup": scene,
                                           "commands": [scene], "variables": [], "scenes": {}}),
            base + "dialogue.json": pretty([{"id": page, "who": speaker, "text": "收到。我们已抵达" + title + "。", "frames": 120}]),

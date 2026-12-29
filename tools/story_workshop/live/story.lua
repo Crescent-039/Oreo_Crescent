@@ -49,6 +49,14 @@ local function add(op,a,b,c,d)
     assert(current and #current<maxSteps,"put commands inside a Story.scene, at most 128 per sequence")
     current[#current+1]={op=op,a=a,b=b,c=c,essential=d==true}
 end
+-- Writes in a scene are ordered with the surrounding commands. Essential
+-- state transitions still run when only the presentation is skipped.
+S.Campaign=Campaign
+queueCampaign=function(fn)
+    if not current then return false end
+    add("call",fn,nil,nil,true)
+    return true
+end
 function S.play(name)
     if current then add("play",name,nil,nil,true) else return emit(name) end
 end
@@ -92,6 +100,14 @@ function S.shot(name) add("shot",name) end
 function S.weather(name) add("shot",name) end
 function S.track(name) add("track",name) end
 function S.spawn(name) add("spawn",name,nil,nil,true) end
+function Campaign.deploy(key,name)
+    assert(type(Campaign.get(key))=="number","deploy requires a count")
+    add("spawn",name,key,nil,true)
+end
+function Campaign.keep(key,name)
+    assert(type(Campaign.get(key))=="number","keep requires a count")
+    add("keep",name,key,nil,true)
+end
 function S.move(name,target) add("move",name,target,nil,true) end
 function S.objective(id,op,value) add("goal",id,op or "start",value,true) end
 function S.mark(id,show) add("mark",id,show~=false,nil,true) end
@@ -117,10 +133,11 @@ local function point(name)
     assert(unsigned(n,2147483647),"unknown waypoint "..tostring(name))
     return vera.waypoint(n)
 end
-local function spawn(name)
+local function spawn(name,limit)
     local group=assert((settings.groups or {})[name],"unknown group "..name)
     local refs={}
     for i,unit in ipairs(group) do
+        if limit and i>limit then break end
         local side=unit.side=="enemy" and opponent or allies
         local cell=assert(vera.get(point(unit.at),"Cell"),"spawn outside map")
         local id=Mode.spawn(assert(side,"unknown spawn side"),unit.type,cell)
@@ -176,7 +193,8 @@ local function execute(a,task)
     elseif op=="mark" then actors.show{id=x,show=y}
     elseif op=="set" then radio.set{var=x,value=y}
     elseif op=="signal" then signal(x)
-    elseif op=="spawn" then spawn(x)
+    elseif op=="spawn" then spawn(x,y and Campaign.get(y))
+    elseif op=="keep" then Campaign.set(y,S.alive(x))
     elseif op=="move" then move(x,y)
     elseif op=="call" then x(event)
     elseif op=="play" then emit(x,event,task.skip)
@@ -334,7 +352,7 @@ local function validate(seq,level,refs)
         elseif op=="set" then
             assert(valid(x) and type(y)=="number" and y%1==0 and y>=-2147483647 and y<=2147483647,"invalid variable or value")
         elseif op=="mark" then assert(refs.marks[x],"unknown or objective-owned marker "..tostring(x))
-        elseif op=="spawn" then assert((settings.groups or {})[x],"unknown group "..tostring(x))
+        elseif op=="spawn" or op=="keep" then assert((settings.groups or {})[x],"unknown group "..tostring(x))
         elseif op=="goal" then
             assert(goals.has(x),"unknown objective "..tostring(x))
             assert(y=="start" or y=="restart" or y=="hide" or y=="failed" or y=="done"
@@ -372,6 +390,7 @@ function S.install(common,modules)
     Events.listen("story.goals","changed",function(e) listen("goal",e.id,e) end)
     local start,each=on_start,on_frame
     function on_start(t)
+        publishCampaign()
         if start then start(t) end
         allies=vera.humans()[1]
         opponent=chapterEnemy()

@@ -1,12 +1,12 @@
 # 剧情工坊与动态任务
 
-《零号回声》是一关可从头玩到结算的单人样例。南极第十七站刚刚切断中继，三辆运输车请求进站。指挥官要先决定如何接应，再决定把最后一份电力交给谁。
+《零号回声》是一部三关单人战役，源工程为 `Mods/PolarChronicle`。南极第十七站刚刚切断中继，三辆运输车请求进站。指挥官要先决定如何接应，再决定把剩余的电力交给谁。后两关会用到车队和林医生的去向。本文用保留的十七站单关工程 `Mods/Storywatch` 讲解基础插件和共享编辑。
 
 制作新战役请先读[排练台与 Lua 指令手册](forge-story-live.md)。运行 `00-启动排练台.cmd` 能直接从源文件开局、设断点和导出分关脚本。以下指南继续说明基础对白、动态任务和战场编排。
 
 ## 先走一遍
 
-- 试玩包里运行 `01-开始战役.cmd`。选「剧情」难度，点「接入电台」。第一次可试「静默接应」和「派车折返」。对白会自动播放，限时选项要亲自点。
+- 试玩包里运行 `01-开始战役.cmd`。选「剧情」难度，启动第一关。第一次可试「静默接应」和「派车折返」。对白会自动播放，限时选项要亲自点。
 - 仓库里的工程位于 `examples/gameplay/Storywatch`。使用支持这些接口的 Oreo 工坊打开工程，或用下文命令打开成品。普通单图试玩适合调试，按难度玩和验证结算请经过战役菜单。
 - 单独使用 `.oreopak` 需要配套的 Oreo 工坊、游戏程序、运行库及本机原版《尤里的复仇》数据。地图使用原版雪地地块与物件编号。剧本工程没有附带游戏数据。
 
@@ -20,8 +20,8 @@
 | 记录、通讯记录 | 查最近六条发言和已发送指令。可翻阅、重听、返回。新来电会把界面带回现场。 |
 | 目标栏的减号、加号、页码 | 折叠、展开或翻页。把鼠标放在目标名上可看提示。折叠时仍会收到新目标和结果通知。 |
 | 主线、支线标签 | 点击带边框的标签，镜头定位到当前己方目标或预设地点。护送任务跟随未进站的车辆，医生支线在派车后指向救援车。进入坚守阶段时镜头会回到防线一次，之后可自由卷屏。 |
-| K · 脉冲 | 消耗 45 电力，打击北门附近的追兵。冷却 120 个逻辑帧。 |
-| L · 检修 | 消耗 30 电力，修复指挥部和北门附近的己方单位。冷却 90 个逻辑帧。 |
+| 首关 K · 脉冲 | 消耗 45 电力，打击北门附近的追兵。冷却 120 个逻辑帧。 |
+| 首关 L · 检修 | 消耗 30 电力，修复指挥部和北门附近的己方单位。冷却 90 个逻辑帧。 |
 
 第二次决策的时限是 375 帧，按样例时钟约 12 秒。超时自动加固北门。进入坚守阶段后，保持指挥部存活并归己方所有，至少两辆运输车在 36 秒倒计时结束前到站。林医生是支线，能否接回她会影响结局。手动模式、记录、重听都不会暂停战斗或延长选择时限。结束时请让对白和结局字幕播放完毕，或按提示继续，等工坊收到胜负。
 
@@ -38,8 +38,8 @@
 3. 修改文字或插入节点。修改对白后请同时换配音，或者取消该句的配音。保存文本不会合成人声。把自己的 WAV 和 PNG 放在工程根目录，重新打开工程即可选取。音频时长可用于换算对白帧数，自动预留 0.4 秒。
 4. 用「从此试读」检查分支。在等信号时可以模拟变量、收到信号或超时。这里预览对话和路由，战斗、镜头、单位行动和结算需要在游戏中看。Ctrl+Z 撤销，Ctrl+Shift+Z 重做。
 5. 看「检查剧本」。错误会阻止保存。提示用于指出未连接的节点、配音可能被截断、外部事件等情况。首次保存由浏览器请求文件夹写入权限。Ctrl+S 只写更改过的 JSON，保存时复查磁盘内容并回读。若文件被外部修改，先导出副本并比对，再重新打开工程。
-6. 运行 `03-构建并试玩.cmd`。工坊将源工程编译、验包并打开新包。原来的 `Campaigns/PolarEcho.oreopak` 始终保留。`04-打开原生工坊.cmd` 查看基础插件。分关文件和共享 Lua 由排练台或 03、06 入口组装。`05-静音试玩.cmd` 打开原版示例并关闭声音。
-7. 双击 `06-导出战役包.cmd` 可单独导出，不启动游戏。新包放在 `Builds`，名称带内容摘要。对方已有配套程序和原版游戏数据时，只需传这份文件。试玩包原有的战役不会被覆盖。
+6. 从 `00-启动排练台.cmd` 进入排练台，选择刚才修改的 `Storywatch`，点击「从源文件启动」查看改动。可在同一页面「导出战役包」。`04-打开原生工坊.cmd` 用于查看基础插件。
+7. 三关工程 `PolarChronicle` 有独立的源文件。用排练台的「源文件」修改，在「战役 → 本关试读」查看本关分支和文字。`03-构建并试玩.cmd` 和 `06-导出战役包.cmd` 都针对三关工程。新包保存在 `Builds`，名称带内容摘要。`05-静音试玩.cmd` 打开随包的固定成品。
 
 浏览器没有目录写权限时，使用「导入导出」逐一保存对应的 JSON。本例的完整副本包含五份编辑文档（旧工程未装战场编排时仍是四份），其余头像、语音、地图和 Lua 仍保存在项目文件夹。迁移整个项目时请复制完整的工程文件夹。
 
@@ -405,7 +405,7 @@ end)
 
 ### 容量与分卷
 
-单份编排最多 128 关，每关最多 24 个标绘、32 名演员、32 组动作、96 条事件。每组 1 到 8 名演员、1 到 32 步。各项上限不能相乘估算实际容量。单个配置文件仍受 256 KiB 限制，每关标绘、演员与动作、事件分别受配置读取的 4096 项上限限制。剧本支持 512 个节点、128 条战场短句，按节点分开读取。编辑器会在保存前检查容量，带缩进的文件超限时先去除多余空白再检查。最后仍须用工坊试打包，编译后的逻辑脚本有 1 MiB 总限制。大段对白、语音和大量独立地图建议按战役章节分卷维护，在第一卷做完时先走通打包和下一关解锁。
+单份编排最多 128 关，每关最多 24 个标绘、32 名演员、32 组动作、96 条事件。每组 1 到 8 名演员、1 到 32 步。各项上限不能相乘估算实际容量。单个配置文件仍受 256 KiB 限制，每关标绘、演员与动作、事件分别受配置读取的 4096 项上限限制。分关模式下，每关组装后的剧本支持 512 个节点、128 条战场短句，按节点分开读取。编辑器会在保存前检查容量，带缩进的文件超限时先去除多余空白再检查。最后仍须用工坊试打包，编译后的逻辑脚本有 1 MiB 总限制。大工程可以把各关的对白、语音、地图和脚本放在自己的 `Missions/关卡名` 目录。卷名只用于组织目录，全战役合计最多 128 关。
 
 自建插件可用 `Plugin.dataAt{"hud","sheets",i}` 只读出一个分支的副本。路径使用 1 到 16 段字符串键或从 1 开始的整数下标。`vera.get(vera.waypoint(id),"Cell")` 把地图路径点转为实际格子。地面表现插件在界面观察回调里调用 `UI.ground(list)`，用 `id`、`kind`、`points`、`color` 和可选的 `radius`、`opacity`、`animated` 整体替换本插件的标绘。空表清除。可参考 `Plugins/Tactics/ui.lua`。
 
@@ -444,6 +444,7 @@ end)
 ```powershell
 python -B tools/story_workshop/build.py --output story.html
 python -B tools/story_workshop/live/test_authoring.py
+python -B tools/story_workshop/live/test_campaign.py
 node --test tools/story_workshop/test_model.cjs
 python -B -m tools.forge_schema --check
 ```
@@ -477,18 +478,24 @@ New-Item -ItemType Directory -Path "$install/Tools" -Force
 Copy-Item "$workshop/live" "$install/Tools/live" -Recurse
 Copy-Item "$workshop/Build-Story.ps1" "$install/Tools/"
 Copy-Item "$workshop/Start-Lab.cmd" "$install/00-启动排练台.cmd"
+Copy-Item "$workshop/Test-Campaign.cmd" "$install/09-全战役测试.cmd"
 python -B "$workshop/portable.py" "$install/Tools/runtime"
 python -B "$workshop/live/make_examples.py" --mods "$install/Mods"
+python -B "$workshop/live/make_campaign.py" "$install/Mods/Storywatch" "$install/Mods/PolarChronicle"
 python -B "$workshop/build.py" --project "$install/Mods/Storywatch" --output "$install/02-剧情工坊.html"
 ```
 
 日常开发推荐直接使用随包的 00 入口。有完整 Python 3.10 或更新版本时，也可从仓库运行排练台。回归必须指向隔离的单机目录，不能与正在排练的游戏共用同一路径。
 
 ```powershell
-python -B tools/story_workshop/live/rehearse.py --kit $install --project Storywatch --check
-python -B tools/story_workshop/live/rehearse.py --kit $install --project Storywatch --export
+python -B tools/story_workshop/live/rehearse.py --kit $install --project PolarChronicle --check
+python -B tools/story_workshop/live/rehearse.py --kit $install --project PolarChronicle --export
+python -B tools/story_workshop/live/rehearse.py --kit $install --project PolarChronicle --test-campaign
+python -B tools/story_workshop/live/verify_scale.py --kit $install --output $scaleReport --stages 128
 python -B tools/story_workshop/live/verify_live.py --kit $install --sources "$install/Mods" --output $liveReport
 python -B -m tools.story_workshop.live.verify_starter --kit $install --data $retail --package $starterPackage --output $starterReport
 ```
+
+`$scaleReport` 指向新的压力测试目录。压力工程验证跨关重复节点、角色库、缓存、按关增量重建和末关损坏检测，不启动对局。实机探索由 `--test-campaign` 执行。
 
 `$starterPackage` 指向 first-call 的导出文件，或通过新建向导生成并追加一关编号为 east 的双关工程。报告目录都要独立。预览使用游戏内的独立单机入口，正式回归使用已打包的战役进度和实际 HUD 输入。不要直接把未组装的分关源目录当作可发布的原生插件包。

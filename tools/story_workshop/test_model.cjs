@@ -371,3 +371,16 @@ test('branch previews keep source locks, joins, free starts and malformed edits 
   assert.equal(invalid.edges.length,3);
   assert.ok(s.lint(p).some(m=>m.kind==='chapter'&&!m.warn));
 });
+
+test('script chapters use their own actor table and include Lua dialogue entries in previews',()=>{
+  const p=fresh(),d=s.tactics;
+  assert.equal(d.required(p,'station','cast','second'),true);
+  assert.equal(d.required(p,'station','cast','second',true),false);
+  d.rename(p,'cast','second','wing','station',true);
+  assert(d.lint(p).some(e=>e.message.includes('second')));
+  assert(!d.lint(p,{scripted:true}).some(e=>e.message.includes('second')));
+  p.radio.hud.nodes.push({op:'end',id:'lua.entry'});
+  const lint=entries=>s.lint(p,new Set(fs.readdirSync(home)),{scripted:true,entries});
+  assert(lint([]).some(e=>e.warn&&e.id==='lua.entry'));
+  assert(!lint(['lua.entry']).some(e=>e.id==='lua.entry'));
+});

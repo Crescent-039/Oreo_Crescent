@@ -7,7 +7,7 @@ import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from authoring import Problem, compile_draft, encode, signature, snapshot
+from authoring import compile_draft, encode, signature, snapshot
 from control import Lab
 from studio import checked, write, materialize
 
@@ -379,8 +379,11 @@ end)
         ]
         for path, old, new, why in corrupt:
             require(old in raw[path], f"update diagnostic fixture {path}")
-            draft = compile_draft({**raw, path: raw[path].replace(old, new)}, dev=True)
-            msg = rejected(lambda: checked(self.kit, draft), why)
+
+            def invalid():
+                draft = compile_draft({**raw, path: raw[path].replace(old, new)}, dev=True)
+                return checked(self.kit, draft)
+            msg = rejected(invalid, why)
             self.record("rejected invalid input", file=path, error=msg)
         live = compile_draft(raw, dev=True)
         dist = compile_draft(raw)

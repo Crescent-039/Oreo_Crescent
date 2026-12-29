@@ -289,7 +289,7 @@ const Story = (() => {
       if(new TextEncoder().encode(g.hint||'').length>512)check('提示过长，限 512 字节');
       if(!int(g.max??1,1,999999)||(g.timer&&(!g.max||g.manual||g.max>359999)))check('进度上限无效，倒计时须自动结算');
     }
-    if(m.flow.plugin==='ice.beacon'){
+    if(m.flow.plugin==='ice.beacon'&&!metadata.scripted){
       for(const id of station.pages)if(!ids.has(id))
         say('meta','flow','十七站关卡脚本引用节点 '+id+'，保留原编号或一并调整关卡脚本',true);
       for(const id of station.goals)if(!goalIds.has(id))
@@ -344,7 +344,7 @@ const Story = (() => {
         }
       }
     }
-    const explored=new Set(), pending=[book.start,...tactics.sheets(m).map(s=>s.entry).filter(Boolean)];
+    const explored=new Set(), pending=[book.start,...(metadata.entries||[]),...tactics.sheets(m).map(s=>s.entry).filter(Boolean)];
     while(pending.length) {
       const id=pending.pop(), n=ids.get(id);
       if(!n||explored.has(id))continue;

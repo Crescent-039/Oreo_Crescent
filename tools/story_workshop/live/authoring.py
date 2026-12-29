@@ -19,7 +19,7 @@ RESERVED = {".git", "StudioOutput", ".cache", "Builds", "__pycache__", ".vscode"
 KEY = re.compile(r"[a-zA-Z][a-zA-Z0-9_.-]{0,47}\Z", re.ASCII)
 STAGE = re.compile(r"[a-z][a-z0-9_-]{0,47}\Z", re.ASCII)
 MAX_SOURCE = 256 * 1024
-MAX_ASSETS = 512 << 20
+MAX_ASSETS = 2 << 30
 
 
 class Problem(ValueError):
@@ -67,8 +67,8 @@ def scan(root: Path):
                 continue
             info = normal_file(f)
             size += info.st_size
-            need(len(inventory) < 4096 and size <= MAX_ASSETS and info.st_size <= 128 << 20,
-                 "工程超过 4096 个文件、512 MiB 总量或单个素材超过 128 MiB")
+            need(len(inventory) < 32768 and size <= MAX_ASSETS and info.st_size <= 128 << 20,
+                 "工程超过 32768 个文件、2 GiB 总量或单个素材超过 128 MiB")
             inventory[name] = info.st_size, info.st_mtime_ns
     visit(root, 0)
     need(len(inventory) == len({x.lower() for x in inventory}), "工程含大小写冲突路径")
@@ -204,6 +204,15 @@ class Draft:
         return msg[:1000]
 
 
+def local_modules(files, stage):
+    """Optional shared scripts are linked only into the missions that opt in."""
+    path = f"Missions/{stage}/chapter.json"
+    scripts = read_config(files, path, {}).get("shared", [])
+    need(isinstance(scripts, list) and len(scripts) <= 48 and all(plain_name(n, ".lua") for n in scripts)
+         and len(set(scripts)) == len(scripts), path + " · shared 需要不重复的 Lua 文件名数组")
+    return scripts
+
+
 def sources(files, stage_ids, dev):
     header = read_config(files, "Story.json", {})
     need(header.get("schema", 1) == 1, "Story.json 目前只接受 schema 1")
@@ -213,6 +222,7 @@ def sources(files, stage_ids, dev):
     path = OWNER + "/logic.lua"
     src.append('local chapterFlow=Plugin.data("flow")\nlocal chapterID=chapterFlow and chapterFlow.stage or "' + stage_ids[0] + '"')
     src.append('local chapter=Plugin.data("chapter_"..chapterID) or {}\nlocal chapterEnemy')
+    src.append(text((HERE / "campaign.lua").read_bytes(), "campaign.lua"), "Tools/live/campaign.lua")
     src.append('if chapter.mode=="script" then')
     src.append(text((HERE / "scripted.lua").read_bytes(), "scripted.lua"), "Tools/live/scripted.lua")
     src.append("else")
@@ -238,9 +248,18 @@ def sources(files, stage_ids, dev):
     src.append("end\nlocal missions={}")
     for stage in stage_ids:
         path = "Missions/" + stage + "/mission.lua"
-        if path in files:
+        modules = local_modules(files, stage)
+        if path in files or modules:
             src.append(f'missions["{stage}"]=function(Story)')
-            src.append(text(files[path], path), path)
+            for name in modules:
+                module = "Shared/" + name
+                need(name not in used, f"{module} 已经在 Story.json 全局引入")
+                need(module in files, f"Missions/{stage}/chapter.json · 找不到 {module}")
+                src.append("do")
+                src.append(text(files[module], module), module)
+                src.append("end")
+            if path in files:
+                src.append(text(files[path], path), path)
             src.append("end")
     src.append("Story.install(installCommon,missions)")
     if dev:
@@ -271,7 +290,7 @@ def extra_docs(files, selected, sheets, radio, tactics):
         folder = "Missions/" + stage + "/"
         sheet = sheets[stage]
         opts = read_config(files, folder + "chapter.json", {})
-        allowed = {"entry", "groups", "locations", "signals", "startup", "presets", "scenes", "breakpoints", "commands", "variables", "mode", "enemyType", "autoEntry"}
+        allowed = {"entry", "groups", "locations", "signals", "startup", "presets", "scenes", "breakpoints", "commands", "variables", "mode", "enemyType", "autoEntry", "previewStory", "shared"}
         need(not set(opts) - allowed, folder + "chapter.json 含未知字段 · " + ", ".join(sorted(set(opts) - allowed)))
         need(opts.get("mode", "station") in ("station", "script"), folder + "mode 只支持 station 或 script")
         if "enemyType" in opts:
@@ -330,7 +349,7 @@ def extra_docs(files, selected, sheets, radio, tactics):
             need("skip" not in spec and "start" not in spec, f"镜头预设 {name} 的起点由当前帧决定")
             clips.append(spec)
             links[name] = len(clips)
-        need(len(clips) <= 256, "每卷最多 256 个指令镜头预设")
+        need(len(clips) <= 256, "单关最多 256 个指令镜头预设")
         opts["scenes"] = links
         for section in ("locations", "groups", "presets"):
             need(isinstance(opts.get(section, {}), dict), f"{stage}/{section} 应为对象")
@@ -367,7 +386,7 @@ def extra_docs(files, selected, sheets, radio, tactics):
                         "tracks": {row["id"]: True for row in tactics["act_" + stage]["tracks"]},
                         "marks": {row["id"]: True for row in sheet["marks"] if not row.get("goal") and not row.get("triggerOnly")}}
         chapters[stage] = opts
-    need(len(nodes) <= 512, "每卷最多 512 个剧本节点，请拆分章节")
+    need(len(nodes) <= 512, "单关最多 512 个剧本节点，请把公共对白拆到 Missions 各关")
     return chapters, clips
 
 
@@ -383,7 +402,11 @@ def source_locations(files, selected):
         for name in read_config(files, parent + "chapter.json", {}).get("scenes", {}):
             count += 1
             result["clip:" + str(count)] = parent + "chapter.json / " + name
-    for path in [f"Missions/{s}/mission.lua" for s in selected] + sorted(p for p in files if p.startswith("Shared/") and p.endswith(".lua")):
+    common = read_config(files, "Story.json", {}).get("shared", [])
+    need(isinstance(common, list) and len(common) <= 48 and all(plain_name(n, ".lua") for n in common),
+         "Story.json · shared 需要 Lua 文件名数组，最多 48 个文件")
+    modules = [name for s in selected for name in local_modules(files, s)]
+    for path in [f"Missions/{s}/mission.lua" for s in selected] + ["Shared/" + n for n in modules + common]:
         if path not in files:
             continue
         for i, line in enumerate(text(files[path], path).splitlines(), 1):
@@ -392,32 +415,47 @@ def source_locations(files, selected):
     return result
 
 
-def compile_draft(files, stage=None, difficulty=None, *, dev=False):
+def compile_draft(files, stage=None, difficulty=None, *, dev=False, single=False, story=None):
     """Assemble plain SDK plugins. The preview only embeds the elected chapter."""
+    import chapters
     flow, levels, modes = defaults(files)
+    need(story is None or dev, "剧情变量覆盖只能用于排练")
+    fields, initial = chapters.story_fields(flow, story)
+    split = single or dev or len(levels) == 1
     default_mode = read_config(files, "Story.json", {}).get("defaultMode", "station")
     need(default_mode in ("station", "script"), "Story.json 的 defaultMode 应为 station 或 script")
     stage = stage or next(iter(levels))
     difficulty = difficulty or next(iter(modes))
     need(stage in levels and difficulty in modes, "关卡或难度不存在")
-    selected = [stage] if dev else list(levels)
-    dest = {n: b for n, b in files.items() if not n.startswith(("Missions/", "Shared/", "Rehearsal/"))
-            and n != "Story.json"}
+    if dev:
+        preview = read_config(files, "Missions/" + stage + "/chapter.json", {}).get("previewStory", {})
+        need(isinstance(preview, dict), "previewStory 应为战役变量表")
+        fields, initial = chapters.story_fields(flow, {**preview, **(story or {})})
+    selected = [stage] if split else list(levels)
+    dest = {n: b for n, b in files.items() if not n.startswith(("Missions/", "Shared/", "Rehearsal/", "Library/", "Acceptance/", "Scenarios/"))
+            and n not in ("Story.json", "QA.json")}
     need(not any(x.lower().startswith(LAB.lower() + "/") for x in dest), "Rehearsal 是排练专用插件名")
     for k in (RADIO, GOALS, TACTICS, OWNER):
         for prefix in ("game.json", "logic.lua", "plugin.toml"):
             need(f"{k}/{prefix}" in dest, f"缺少 {k}/{prefix}，请打开完整的剧情工程")
     radio, goals, tactics, owner = [read_config(files, x + "/game.json", {}) for x in (RADIO, GOALS, TACTICS, OWNER)]
+    opts = chapters.configure(files, stage, radio, goals, tactics) if split else {}
     sheets = by_id(tactics["hud"]["sheets"], "Tactics.sheets")
     maps = {}
     for sid in selected:
         need(sid in sheets, f"请先在剧情工坊为 {sid} 建立战场编排")
         maps[sid] = stage_map(files, dest, sid, levels[sid])
-    if dev:
+    if split:
+        for name in list(dest):
+            if name.startswith("Maps/") and name != "Maps/" + maps[stage]:
+                del dest[name]
         tactics["hud"]["sheets"] = [sheets[stage]]
         for k in list(tactics):
             if (k.startswith("act_") or k.startswith("events_")) and k not in ("act_" + stage, "events_" + stage):
                 del tactics[k]
+    if fields:
+        owner["campaignKeys"] = fields
+    if dev:
         # Rehearsal has no player profile, settlement or access to locked progress.
         stats = {}
         for obj in (levels[stage], modes[difficulty]):
@@ -427,10 +465,15 @@ def compile_draft(files, stage=None, difficulty=None, *, dev=False):
         owner["flow"] = {"stage": stage, "difficulty": difficulty, "campaign": flow["id"],
                          "season": flow.get("season", 1), "tutorial": levels[stage].get("tutorial", False),
                          "credits": 0, "level": 1, "completed": {}, "owned": {}, "stats": stats}
+        if fields:
+            owner["flow"]["story"] = initial
         dest.pop(FLOW, None)
     else:
-        dest[FLOW] = encode(flow)
+        dest[FLOW] = encode(chapters.one_flow(flow, stage) if single and len(levels) > 1 else flow)
     configs, clips = extra_docs(files, selected, sheets, radio, tactics)
+    origins = source_locations(files, selected)
+    if split:
+        chapters.select_cast(files, dest, radio, opts, sheets[stage], origins)
     if default_mode != "station":
         for part in configs.values():
             part.setdefault("mode", default_mode)
@@ -438,6 +481,8 @@ def compile_draft(files, stage=None, difficulty=None, *, dev=False):
     presets = copy.deepcopy(options.get("presets", {}))
     for sid, cfg in configs.items():
         cfg.pop("presets", None)
+        cfg.pop("previewStory", None)
+        cfg.pop("shared", None)
         cfg.pop("breakpoints", None)
         if not dev:
             cfg.pop("commands", None)
@@ -452,7 +497,7 @@ def compile_draft(files, stage=None, difficulty=None, *, dev=False):
     need('presentation =' not in manifest, "请将已有的关卡界面脚本与 Story UI 适配后再合成")
     dest[OWNER + "/plugin.toml"] = (manifest.rstrip() + '\npresentation = "story-hud.lua"\n').encode()
     dest[OWNER + "/story-hud.lua"] = (HERE / "story-hud.lua").read_bytes()
-    for part, data in [(TACTICS, tactics), (OWNER, owner), (RADIO, radio)]:
+    for part, data in [(TACTICS, tactics), (OWNER, owner), (RADIO, radio), (GOALS, goals)]:
         dest[part + "/game.json"] = encode(data)
     nodes = radio["hud"]["nodes"]
     sheet = sheets[stage]
@@ -472,9 +517,8 @@ def compile_draft(files, stage=None, difficulty=None, *, dev=False):
               or n.get("signal") or n.get("var") or n["op"],
               "choices": [o["text"] for o in n.get("options", [])]} for n in nodes]
     actors = radio["hud"].get("cast", {})
-    faces = {row["id"]: row["image"] for row in read_config(files, RADIO + "/ui.json", [], list)
+    faces = {row["id"]: row["image"] for row in read_config(dest, RADIO + "/ui.json", [], list)
              if "image" in row and plain_name(row["image"], ".png")}
-    origins = source_locations(files, selected)
     for page, node in zip(pages, nodes):
         speaker = actors.get(node.get("who"), {})
         page.update(speaker=speaker.get("name"), role=speaker.get("role"), portrait=faces.get(speaker.get("portrait")),
@@ -499,6 +543,8 @@ def compile_draft(files, stage=None, difficulty=None, *, dev=False):
             "pages": pages, "ids": idx, "groups": list(options.get("groups", {})), "locations": options.get("locations", {}),
             "manualMarks": list(options["refs"]["marks"]), "mode": options.get("mode", "station"), "breakpoints": options.get("breakpoints", []), "presets": {k: v.get("title", k) for k, v in presets.items()},
             "goalNames": [r["title"] for r in goals["hud"]["goals"]]}
+    info.update(story=initial, storyVariables=flow.get("story", {}).get("variables", {}),
+                roles=actors, volume=levels[stage].get("volume", ""))
     if dev:
         lab = copy.deepcopy(idx)
         lab["presets"] = list(presets.values())
@@ -508,7 +554,9 @@ def compile_draft(files, stage=None, difficulty=None, *, dev=False):
         dest[LAB + "/game.json"] = encode(lab)
         dest[RADIO + "/logic.lua"] += b"\n" + (HERE / "probe/radio.lua").read_bytes()
         dest[TACTICS + "/logic.lua"] += b"\n" + (HERE / "probe/tactics.lua").read_bytes()
+    if split:
+        info["media"] = chapters.choose_media(files, dest, stage, opts)
     for name, content in dest.items():
         if name.startswith("Plugins/") and name.endswith((".lua", ".json")):
-            need(len(content) <= MAX_SOURCE, f"{name} 超过 256 KiB。请缩短单卷或拆分成不同战役工程")
+            need(len(content) <= MAX_SOURCE, f"{name} 超过 256 KiB。请缩短本关的脚本或对白")
     return Draft(dest, info, lines, origins)

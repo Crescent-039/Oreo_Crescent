@@ -2,9 +2,11 @@
 from __future__ import annotations
 import argparse
 import contextlib
+from collections import OrderedDict
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import sys
 import threading
@@ -15,12 +17,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
-from authoring import Problem, encode, need, normal_file
+from authoring import Problem, encode, need, normal_file, compile_draft, snapshot
 from control import Lab, readable
 from studio import write
 
 MIME = {"index.html": "text/html; charset=utf-8", "panel.css": "text/css; charset=utf-8",
-        "panel.js": "text/javascript; charset=utf-8", "manual.html": "text/html; charset=utf-8"}
+        "panel.js": "text/javascript; charset=utf-8", "campaign-editor.js": "text/javascript; charset=utf-8", "manual.html": "text/html; charset=utf-8"}
 
 
 class Service(ThreadingHTTPServer):
@@ -31,6 +33,8 @@ class Service(ThreadingHTTPServer):
         self.lab = lab
         self.quit = threading.Event()
         self.key = secrets.token_urlsafe(32)
+        self.media = OrderedDict()
+        self.media_bytes = 0
         self.ping = time.monotonic()
         self.left = None
         super().__init__(("127.0.0.1", 0), Request)
@@ -38,10 +42,22 @@ class Service(ThreadingHTTPServer):
         self.origin = "http://" + self.authority
         self.path = "/" + self.key + "/"
 
+    def remember(self, key, data):
+        # Media bytes are shared by hash; only the current few chapters stay resident.
+        if key in self.media:
+            self.media.move_to_end(key)
+            return
+        while self.media and self.media_bytes + len(data) > 160 << 20:
+            self.media_bytes -= len(self.media.popitem(last=False)[1])
+        self.media[key] = data
+        self.media_bytes += len(data)
+
     def watch(self):
         while not self.quit.wait(.22):
             self.lab.observe()
             now = time.monotonic()
+            if self.lab.testing:
+                continue
             # Leave time for a page refresh. If a browser was terminated,
             # do not abandon a running playtest merely because it is hidden.
             if self.left and now - self.left > 12 and self.ping <= self.left:
@@ -88,6 +104,38 @@ class Request(BaseHTTPRequestHandler):
         srv = self.server
         name = self.path[len(srv.path):] or "index.html"
         extra = {"editor": srv.lab.kit / "02-剧情工坊.html"}
+        if name == "chapter":
+            try:
+                from inspection import page
+                with srv.lab.lock:
+                    lab = srv.lab
+                    source = snapshot(lab.project, lab.cache)[1]
+                    chapter = compile_draft(source, lab.stage, lab.difficulty, single=True)
+                    data = page(extra["editor"], chapter, lab.project.name, srv.remember, source)
+                return self.reply(data, 200, MIME["index.html"], True)
+            except Exception as exc:
+                return self.reply({"error": readable(exc)}, 400)
+        if re.fullmatch(r"chapter-media/[a-f0-9]{64}\.(png|wav)", name):
+            with srv.lab.lock:
+                asset = srv.media.get(name.split("/")[1])
+            if asset is None:
+                return self.reply({}, 404)
+            return self.reply(asset, 200, "image/png" if name.endswith(".png") else "audio/wav")
+        if name in ("report.html", "report.json") or re.fullmatch(r"matches/[0-9]{4}\.json", name):
+            with srv.lab.lock:
+                job = srv.lab.test
+                if not job or job.busy:
+                    return self.reply({}, 404)
+                path = job.folder / name
+                try:
+                    if name == "report.html":
+                        from results import render
+                        return self.reply(render(job.report), 200, MIME["index.html"])
+                    normal_file(path)
+                    need(path.resolve().is_relative_to(job.folder.resolve()), "报告路径无效")
+                    return self.reply(path.read_bytes(), 200, "application/json; charset=utf-8")
+                except (Problem, OSError):
+                    return self.reply({}, 404)
         if name.startswith("art/"):
             with srv.lab.lock:
                 draft = srv.lab.active or srv.lab.pending
@@ -124,6 +172,8 @@ class Request(BaseHTTPRequestHandler):
             srv.ping = time.monotonic()
             srv.left = None
             if body.get("action") == "exit":
+                if srv.lab.testing:
+                    srv.lab.test.cancel()
                 self.reply({"ok": True})
                 srv.quit.set()
                 return
@@ -155,6 +205,8 @@ def serve(lab, args):
             server.shutdown()
             with lab.lock:
                 lab.stop()
+                if lab.testing:
+                    lab.test.cancel()
             thread.join(timeout=2)
             if args.url_file and args.url_file.is_file() and args.url_file.read_bytes() == addr.encode("ascii"):
                 args.url_file.unlink()
@@ -170,12 +222,19 @@ def main():
     group = p.add_mutually_exclusive_group()
     group.add_argument("--export", action="store_true", help="导出并验证 .oreopak，打印完整文件名")
     group.add_argument("--check", action="store_true", help="检查所有关卡")
+    group.add_argument("--test-campaign", action="store_true", help="后台静音实测战役分支，保存报告")
     p.add_argument("--no-open", action="store_true")
     p.add_argument("--hidden", action="store_true", help="游戏窗口保持隐藏")
     p.add_argument("--url-file", type=Path, help=argparse.SUPPRESS)
     args = p.parse_args()
     lab = Lab(args.kit, args.project, args.hidden)
-    if args.check:
+    if args.test_campaign:
+        from qa import Job
+        from authoring import snapshot
+        result = Job(lab.kit, lab.project, snapshot(lab.project)[1], logger=lambda s: print(s, flush=True)).run()
+        if result["status"] != "passed":
+            sys.exit(2)
+    elif args.check:
         print(lab.command({"action": "check"}))
     elif args.export:
         lab.export()

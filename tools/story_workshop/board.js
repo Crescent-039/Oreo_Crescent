@@ -71,7 +71,7 @@ const StoryBoard=(()=>{
         btn('chapter','关卡设置',stage,tab==='chapter'?'levelOn':'')+'<small id="levelFile">'+esc(s?.map)+'</small>'+
         '<span class="bDirty">'+(ctx.dirty()?'● 未保存':'已载入')+'</span>'+
         btn('undo','↶','','bIcon','撤销')+btn('redo','↷','','bIcon','重做')+
-        btn('save','保存工程','','primary')+btn('exit','返回工坊');
+        btn('save',ctx.inspection?'导出试读副本':'保存工程','','primary')+btn('exit','返回工坊');
     }
     function list(){
       if(tab==='chapter'){
@@ -214,7 +214,7 @@ const StoryBoard=(()=>{
         choice('复制来源','copyFrom','',{'':'空白编排',...names(D.sheets(p()))})+btn('create','建立关卡编排','','primary'));
       if(tab==='chapter')return chapterForm();
       if(!x)return section('开始制作',aux('本关还没有'+tmpl[tab]+'。')+btn('add','＋ 新建'+tmpl[tab],'','primary'));
-      const pinned=D.required(p(),stage,tab,x.id);
+      const pinned=D.required(p(),stage,tab,x.id,ctx.scripted);
       const ids='<div class="bIdentity"><code>'+esc(x.id)+'</code>'+(pinned?'<small>脚本引用</small>':btn('rename','改编号'))+'</div>';
       const body={marks:markForm,cast:actorForm,tracks:actionForm,events:eventForm}[tab];
       return section(tmpl[tab]+'属性',ids+ask('名称','title',x.title||''))+body(x)+
@@ -411,7 +411,7 @@ const StoryBoard=(()=>{
       const v=item();
       if(tab==='tracks'&&v)step=Math.min(step,Math.max(0,v.steps.length-1));
       if(tab==='marks'&&v&&focus>=v.points.length)focus=-1;
-      alerts=D.lint(p(),{maps:ctx.maps});
+      alerts=D.lint(p(),{maps:ctx.maps,scripted:ctx.scripted});
       const y=$('bRight').scrollTop;
       $('bHead').innerHTML=overview();
       $('bRight').innerHTML=form();
@@ -539,7 +539,7 @@ const StoryBoard=(()=>{
       if(!live){change(()=>setValue(k,v));return}
       ctx.checkpoint(el);
       setValue(k,v);
-      ctx.refresh();alerts=D.lint(p(),{maps:ctx.maps});list();explain();history();
+      ctx.refresh();alerts=D.lint(p(),{maps:ctx.maps,scripted:ctx.scripted});list();explain();history();
       if(tab==='marks'||tab==='chapter')paint();
       if(el.type==='number'&&el.closest('label')?.querySelector('small')?.textContent.endsWith('秒'))
         el.closest('label').querySelector('small').textContent=seconds(v,p());
@@ -617,11 +617,11 @@ const StoryBoard=(()=>{
           return;
         }
         case 'rename':{
-          if(D.required(p(),stage,tab,x.id))return;
+          if(D.required(p(),stage,tab,x.id,ctx.scripted))return;
           const to=prompt('同步修改本关的配置引用。Lua 中的直接引用需要另行修改。',x.id);
           if(to&&to!==id){
             if(!Story.key(to)||get(rows,to)){say('编号无效或已有同名项。');return}
-            change(()=>{D.rename(p(),tab,id,to,stage);id=to});
+            change(()=>{D.rename(p(),tab,id,to,stage,ctx.scripted);id=to});
           }
           return;
         }
