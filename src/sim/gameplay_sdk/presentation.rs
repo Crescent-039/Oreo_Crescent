@@ -69,6 +69,7 @@ pub struct Intent {
 struct Output {
     nodes: Vec<Widget>,
     intent: Option<Intent>,
+    ground: Option<Vec<super::ground::Guide>>,
     callouts: Option<Vec<super::callouts::Callout>>,
     scene: Option<super::scene::Scene>,
     voice: Option<String>,
@@ -90,6 +91,9 @@ fn binding_name(b: &str) -> bool {
 
 fn parsed(text: &str) -> Result<Output, String> {
     let result: Output = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if let Some(list) = &result.ground {
+        super::ground::validate(list)?;
+    }
     if let Some(list) = &result.callouts {
         super::callouts::validate(list)?;
     }
@@ -209,6 +213,7 @@ pub(super) fn voice_name(name: &str) -> bool {
 
 pub struct Hud {
     pub widgets: Vec<Widget>,
+    pub ground: Vec<super::ground::Guide>,
     pub callouts: Vec<super::callouts::Callout>,
     pub id: String,
     vm: Option<PresentationLua>,
@@ -276,6 +281,7 @@ impl Hud {
             || !output.watch.is_empty();
         Ok(Self {
             widgets: output.nodes,
+            ground: Vec::new(),
             callouts: Vec::new(),
             id: id.to_owned(),
             vm: active.then_some(vm),
@@ -355,6 +361,9 @@ impl Hud {
                             .expect("checked above");
                         self.widgets[index] = edit;
                     }
+                    if let Some(list) = output.ground {
+                        self.ground = list;
+                    }
                     if let Some(mut list) = output.callouts {
                         for v in &mut list {
                             v.start.get_or_insert(frame.saturating_sub(1));
@@ -373,6 +382,7 @@ impl Hud {
                     Ok(())
                 });
             if let Err(reason) = update {
+                self.ground.clear();
                 self.callouts.clear();
                 let _ = vm.event("@rollback", [0; 5]);
                 return Err(reason);

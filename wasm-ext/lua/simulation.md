@@ -70,6 +70,6 @@ end
 - `terrain(cell,"Foot")` 返回 height、land、overlay、ore、passable、obstructed 和状态。passable 取地表通行性，obstructed 另查阻挡，均不承诺整条路径可达。`overlay(cell)` 返回覆盖物数值 ID 和状态，空格返回 nil,0。
 - `walls(cell,token,radius,scale)` 直接调用 VioletWalls，返回墙数和状态。唯一 token 在 scale=100、半径 1 至 1869 时收集墙。之后传相同 token、半径 0 和缩放百分比更新。**比例 0 会真正删除已收集的墙**。多个效果重叠时先认领者控制该墙。
 - `spawn_anim(cell,name,owner)` 在格子播放动画，owner 可省略。`attach_anim(obj,name,frames)` 在对象上播放，负时长持续至 `detach_anim(obj,name)`，后者解除同来源、同类型的挂接动画。
-- `waypoint(n)` 返回地图路径点引用和状态。原版动作 `particles(point,name)`、`voxel_anim(point,name)`、`light(point,size)`、`reduce_ore(point)` 使用路径点引用，普通格子不支持。light 为原版 small、medium、large 闪光。各动作返回结果和状态。
+- `waypoint(n)` 返回地图路径点引用和状态。用 `get(waypoint(n), "Cell")` 读取当前地图中实际设置的格子，再交给 `cell_xy`。未设置或超出地图的路径点读不到格子。原版动作 `particles(point,name)`、`voxel_anim(point,name)`、`light(point,size)`、`reduce_ore(point)` 使用路径点引用，普通格子不支持。light 为原版 small、medium、large 闪光。各动作返回结果和状态。
 
 在本目录运行 `node simulation_test.cjs` 和 `node model_frame_test.cjs` 可验证解释器与配套 UI 消息。测试使用模拟宿主。

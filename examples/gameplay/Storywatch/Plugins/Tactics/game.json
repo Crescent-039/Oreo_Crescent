@@ -1,0 +1,70 @@
+{
+  "hud": {
+    "sheets": [
+      {
+        "id": "station",
+        "title": "十七站的来电",
+        "entry": "polar",
+        "marks": [
+          {"id":"rendezvous","title":"冰隙车队集结","kind":"circle","points":[2],"radius":3,"color":"#FFCA75","goal":"reply","opacity":86},
+          {"id":"inbound","title":"运输车进站路线","kind":"route","points":[20,21,22,23,27],"color":"#FFD077","goal":"convoy"},
+          {"id":"intake","title":"进站交接区","kind":"box","points":[42,43],"color":"#69F4D6","goal":"convoy","opacity":93},
+          {"id":"outpost","title":"寻找林医生","kind":"circle","points":[19],"radius":3,"color":"#FF977A","goal":"doctor"},
+          {"id":"return","title":"救援车归途","kind":"route","points":[19,37,38,22,23],"color":"#FFA589","opacity":88},
+          {"id":"north","title":"北门警戒线","kind":"circle","points":[4],"radius":3,"color":"#6AEADF","goal":"snow","opacity":87},
+          {"id":"fence","title":"二号车抵达外哨","kind":"box","points":[32,33],"color":"#92D2EF","triggerOnly":true}
+        ]
+      }
+    ]
+  },
+  "act_station": {
+    "cast": [
+      {"id":"pilot","title":"北门哨兵","type":"YTNK","human":true},
+      {"id":"hq","title":"十七站指挥部"},
+      {"id":"lead","title":"一号车","type":"TRUCKA","human":true},
+      {"id":"second","title":"二号车 · 祁远","type":"TRUCKA","human":true,"ordinal":2},
+      {"id":"last","title":"三号车","type":"TRUCKA","human":true,"ordinal":3},
+      {"id":"doctor","title":"林医生的救援车"},
+      {"id":"left","title":"护卫一号"},
+      {"id":"right","title":"护卫二号"},
+      {"id":"reserve","title":"增援盖特坦克"}
+    ],
+    "tracks": [
+      {"id":"stage","title":"到集结点等待","actors":["lead","second","last"],"steps":[
+        {"op":"move","to":26,"form":"column","spacing":2,"range":1,"retry":0,"timeout":800}
+      ]},
+      {"id":"march","title":"三车沿公路进站","actors":["lead","second","last"],"steps":[
+        {"op":"move","to":24,"form":"diagonal","range":1,"timeout":1350},
+        {"op":"signal","key":"parked"}
+      ]},
+      {"id":"bringHome","title":"接回林医生","actors":["doctor"],"steps":[
+        {"op":"move","to":27,"range":1,"retry":90,"timeout":1200},
+        {"op":"guard"}
+      ]},
+      {"id":"escort","title":"装甲车展开掩护","actors":["left","right"],"steps":[
+        {"op":"move","to":28,"form":"rank","range":1,"timeout":270,"retry":0},
+        {"op":"turn","dir":64},
+        {"op":"wait","frames":24},
+        {"op":"guard"}
+      ]},
+      {"id":"reinforce","title":"盖特坦克增援北门","actors":["reserve"],"steps":[
+        {"op":"move","to":29,"range":1,"retry":0,"timeout":240}
+      ]}
+    ]
+  },
+  "events_station": [
+    {"id":"warning","title":"车队接近东侧","on":"active","key":"convoy","goal":"convoy","delay":47,"say":"east","priority":7,"ttl":50},
+    {"id":"outer","title":"二号车驶过外哨","on":"enter","actor":"second","zone":"fence","goal":"convoy","say":"dispatch","priority":6,"ttl":90},
+    {"id":"fireline","title":"追兵压上防线","on":"active","key":"snow","goal":"snow","delay":409,"say":"push","priority":4},
+    {"id":"snowfall","title":"暴雪将至","on":"active","key":"snow","goal":"snow","delay":729,"say":"storm","priority":5},
+    {"id":"radioCheck","title":"救援车遭袭","on":"hurt","actor":"doctor","goal":"doctor","say":"wheel","priority":8,"cooldown":260,"times":2,"ttl":45},
+    {"id":"missing","title":"车队失去先导车","on":"lost","actor":"lead","goal":"convoy","say":"gap","priority":8,"ttl":60},
+    {"id":"lights","title":"指挥部危急","on":"low","actor":"hq","percent":35,"goal":"hold","say":"blackout","priority":9,"cooldown":300,"times":2},
+    {"id":"meet","title":"护卫接近先导车","on":"near","actor":"left","target":"lead","range":4,"goal":"convoy","speaker":"left","say":"screen","priority":3,"ttl":50},
+    {"id":"allies","title":"二号车进入北门防区","on":"enter","actor":"second","zone":"north","goal":"convoy","say":"holdfire","priority":3,"ttl":36},
+    {"id":"rescuePath","title":"标出医生归途","on":"signal","key":"rescueStarted","goal":"doctor","mark":"return","show":true},
+    {"id":"safe","title":"接回医生后收起路线","on":"done","key":"doctor","mark":"return","show":false},
+    {"id":"stop","title":"救援失败后收起路线","on":"failed","key":"doctor","mark":"return","show":false},
+    {"id":"escorts","title":"护卫展开","on":"signal","key":"escortsReady","track":"escort","times":2,"cooldown":30}
+  ]
+}

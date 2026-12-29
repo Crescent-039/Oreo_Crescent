@@ -176,6 +176,20 @@ local function api(p)
         assert(key(name),"expected data key")
         return copy(p.data[name])
     end
+    -- Read a single chapter without copying every other chapter first.
+    -- The caller can only address its own immutable configuration. The same
+    -- boundary and copy quota as data() apply to the returned subtree.
+    function plugin.dataAt(path)
+        assert(type(path)=="table" and #path>=1 and #path<=16,"expected a data path")
+        local part=p.data
+        for i=1,#path do
+            local k=rawget(path,i)
+            assert((type(k)=="string" and #k>=1 and #k<=96) or integer(k,1,0x7fffffff),"bad data path step")
+            if type(part)~="table" then return nil end
+            part=rawget(part,k)
+        end
+        return copy(part)
+    end
     function plugin.trace(name,ref)
         assert(key(name) and (ref==nil or type(ref)=="number"),"invalid trace")
         -- Resolve the trace writer captured by the trusted framework.

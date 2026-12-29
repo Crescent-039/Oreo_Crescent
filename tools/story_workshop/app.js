@@ -2,10 +2,11 @@
 'use strict';
 const $=id=>document.getElementById(id), S=Story, boot=JSON.parse($('seed').textContent);
 let project=S.structure(boot.project), avail=new Set(boot.files), src=boot.base, root=null;
-let durations=boot.durations||{},points=boot.waypoints||{};
+let durations=boot.durations||{},points=boot.waypoints||{},maps=boot.maps||{};
 const shotNames={0:'基地原点',1:'敌方前哨',2:'冰隙车队',3:'十七站指挥部',4:'北门防区',5:'冰隙哨所',6:'进站公路',7:'心灵中继',8:'北门外侧',9:'东坡',12:'雪原上空'};
+let mapContext='',lastStage='';
 const shotTitle=k=>{
-  const name=map().map==='project/polar.map'?shotNames[k]:'';
+  const name=mapContext==='project/polar.map'?shotNames[k]:'';
   return k+(name?'  '+name:'')+(points[k]?'  ('+points[k].join(', ')+')':'');
 };
 let tab='nodes', id=project.radio.hud.nodes.find(n=>n.op==='line')?.id || project.radio.hud.start;
@@ -82,6 +83,8 @@ function status(){
   $('origin').textContent=(dirty?'●  未保存  ·  ':'')+(root?root.name:src?'内置样例':'已导入的副本');
   $('undo').disabled=!undo.length||locked;$('redo').disabled=!redo.length||locked;
   $('save').disabled=locked;
+  $('battle').disabled=locked||!project.tactics;
+  $('battle').title=project.tactics?'编排区域、路线、演员和战场对白':'当前工程未安装 story.tactics 模块';
   $('summary').textContent=h().nodes.length+' 节点　'+h().nodes.filter(n=>n.op==='choice').length+' 决策　'+phrases().length+' 气泡　'+g().goals.length+' 目标　'+h().nodes.filter(n=>n.voice).length+' 句配音';
   $('hint').textContent=root?'Ctrl + S  保存到已打开的工程':'单机离线编辑　打开 Storywatch 文件夹可直接保存';
   $('check').textContent=issues.length?'检查剧本  ·  '+issues.length:'✓  剧本检查';
@@ -394,7 +397,16 @@ function metaForm(){
 function form(){
   const c=tab==='nodes'?node(id):tab==='cast'?h().cast[id]:tab==='bubbles'?bubble(id):tab==='goals'?g().goals.find(x=>x.id===id):null;
   if(tab!=='meta'&&tab!=='bubbles'&&!c){id=first();if(id&&tab!=='nodes')return form();id=h().nodes[0].id;tab='nodes'}
-  $('inspector').innerHTML='<div class="body">'+(tab==='nodes'?nodeForm(node(id)):tab==='cast'?actorForm(c):tab==='bubbles'?bubbleForm(c):tab==='goals'?goalForm(c):metaForm())+'</div>';
+  let context='';
+  if(project.flow.stages.length>1&&['nodes','bubbles','goals'].includes(tab)){
+    const where=S.stageUsers(project)[tab].get(id);
+    const stages=where?Array.from(where):project.flow.stages;
+    const current=stages.find(v=>v.id===lastStage)||stages[0];
+    mapContext=current.map;points=maps[mapContext]||{};
+    const choices=Object.fromEntries(stages.map(v=>[v.id,v.title+' · '+v.map]));
+    context=label('路径点参考地图','<select id="mapContext">'+opts(choices,current.id)+'</select>',where?'关联 '+stages.length+' 关':'外部调用');
+  }
+  $('inspector').innerHTML='<div class="body">'+context+(tab==='nodes'?nodeForm(node(id)):tab==='cast'?actorForm(c):tab==='bubbles'?bubbleForm(c):tab==='goals'?goalForm(c):metaForm())+'</div>';
 }
 function face(c) {
   const url=asset(portrait(c));
@@ -462,7 +474,7 @@ function preview() {
     (tab==='nodes'&&now?.id!==h().start?gap(nav('goto','↖ 返回剧本起点','quiet',h().start)):'');
 }
 function problems(){
-  issues=S.lint(project,avail,{durations,points});
+  issues=S.lint(project,avail,{durations,points:maps[map().map]||{},maps});
   const errors=issues.filter(e=>!e.warn).length;
   $('review').innerHTML='<h2>剧本检查</h2>'+(issues.length?issues.slice(0,4).map((e,i)=>nav('issue',e.message,'qa'+(e.warn?'':' bad'),i)).join('')+
     (issues.length>4?nav('check','查看全部 '+issues.length+' 条','quiet'):''):'<div class="solved">✓　当前剧本检查通过</div>')+
@@ -475,6 +487,8 @@ function problems(){
   }
 }
 function draw(reset=false) {
+  mapContext=map().map;
+  points=maps[mapContext]||{};
   const old=$('inspector').scrollTop;
   sidebar();form();problems();entries();preview();status();
   $('inspector').scrollTop=reset?0:old;
@@ -495,6 +509,10 @@ function setPortrait(c,file){
 }
 function bind(e) {
   const el=e.target, k=el.dataset.bind;
+  if(el.id==='mapContext'){
+    if(e.type==='change'){lastStage=el.value;draw()}
+    return;
+  }
   if(!k||locked)return;
   const instant=el.type==='checkbox'||el.tagName==='SELECT';
   const jsonField=k==='cueData'||k==='shotArgs';
@@ -584,14 +602,14 @@ function modal(title,body,buttons='') {
 }
 function close(){if($('sheet').open)$('sheet').close()}
 function exportJSON(name,data){
-  const a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)+'\n'],{type:'application/json;charset=utf-8'}));
+  const a=document.createElement('a'),url=URL.createObjectURL(new Blob([S.tactics.documentJSON(data)],{type:'application/json;charset=utf-8'}));
   a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),15000);
 }
 function filesDialog(){
-  modal('导入与导出','<p>工程副本保存对白、任务、头像布局和关卡资料。地图、Lua 脚本、图像和配音仍保存在原文件夹。</p>'+
+  modal('导入与导出','<p>工程副本保存对白、任务、头像布局、战场编排和关卡资料。地图、Lua 脚本、图像和配音仍保存在原文件夹。</p>'+
     '<div class="actions">'+nav('load','导入 JSON')+nav('export','导出完整副本','primary')+'</div>'+
     '<p>也可单独导出要替换的文件。请按下面的相对路径放回工程。</p>'+
-    Object.entries(S.paths).map(([k,p])=>'<div class="spread"><code>'+esc(p)+'</code>'+nav('one','导出','small',k)+'</div>').join(''));
+    Object.entries(S.paths).filter(([k])=>S.own(project,k)).map(([k,p])=>'<div class="spread"><code>'+esc(p)+'</code>'+nav('one','导出','small',k)+'</div>').join(''));
 }
 async function readFile(f){
   if(f.size>4*1024*1024)throw Error('文件过大 '+f.name);
@@ -624,7 +642,10 @@ async function wavDuration(f){
 async function readProject(dir,files) {
   const raw={}, object={}, media=[];
   for(const [k,p] of Object.entries(S.paths)){
-    const f=dir?await (await handle(dir,p)).getFile():files.get(p);
+    let f;
+    try{f=dir?await (await handle(dir,p)).getFile():files.get(p)}
+    catch(e){if(k==='tactics'&&e.name==='NotFoundError')continue;throw e}
+    if(k==='tactics'&&!f)continue;
     if(!f)throw Error('缺少文件 '+p);
     raw[k]=await readFile(f);
     try{object[k]=JSON.parse(raw[k])}catch{throw Error('JSON 格式错误 '+p)}
@@ -633,13 +654,27 @@ async function readProject(dir,files) {
   if(dir){
     for await(const item of dir.values())if(item.kind==='file'&&S.file(item.name)&&/\.(png|wav)$/i.test(item.name))media.push(await item.getFile());
   }else for(const [p,f] of files)if(S.file(p)&&/\.(png|wav)$/i.test(p))media.push(f);
-  const durations={},points={};
+  const durations={},maps={};
   for(const f of media)if(S.voice(f.name))durations[f.name]=await wavDuration(f);
-  const stage=object.flow.stages[0].map;
-  if(/^project\/[A-Za-z0-9_-]+\.map$/.test(stage)){
+  const stages=new Set(object.flow.stages.map(s=>s.map));
+  // Include loose project maps for authors adding a chapter. Read only map
+  // metadata and never evaluate INI text or write anything under Maps.
+  const include=name=>{
+    if(stages.size<128&&S.file(name)&&/\.(map|mpr|yrm)$/i.test(name))stages.add('project/'+name);
+  };
+  if(dir){
+    try{
+      const levels=await dir.getDirectoryHandle('Maps');
+      for await(const item of levels.values())if(item.kind==='file')include(item.name);
+    }catch(e){if(e.name!=='NotFoundError')throw e}
+  }else for(const key of files.keys())if(key.startsWith('Maps/'))include(key.slice(5));
+  for(const stage of stages){
+    if(!stage?.startsWith('project/')||!S.file(stage.slice(8))||!/\.(map|mpr|yrm)$/i.test(stage))continue;
+    const points={};
     const name='Maps/'+stage.slice(8);
     try{
       const f=dir?await (await handle(dir,name)).getFile():files.get(name);
+      if(f)maps[stage]=points;
       if(f && f.size<16*1024*1024){
         const lines=(await f.text()).split(/\r?\n/);
         let section=false;
@@ -651,7 +686,7 @@ async function readProject(dir,files) {
       }
     }catch(e){if(e.name!=='NotFoundError')throw e}
   }
-  return {dir,raw,object,media,durations,points};
+  return {dir,raw,object,media,durations,maps,points:maps[object.flow.stages[0].map]||{}};
 }
 function install(res,keep=false){
   stopAudio();
@@ -659,7 +694,8 @@ function install(res,keep=false){
   urls.clear();
   for(const f of res.media)urls.set(f.name,URL.createObjectURL(f));
   avail=new Set(urls.keys());root=res.dir;rawSource=res.raw;src='';
-  durations=res.durations;points=res.points;
+  durations=res.durations;points=res.points;maps=res.maps;
+  if(!keep)lastStage='';
   baseline=S.clone(res.object);clean=JSON.stringify(baseline);
   if(!keep){
     project=res.object;undo=[];redo=[];filter='';tab='nodes';
@@ -690,12 +726,14 @@ $('jsonFile').onchange=async function(){
     if(!this.files.length)return;
     const data=JSON.parse(await readFile(this.files[0]));
     const q=S.clone(project);
-    if(data?.format==='oreo-story-1')Object.assign(q,Object.fromEntries(Object.keys(S.paths).map(k=>[k,data.project[k]])));
+    if(data?.format==='oreo-story-1')Object.assign(q,Object.fromEntries(Object.keys(S.paths).filter(k=>k!=='tactics'||S.own(data.project,k)).map(k=>[k,data.project[k]])));
+    else if(data?.hud?.sheets)q.tactics=data;
     else if(data?.hud?.nodes)q.radio=data;
     else if(data?.hud?.goals)q.goals=data;
     else if(Array.isArray(data))q.layout=data;
     else if(data?.stages)q.flow=data;
     else throw Error('没有找到可导入的剧本资料');
+    if(q.tactics&&!baseline.tactics)throw Error('请先在工程安装 story.tactics 插件。');
     S.structure(q);S.lint(q,avail);
     checkpoint();project=q;goTab('nodes');flash('已导入，保存前仍可撤销。');
   }catch(e){flash(e.message)}finally{this.value=''}
@@ -722,7 +760,7 @@ async function save(){
     if(eq(project[k],baseline[k]))continue;
     const dest=await handle(root,p), current=await readFile(await dest.getFile());
     if(current!==rawSource[k])throw Error('外部文件已更新，未覆盖 '+p+'。请先导出副本，再打开工程。');
-    writes.push({k,dest,current,next:JSON.stringify(project[k],null,2)+'\n'});
+    writes.push({k,dest,current,next:S.tactics.documentJSON(project[k])});
   }
   if(!writes.length){flash('没有变化');return}
   const done=[];
@@ -755,8 +793,9 @@ function showIssues(){
 function help(){
   modal('使用剧情工坊','<p><b>一　打开工程</b><br>选择 Mods 内的 Storywatch 文件夹。请保留文件夹里的脚本、地图和资源。首次打开内置样例时可以直接试改。</p>'+
     '<p><b>二　连接剧情</b><br>选择左侧节点，修改对白、下一节点或条件。“插入”会接在有唯一下一节点的当前条目后面。移动上下顺序只改变列表。在「气泡」创建战场短句，回到对白、选择、事件或等待节点选取。任务里的「战场标记」可为目标开启图标、进度和屏外指引。</p>'+
-    '<p><b>三　试读和保存</b><br>试读时直接点选路径。等待信号时可以模拟成功或超时，不会改动游戏。撤销使用 Ctrl+Z，保存使用 Ctrl+S。配音只在点击试听时播放。</p>'+
-    '<p><b>四　重新打包</b><br>保存写回的是源工程。打开 Oreo 工坊检查并构建，然后启动新生成的战役包。旧战役包不会自动变化。</p><p class="note">本页离线运行。浏览器不支持目录写入时，可用“导入导出”逐一导出 JSON 文件。</p>');
+    '<p><b>三　战场编排</b><br>从关卡设置复制后续关卡，指定解锁条件与开场节点。标绘中点地图路径点画路线。演员绑定单位后，在动作中排队形、在事件中配触发条件与气泡。先处理红色检查提示，再保存工程。</p>'+
+    '<p><b>四　试读和保存</b><br>试读时直接点选路径。等待信号时可以模拟成功或超时，不会改动游戏。撤销使用 Ctrl+Z，保存使用 Ctrl+S。配音只在点击试听时播放。</p>'+
+    '<p><b>五　重新打包</b><br>保存写回的是源工程。打开 Oreo 工坊检查并构建，然后启动新生成的战役包。旧战役包不会自动变化。</p><p class="note">本页离线运行。浏览器不支持目录写入时，可用“导入导出”逐一导出 JSON 文件。</p>');
 }
 function testing(key,reset=false) {
   if(reset||!test)test={flags:new Map(Object.entries(h().flags||{})),trace:[]};
@@ -805,6 +844,10 @@ function add(duplicate=false){
   }
 }
 function remove(){
+  if(['bubbles','goals'].includes(tab)){
+    const ref=S.tactics.references(project,tab,id)[0];
+    if(ref){flash('战场编排中的 '+ref.stage+' / '+ref.id+' 仍在使用，请先修改它。');return}
+  }
   if(tab==='nodes'){
     if(h().nodes.length===1){flash('请保留一个节点');return}
     const choices=h().nodes.filter(n=>n.id!==id);
@@ -854,6 +897,7 @@ function action(cmd,v,e){
     }
     case 'issue':{
       const hit=issues[Number(v)];close();
+      if(hit.tab==='tactics'){battlefield(hit);break}
       goTab(hit.tab,hit.tab==='meta'?(['flags','flow'].includes(hit.id)?hit.id:'timing'):hit.id);break;
     }
     case 'check':showIssues();break;
@@ -913,6 +957,18 @@ $('undo').onclick=()=>restore(undo,redo);
 $('redo').onclick=()=>restore(redo,undo);
 $('help').onclick=help;
 $('check').onclick=showIssues;
+function battlefield(hit){
+  if(locked||!project.tactics)return;
+  stopAudio();
+  StoryBoard.open({
+    project:()=>project,maps,hit,checkpoint,dirty:changed,lastStage,
+    remember:s=>{lastStage=s},
+    refresh:()=>{points=maps[map().map]||{};problems();entries();status()},
+    restore:redoing=>redoing?restore(redo,undo):restore(undo,redo),
+    history:()=>[undo.length,redo.length],back:()=>draw(),go:goTab,save:()=>guard(save),
+  });
+}
+$('battle').onclick=()=>battlefield();
 $('graph').onclick=()=>{
   if(locked)return;
   stopAudio();
@@ -921,7 +977,7 @@ $('graph').onclick=()=>{
 $('test').onclick=()=>issues.some(e=>!e.warn)?showIssues():testing(tab==='nodes'?id:h().start,true);
 $('sheet').addEventListener('close',()=>{test=null;stopAudio()});
 document.addEventListener('keydown',e=>{
-  if(locked||$('sheet').open||$('atlas').open||(!e.ctrlKey&&!e.metaKey))return;
+  if(locked||$('sheet').open||$('atlas').open||$('battleRoom').open||(!e.ctrlKey&&!e.metaKey))return;
   const k=e.key.toLowerCase();
   if(k==='s'){e.preventDefault();guard(save)}
   if(k==='z'||k==='y'){

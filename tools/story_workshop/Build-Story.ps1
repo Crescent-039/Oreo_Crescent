@@ -4,7 +4,9 @@
 param(
     [string]$Kit,
     [switch]$Play,
-    [switch]$Export
+    [switch]$Export,
+    [ValidatePattern('\A[A-Za-z0-9][A-Za-z0-9_-]{0,47}\z')]
+    [string]$Project = 'Storywatch'
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -15,7 +17,7 @@ if ([string]::IsNullOrWhiteSpace($Kit)) {
 $Kit = (Resolve-Path -LiteralPath $Kit).Path
 $studio = Join-Path $Kit 'OreoStudio.exe'
 $game = Join-Path $Kit 'Oreo.exe'
-$src = Join-Path $Kit 'Mods\Storywatch'
+$src = Join-Path (Join-Path $Kit 'Mods') $Project
 foreach ($item in @($studio,$game,(Join-Path $src 'flow.json'),(Join-Path $src 'Plugins\Radio\game.json'))) {
     if (!(Test-Path -LiteralPath $item -PathType Leaf)) { throw "Missing file $item" }
 }
@@ -24,7 +26,7 @@ $utf8 = [Text.UTF8Encoding]::new($false)
 $owner = [Diagnostics.ProcessStartInfo]::new()
 $owner.WorkingDirectory = $Kit
 $owner.FileName = $studio
-$owner.Arguments = '--mod "Mods\Storywatch" --serve --game "Oreo.exe"'
+$owner.Arguments = '--mod "Mods\' + $Project + '" --serve --game "Oreo.exe"'
 $owner.UseShellExecute = $false
 $owner.CreateNoWindow = $true
 $owner.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
@@ -70,7 +72,7 @@ Write-Output "Verified $package"
 if ($Export) {
     $dir = Join-Path $Kit 'Builds'
     $null = [IO.Directory]::CreateDirectory($dir)
-    $target = Join-Path $dir ('Storywatch-' + $build.id.Substring(0,16) + '.oreopak')
+    $target = Join-Path $dir ($Project + '-' + $build.id.Substring(0,16) + '.oreopak')
     if (!(Test-Path -LiteralPath $target)) {
         [IO.File]::Copy($package, $target, $false)
     }

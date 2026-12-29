@@ -792,6 +792,11 @@ pub(super) fn dispatch_draw_passes(
         .selection_overlay
         .as_ref()
         .map(|o| o.white_texture());
+    // Story guidance belongs to this live terrain pass. Real tactical
+    // orders, structures, units and the shroud must remain on top.
+    if let (Some(white),Some((buf,count))) = (bracket_tex,pool.get("story_guides")) {
+        renderer.batch_renderer.draw_story_guides(&mut pass,white,buf,count);
+    }
     // VERA ground marks (the formation line's dots, the ferry's pick-up and
     // drop circles) lie on the ground. They follow the kept terrain picture,
     // so are never stored in it, and precede the building bases and every

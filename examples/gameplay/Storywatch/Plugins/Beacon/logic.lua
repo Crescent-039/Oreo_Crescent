@@ -1,6 +1,7 @@
 -- Only this plug-in knows the units, locations and victory rules of Station 17.
 local radio=Plugin.require("story.radio")
 local goals=Plugin.require("story.goals")
+local tactics=Plugin.require("story.tactics")
 local profile=Plugin.data("flow")
 local assault=profile and profile.stats.assault or 1
 local us,enemy,pilot,hq,gate,warhead
@@ -82,7 +83,7 @@ local function resolve(ok)
     won=ok
     local saved=ok and arrival and true or false
     stage(4)
-    radio.bubble("")
+    tactics.endStage()
     View.set("incoming",0)
     mark("saved",saved and 1 or 0)
     mark("outcome",ok and (saved and 1 or 2) or 3)
@@ -105,14 +106,15 @@ local function send()
     goal("reply","hide")
     goal("hold","start")
     goal("convoy","start")
-    for i,truck in ipairs(trucks) do move(truck.id,truck.x,truck.y) end
+    tactics.play("march")
     publish()
 end
 local function escort()
     for i=1,2 do
         local unit=Mode.spawn(us,"LTNK",vera.cell(90,78+i))
-        move(unit,92,80+i)
+        if alive(unit) then tactics.bind{id=i==1 and "left" or "right",unit=unit} end
     end
+    tactics.signal("escortsReady")
 end
 local staged=false
 Events.listen("story.radio","page",function(e)
@@ -121,7 +123,7 @@ Events.listen("story.radio","page",function(e)
         goal("reply","start")
         -- Roll to the rendezvous only. The player's choice at the gate is
         -- still the sole authority for dispatch, the countdown and pursuit.
-        for i,truck in ipairs(trucks) do move(truck.id,92+(i-1)*2,80) end
+        tactics.play("stage")
     end
 end)
 Events.listen("story.radio","cue",function(e)
@@ -147,14 +149,19 @@ Events.listen("story.radio","cue",function(e)
             if alive(doctor) then
                 radio.subject{slot=3,unit=doctor}
                 goals.track{id="doctor",unit=doctor}
+                tactics.bind{id="doctor",unit=doctor}
+                tactics.play("bringHome")
+                tactics.signal("rescueStarted")
             end
-            move(doctor,79,80)
         else
             goal("doctor","failed")
             Resources.add(us,"power",60)
             vera.action("Heal",hq,{value=500})
             local tank=Mode.spawn(us,"YTNK",vera.cell(87,81))
-            move(tank,89,81)
+            if alive(tank) then
+                tactics.bind{id="reserve",unit=tank}
+                tactics.play("reinforce")
+            end
         end
     elseif k=="stand" then
         stage(3)
@@ -171,34 +178,25 @@ Events.listen("story.radio","cue",function(e)
         Mode.finish(success and us or enemy)
     end
 end)
-local trackedLead,entered
-local function checkConvoy(t)
+local trackedLead
+local function checkConvoy()
     local lost,lead=0,nil
-    for i,truck in ipairs(trucks) do
+    for _,truck in ipairs(trucks) do
         if not truck.safe then
             if not alive(truck.id) then
                 lost=lost+1
+            elseif tactics.contains{id="intake",unit=truck.id} then
+                truck.safe=true
+                arrivals=arrivals+1
+                mark("arrived",arrivals)
+                goal("convoy","set",arrivals)
+                if arrivals==1 then radio.bubble("tracks") end
+                if arrivals==3 then
+                    goal("convoy","done")
+                    radio.bubble("close")
+                end
             else
-                local x=vera.cell_xy(vera.get(truck.id,"Cell"))
-                -- Location beats stay in sync even if the introduction is skipped.
-                if i==2 and x and x<=89 and not entered then
-                    entered=true
-                    radio.bubble("dispatch")
-                end
-                if x and x<=82 then
-                    truck.safe=true
-                    arrivals=arrivals+1
-                    mark("arrived",arrivals)
-                    goal("convoy","set",arrivals)
-                    if arrivals==1 then radio.bubble("tracks") end
-                    if arrivals==3 then
-                        goal("convoy","done")
-                        radio.bubble("close")
-                    end
-                else
-                    lead=lead or truck.id
-                    if t%90==0 then move(truck.id,truck.x,truck.y) end
-                end
+                lead=lead or truck.id
             end
         end
     end
@@ -211,14 +209,11 @@ local function checkConvoy(t)
         if not alive(doctor) then
             doctor=nil
             goal("doctor","failed")
-        else
-            local x=vera.cell_xy(vera.get(doctor,"Cell"))
-            if x and x<=82 then
-                arrival=true
-                mark("saved",1)
-                goal("doctor","done")
-                radio.bubble("back")
-            elseif t%90==0 then move(doctor,79,80) end
+        elseif tactics.contains{id="intake",unit=doctor} then
+            arrival=true
+            mark("saved",1)
+            goal("doctor","done")
+            radio.bubble("back")
         end
     end
 end
@@ -238,10 +233,13 @@ function on_start()
             if x and x<=87 then assert(vera.set(b,"Owner",us)==0,"failed to capture "..kind) end
         end
     end
-    for i,unit in ipairs(vera.find{type="TRUCKA",owner=us}) do
-        trucks[i]={id=unit,x=72+i,y=78+i}
+    tactics.begin(profile and profile.stage or "station")
+    assert(tactics.bind{id="hq",unit=hq},"missing headquarters")
+    for i,role in ipairs({"lead","second","last"}) do
+        local unit=tactics.unit(role)
+        assert(unit>0,"missing convoy actor "..role)
+        trucks[i]={id=unit}
     end
-    assert(#trucks==3,"expected three convoy trucks")
     radio.subject{slot=1,unit=trucks[2].id}
     radio.subject{slot=2,unit=pilot}
     goals.track{id="reply",unit=trucks[2].id}
@@ -251,14 +249,14 @@ function on_start()
     View.set("limit",vera.get(hq,"Strength"))
     stage(1)
     publish()
-    radio.play()
+    radio.play(tactics.entry())
 end
 function on_frame(t)
     if phase~=2 and phase~=3 then return end
     if not alive(hq) or vera.get(hq,"Owner")~=us then resolve(false) return end
     if t%5==0 then
         publish()
-        checkConvoy(t)
+        checkConvoy()
         if phase>=4 then return end
     end
     local d=t-dispatch
@@ -269,7 +267,6 @@ function on_frame(t)
             if v~=hq and alive(v) then vera.action("Heal",v,{value=160}) end
         end
     end
-    if d==48 then radio.bubble("east") end
     if d==135 then
         goal("doctor","start")
         radio.signal("knock")
@@ -278,8 +275,6 @@ function on_frame(t)
         local elapsed=t-stand
         if elapsed==25 then wave(1,{"BRUTE","INIT","BRUTE","LTNK"}) end
         if elapsed==260 then wave(0,{"YTNK","LTNK","INIT","LTNK"}) end
-        if elapsed==410 then radio.bubble("push") end
-        if elapsed==730 then radio.bubble("storm") end
         if elapsed==590 then wave(-1,{"LTNK","YTNK","BRUTE","LTNK","INIT"}) end
         if elapsed==860 and route==1 then wave(0,{"LTNK","LTNK","BRUTE"}) end
         if goals.get("snow").state=="done" then resolve(arrivals>=2) end

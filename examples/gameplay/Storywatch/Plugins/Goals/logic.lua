@@ -84,6 +84,7 @@ local function change(req)
 end
 Plugin.provide("change",function(req) req.clock=nil return change(req) end)
 Plugin.provide("get",get)
+Plugin.provide("has",function(id) return byId[id]~=nil end)
 -- Use only the mission's bindings, never a handle provided by a player.
 -- A zero binding returns the pointer to its authored waypoint.
 local tracked={}

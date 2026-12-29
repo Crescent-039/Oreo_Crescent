@@ -1,12 +1,13 @@
 /* Data-only operations shared by the standalone workshop and its offline tests. */
 const Story = (() => {
   'use strict';
+  const tactics=typeof module!=='undefined'&&module.exports?require('./tactics.js'):StoryTactics;
   const kinds = {line:'对白',choice:'选择',card:'场景字幕',cue:'事件',set:'赋值',
     branch:'条件',pause:'等待',await:'等信号',end:'结束'};
   const cueNames = {light:'点灯引路',patrol:'静默护送',dispatch:'车队出发',rescue:'折返营救',
     reinforce:'加固北门',stand:'开始坚守',objective:'更新目标',victory:'战役胜利',defeat:'战役失败'};
   const paths = {radio:'Plugins/Radio/game.json',goals:'Plugins/Goals/game.json',
-    layout:'Plugins/Radio/ui.json',flow:'flow.json'};
+    layout:'Plugins/Radio/ui.json',flow:'flow.json',tactics:'Plugins/Tactics/game.json'};
   // External Lua uses these keys directly. Do not apply this contract to
   // other campaigns opened from the same instance of the editor.
   const markerIcons={move:'前往',guard:'防守',escort:'护送',rescue:'救援',attack:'攻击',radio:'通讯'};
@@ -35,6 +36,7 @@ const Story = (() => {
   function replaceTarget(model,id,to) {
     const h=model.radio.hud;
     if(h.start===id) h.start=to;
+    for(const e of tactics.references(model,'nodes',id))e.o[e.prop]=to;
     for(const n of h.nodes){
       for(const k of ['next','otherwise','timeout'])if(n[k]===id)n[k]=to;
       if(n.op==='choice')for(const o of n.options)if(o.to===id)o.to=to;
@@ -164,11 +166,57 @@ const Story = (() => {
        b.nodes.some(n=>n.shot!==undefined&&(!object(n.shot)||shotTracks.some(k=>n.shot[k]!==undefined&&!array(n.shot[k]))))||
        (b.flags&&!object(b.flags)))throw Error('文件结构不符合剧情工坊格式，请选择含有 Plugins 和 flow.json 的工程。');
     if(new Set(b.nodes.map(n=>n.id)).size!==b.nodes.length)throw Error('工程里有重复节点编号，请先修正。');
+    tactics.structure(m);
     return m;
+  }
+  // A shared dialogue graph can have different entry points on different
+  // maps. Keep the map checks scoped to actual users of a node or a line.
+  function stageUsers(m){
+    const uses={nodes:new Map(),bubbles:new Map(),goals:new Map()};
+    const pages=new Map(m.radio.hud.nodes.map(n=>[n.id,n]));
+    for(const stage of m.flow.stages){
+      const entry=tactics.sheets(m).find(x=>x.id===stage.id)?.entry||m.radio.hud.start;
+      const add=(kind,id)=>{
+        if(!id)return;
+        const index=uses[kind];
+        if(!index.has(id))index.set(id,new Set());
+        index.get(id).add(stage);
+      };
+      const pending=[entry],seen=new Set();
+      while(pending.length){
+        const id=pending.pop(),page=pages.get(id);
+        if(!page||seen.has(id))continue;
+        seen.add(id);add('nodes',id);add('bubbles',page.bubble);
+        pending.push(...targets(page));
+      }
+      const b=tactics.bank(m,stage.id);
+      for(const mark of b?.marks||[])add('goals',mark.goal);
+      for(const r of b?.events||[]){
+        add('bubbles',r.say);add('goals',r.goal);
+        if(tactics.goals.includes(r.on))add('goals',r.key);
+      }
+    }
+    return uses;
   }
   function lint(m,resources,metadata={}) {
     const errors=[],book=m.radio.hud, defs=m.goals.hud, goals=defs.goals;
     const ids=new Map(book.nodes.map(n=>[n.id,n]));
+    const uses=stageUsers(m),knownMaps=new Map();
+    for(const s of m.flow.stages){
+      const wp=metadata.maps?.[s.map]??(s===m.flow.stages[0]?metadata.points:undefined);
+      if(wp&&Object.keys(wp).length)knownMaps.set(s.map,wp);
+    }
+    const checkLocation=(kind,id,number,check,label)=>{
+      if(!int(number,0,2147483647)||!knownMaps.size)return;
+      const stages=uses[kind].get(id);
+      if(!stages){
+        // External Lua can activate this record on any of the maps.
+        if(!Array.from(knownMaps.values()).some(v=>own(v,number)))check('地图缺少'+label+number);
+        return;
+      }
+      const missing=Array.from(stages).filter(s=>knownMaps.has(s.map)&&!own(knownMaps.get(s.map),number));
+      if(missing.length)check((missing.length>1?missing[0].id+' 等 '+missing.length+' 关':missing[0].id)+' 缺少'+label+number);
+    };
     const assets=new Set(m.radio.files||[]);
     const say=(tab,id,message,warn=false)=>errors.push({tab,id,message,warn});
     const err=(id,message,warn)=>say('nodes',id,message,warn);
@@ -176,6 +224,8 @@ const Story = (() => {
     if(book.auto!==undefined && typeof book.auto!=='boolean')say('meta','auto','自动继续开关必须为布尔值');
     if(!int(book.typingMs??40,0,150))say('meta','typingMs','每个字的间隔范围为 0 到 150 毫秒');
     if(!int(book.frameMs??32,1,1000)||(book.frameMs??32)!==(defs.frameMs??32))say('meta','clock','通讯和任务需要相同的帧长');
+    for(const k of ['flow','radio','layout','goals'])if(tactics.bytes(m[k])>tactics.fileLimit)
+      say('meta','files',paths[k]+' 超过单文件 256 KiB 上限，请精简或分卷');
     if(assets.size>256)say('meta','files','单插件资源上限为 256 项');
     for(const f of assets)if(!file(f)||(resources&&!resources.has(f)))say('meta','files','缺少或不支持的文件 '+f);
     for(const [name,v] of Object.entries(book.flags||{}))if(!key(name)||!int(v,-2147483647,2147483647))say('meta','flags','变量无效 '+name);
@@ -207,8 +257,8 @@ const Story = (() => {
       if(b.frames!==undefined&&!int(b.frames,1,5400))check('气泡时长限 1 到 5400 帧');
       if(b.subject!==undefined){
         if(!int(b.subject,1,4)||b.waypoint!==undefined)check('气泡只能绑定一个单位槽或路径点');
-      }else if(!int(b.waypoint,0,2147483647)||(metadata.points&&Object.keys(metadata.points).length&&!own(metadata.points,b.waypoint)))
-        check('请检查气泡路径点 '+(b.waypoint??''));
+      }else if(!int(b.waypoint,0,2147483647))check('请检查气泡路径点 '+(b.waypoint??''));
+      else checkLocation('bubbles',b.id,b.waypoint,check,'气泡路径点 ');
       fieldStyle(b,check);
     }
     const goalIds=new Set();
@@ -222,8 +272,7 @@ const Story = (() => {
       if(g.kind!=='main'&&g.kind!=='side')check('目标类型无效');
       if(g.waypoint!==undefined){
         if(!int(g.waypoint,0,2147483647))check('定位目标需要有效的地图路径点');
-        else if(metadata.points&&Object.keys(metadata.points).length&&!own(metadata.points,g.waypoint))
-          check('本关地图缺少任务路径点 '+g.waypoint);
+        else checkLocation('goals',g.id,g.waypoint,check,'任务路径点 ');
       }
       if(g.marker!==undefined){
         const p=g.marker;
@@ -257,11 +306,14 @@ const Story = (() => {
         if(!calloutIds.has(n.bubble))check('找不到战场气泡 '+n.bubble);
         if(!['line','choice','cue','pause'].includes(op)||n.shot?.mode==='movie')check('气泡适用于事件、等待、非过场对白和选择节点');
       }
-      if(n.shot)for(const msg of shotIssues(n,book.skies,metadata.points))check(msg);
+      if(n.shot){
+        for(const msg of shotIssues(n,book.skies))check(msg);
+        if(Array.isArray(n.shot.camera))for(const wp of new Set(n.shot.camera.map(k=>k?.waypoint)))
+          checkLocation('nodes',n.id,wp,check,'分镜路径点 ');
+      }
       if(n.camera&&(!['choice','card','line'].includes(op)||!int(n.camera.waypoint,0,2147483647)||
         !int(n.camera.speed??0,0,4)))check('镜头需要有效路径点和速度');
-      if(n.camera&&metadata.points&&Object.keys(metadata.points).length&&!own(metadata.points,n.camera.waypoint))
-        check('本关地图缺少路径点 '+n.camera.waypoint);
+      if(n.camera)checkLocation('nodes',n.id,n.camera.waypoint,check,'路径点 ');
       if(n.voice && (!voice(n.voice)||!assets.has(n.voice)||!['line','choice'].includes(op)))check('配音需要已声明的本地 WAV');
       if(n.voice&&metadata.durations&&own(metadata.durations,n.voice)){
         const seconds=metadata.durations[n.voice];
@@ -292,7 +344,7 @@ const Story = (() => {
         }
       }
     }
-    const explored=new Set(), pending=[book.start];
+    const explored=new Set(), pending=[book.start,...tactics.sheets(m).map(s=>s.entry).filter(Boolean)];
     while(pending.length) {
       const id=pending.pop(), n=ids.get(id);
       if(!n||explored.has(id))continue;
@@ -319,11 +371,11 @@ const Story = (() => {
     loops(false);
     if(!errors.some(e=>!e.warn))loops(true);
     if(!m.flow.title?.trim()||!m.flow.stages[0].title?.trim())say('meta','flow','请填写战役名和关卡名');
-    return errors;
+    return errors.concat(tactics.lint(m,metadata));
   }
   const short=n=>n.op==='card'?n.title:n.text||(n.op==='cue'?cueNames[n.name]||n.name:
     n.op==='await'?n.signal:n.op==='pause'?n.frames+' 帧':n.op==='end'?'场景结束':
     n.var+(n.op==='set'?' ← ':' = ')+n.value);
-  return {markerIcons,shotModes,curves,weatherFields,shotLength,shotIssues,retimeShot,clone,kinds,cueNames,paths,station,key,len,int,text,file,voice,targets,rename,insert,remove,structure,lint,unique,short,own};
+  return {tactics,stageUsers,markerIcons,shotModes,curves,weatherFields,shotLength,shotIssues,retimeShot,clone,kinds,cueNames,paths,station,key,len,int,text,file,voice,targets,rename,insert,remove,structure,lint,unique,short,own};
 })();
 if(typeof module!=='undefined' && module.exports) module.exports=Story;

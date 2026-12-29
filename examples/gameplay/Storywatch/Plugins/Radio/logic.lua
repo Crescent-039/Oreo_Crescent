@@ -1,7 +1,17 @@
 -- Synchronized dialogue graph. Only the director's seat can issue an intent.
 -- The HUD has no write access to flags, timers, queues or battlefield effects.
-local book=assert(Plugin.data("hud"),"Radio requires game.json / hud")
-local nodes,cast=book.nodes,book.cast
+-- Long campaigns may exceed the per-value copy limit across many small
+-- scenes. Copy individual nodes without relaxing the SDK boundary.
+local book,nodes={},{}
+for _,name in ipairs({"start","cast","flags","auto","frameMs","typingMs","skies","bubbles"}) do
+    book[name]=Plugin.dataAt{"hud",name}
+end
+local cast=book.cast
+for i=1,513 do
+    local node=Plugin.dataAt{"hud","nodes",i}
+    if not node then break end
+    nodes[i]=node
+end
 local ids,flags,signals,queue,history={},{},{},{},{}
 local director,current,scene,due,ticket=nil,0,nil,0,0
 local running,auto=false,book.auto==true
@@ -134,9 +144,10 @@ validate()
 -- Four simultaneous speakers. Snapshot the actual actor with each phrase:
 -- changing a camera subject later must not move words to a different unit.
 -- Timings are simulation frames, independent of camera, UI rate and saves.
-local channels,serial={},0
-local function bubble(id)
+local channels,serial,waiting={},0,{}
+local function bubble(id,request)
     if id=="" then
+        waiting={}
         for i=1,4 do
             if channels[i] then
                 View.set("phrase"..i,0)
@@ -148,18 +159,33 @@ local function bubble(id)
         local index=phrases[id]
         if not index then return false end
         local b=bubbles[index]
-        local actor=subjects[b.subject] or 0
+        local actor=request and request.actor or subjects[b.subject] or 0
         if b.subject and actor==0 then return false end
-        local now,slot=vera.frame(),1
+        local priority=request and request.priority or 5
+        local now,slot,weak=vera.frame(),nil,nil
         for i=1,4 do
             local old=channels[i]
+            if old and old.expiry<=now then
+                channels[i],old=nil,nil
+                View.set("phrase"..i,0)
+                View.set("actor"..i,0)
+            end
             if old and (old.index==index or (old.actor==actor and old.point==b.waypoint)) then
+                -- Normal script lines are explicit cuts. Reactions wait for
+                -- their speaker unless the new line has strictly higher urgency.
+                if request and priority<=old.priority then return false end
                 slot=i
                 break
             end
-            if not old or (channels[slot] and old.expiry<channels[slot].expiry) then slot=i end
+            if not old then slot=i
+            elseif not weak or old.priority<channels[weak].priority
+                or (old.priority==channels[weak].priority and old.expiry<channels[weak].expiry) then weak=i end
         end
-        channels[slot]={actor=actor,point=b.waypoint,index=index,expiry=now+(b.frames or 100)}
+        if not slot then
+            if request and priority<=channels[weak].priority then return false end
+            slot=weak
+        end
+        channels[slot]={actor=actor,point=b.waypoint,index=index,priority=priority,expiry=now+(b.frames or 100)}
         View.set("phrase"..slot,index)
         View.set("said"..slot,now)
         View.set("actor"..slot,actor)
@@ -169,6 +195,64 @@ local function bubble(id)
     return true
 end
 Plugin.provide("bubble",bubble)
+Plugin.provide("hasPage",function(id) return ids[id]~=nil end)
+Plugin.provide("hasBubble",function(id) return phrases[id]~=nil end)
+Plugin.provide("mobile",function(id) return phrases[id]~=nil and bubbles[phrases[id]].subject~=nil end)
+Plugin.provide("withdrawActor",function(unit)
+    for i=#waiting,1,-1 do if waiting[i].actor==unit then table.remove(waiting,i) end end
+    return true
+end)
+Plugin.provide("withdraw",function(tag)
+    assert(key(tag),"invalid speech tag")
+    for i=#waiting,1,-1 do if waiting[i].tag==tag then table.remove(waiting,i) end end
+    return true
+end)
+-- Intent is sampled on the simulation clock. No local visibility, camera or
+-- audio feedback ever affects order. Equal priorities are FIFO. Delayed
+-- phrases retain their original speaker and cannot move to a replacement.
+Plugin.provide("say",function(r)
+    local b=bubbles[phrases[r.id]]
+    if not b then return false end
+    local p,ttl=r.priority or 4,r.ttl or 120
+    assert(int(p,1,9) and int(ttl,1,1800),"invalid reaction priority or lifetime")
+    assert(not r.tag or key(r.tag),"invalid speech tag")
+    local actor=r.actor or subjects[b.subject] or 0
+    if b.subject and (not int(actor,1,0x7fffffff) or (vera.get(actor,"Health") or 0)<=0) then return false end
+    if not b.subject and r.actor then return false end
+    local now=vera.frame()
+    for i=1,4 do
+        local ch=channels[i]
+        if ch and ch.expiry>now and ch.index==phrases[r.id] and ch.actor==actor and ch.priority>=p then return false end
+    end
+    for i=#waiting,1,-1 do
+        local old=waiting[i]
+        if now>=old.untilFrame then table.remove(waiting,i)
+        elseif old.id==r.id then
+            if old.priority>=p and old.actor==actor then return false end
+            table.remove(waiting,i)
+        end
+    end
+    local slot=#waiting+1
+    while slot>1 and waiting[slot-1].priority<p do slot=slot-1 end
+    if slot>16 then return false end
+    table.insert(waiting,slot,{id=r.id,priority=p,actor=actor,tag=r.tag,untilFrame=now+ttl,
+        subject=not r.actor and b.subject or nil,owner=actor~=0 and vera.get(actor,"Owner") or nil})
+    waiting[17]=nil
+    return true
+end)
+local function air(t)
+    local i=1
+    while i<=#waiting do
+        local r=waiting[i]
+        if t>=r.untilFrame or (r.subject and subjects[r.subject]~=r.actor)
+           or (r.actor~=0 and ((vera.get(r.actor,"Health") or 0)<=0 or vera.get(r.actor,"Owner")~=r.owner)) then
+            table.remove(waiting,i)
+        elseif bubble(r.id,r) then
+            table.remove(waiting,i)
+            Plugin.trace("reaction",phrases[r.id])
+        else i=i+1 end
+    end
+end
 
 local function record(i,option)
     -- Last six spoken lines and decisions are part of the replicated view.
@@ -341,7 +425,7 @@ end)
 Plugin.provide("set",function(arg) flag(arg.var,arg.value) return true end)
 Plugin.provide("get",function(name) return flags[name] or 0 end)
 Plugin.provide("status",function()
-    return {node=current>0 and nodes[current].id or "",scene=scene or "",serial=ticket,busy=current>0,queued=#queue}
+    return {node=current>0 and nodes[current].id or "",scene=scene or "",serial=ticket,busy=current>0,queued=#queue,speechWaiting=#waiting}
 end)
 function on_start()
     director=assert(vera.humans()[1],"story needs a human director")
@@ -349,6 +433,7 @@ function on_start()
     View.set("automatic",auto and 1 or 0)
 end
 function on_frame(t)
+    if #waiting>0 then air(t) end
     if continuation then
         local pending=continuation
         continuation=nil

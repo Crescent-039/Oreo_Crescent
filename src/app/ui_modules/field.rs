@@ -25,6 +25,8 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod callouts;
+#[cfg(not(target_arch = "wasm32"))]
+mod ground;
 
 use vera20k_gui::status::{Amount, WorldCmd, WorldOp};
 
@@ -47,6 +49,9 @@ use super::status::{SLOTS, StatusObject};
 /// order.
 #[derive(Default)]
 pub(crate) struct FieldInstances {
+    pub(crate) guides: Vec<SpriteInstance>,
+    #[cfg(not(target_arch = "wasm32"))]
+    counts: Vec<usize>,
     pub(crate) fills: Vec<SpriteInstance>,
     pub(crate) pictures: Vec<SpriteInstance>,
     /// The picture files' pictures, after the named ones: each run's on
@@ -120,6 +125,7 @@ pub(crate) fn build(ui: &UiModules, view: &FieldView<'_>, font: &BitFont) -> Fie
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(hud) = &ui.gameplay {
         let zoom = zoom_of(view);
+        ground::build(hud, view, &mut out);
         for (id, text, color, dx, dy) in &hud.world {
             let Some(((x, y), _)) = object_anchor(view, *id) else {
                 continue;

@@ -21,7 +21,7 @@ use crate::render::surface_line::SurfaceStroke;
 /// Vertex shader: generates quad from vertex_index, applies per-instance position/size,
 /// and transforms screen-space pixel coordinates to clip space using the camera uniform.
 /// Fragment shader: samples the sprite texture with per-instance UV coordinates.
-pub(crate) const BATCH_SHADER: &str = include_str!("batch_shader.wgsl");
+pub(crate) const BATCH_SHADER: &str = concat!(include_str!("batch_shader.wgsl"),"\n",include_str!("story_ground.wgsl"));
 
 /// WGSL shader with per-pixel Z-depth output via @builtin(frag_depth).
 /// Samples a parallel R8 depth atlas to compute per-pixel terrain depth.
@@ -824,6 +824,7 @@ pub struct BatchRenderer {
     /// depth write OFF. Overlays draw unconditionally over terrain because
     /// tiles without Z-data skip Z-testing entirely.
     overlay_passthrough_pipeline: wgpu::RenderPipeline,
+    guide_pipeline: wgpu::RenderPipeline,
     /// The same direct store with quads on the frame's own pixel lattice
     /// (`vs_frame`), for the frame health strips a zoomed frame draws after
     /// its world (`object_extras::defer_health_to_frame`).
@@ -1234,6 +1235,7 @@ impl BatchRenderer {
         };
         let overlay_passthrough_pipeline =
             passthrough("Batch Pipeline (Overlay Passthrough)", "vs_main", "fs_main");
+        let guide_pipeline = passthrough("Story ground guides", "vs_guide", "fs_guide");
         let frame_passthrough_pipeline =
             passthrough("Batch Pipeline (Frame Passthrough)", "vs_frame", "fs_main");
         let smooth_chrome_pipeline = passthrough(
@@ -1861,6 +1863,7 @@ impl BatchRenderer {
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             water_mask_pipeline,
             overlay_passthrough_pipeline,
+            guide_pipeline,
             frame_passthrough_pipeline,
             smooth_chrome_pipeline,
             ui_encoded_pipelines,
@@ -3101,6 +3104,22 @@ impl BatchRenderer {
         count: u32,
     ) {
         self.draw_with_buffer_passthrough_range(render_pass, texture, buffer, 0, count);
+    }
+
+    /// Vertex data is a surface patch, not a screen-aligned sprite.
+    pub(crate) fn draw_story_guides<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        white: &'a BatchTexture,
+        buffer: &'a wgpu::Buffer,
+        count: u32,
+    ) {
+        if count == 0 {return;}
+        pass.set_pipeline(&self.guide_pipeline);
+        pass.set_bind_group(0, &self.camera_bind_group, &[]);
+        pass.set_bind_group(1, &white.bind_group, &[]);
+        pass.set_vertex_buffer(0, buffer.slice(..));
+        pass.draw(0..6, 0..count);
     }
 
     /// A chrome page's direct store. With `smooth`, an enlarged quad draws

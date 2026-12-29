@@ -102,6 +102,8 @@ test('an unfinished graph stays navigable with joins, cycles and missing targets
 });
 test('similarly named objectives in another project have no station dependencies',()=>{
   const p=fresh();
+  // This case models a project without the optional battlefield module.
+  delete p.tactics;
   p.goals.hud.goals.pop();
   assert(s.lint(p).some(e=>e.warn&&e.message.includes('snow')));
   p.flow.plugin='sample.base';
@@ -109,9 +111,9 @@ test('similarly named objectives in another project have no station dependencies
 });
 test('a tracked objective supports waypoint zero and missing map points are diagnosed',()=>{
   const p=fresh(),g=p.goals.hud.goals[0];
-  const metadata={points:Object.fromEntries(Array.from({length:14},(_,i)=>[i,[7,3]]))};
+  const metadata={points:Object.fromEntries(Array.from({length:44},(_,i)=>[i,[i%8,Math.floor(i/8)]]))};
   g.waypoint=0;assert.deepEqual(s.lint(p,null,metadata),[]);
-  g.waypoint=34;
+  g.waypoint=144;
   assert(s.lint(p,null,metadata).some(e=>e.id===g.id&&e.tab==='goals'&&!e.warn));
   delete g.waypoint;
   assert(s.lint(p,null,metadata).some(e=>e.id===g.id&&e.message.includes('标记')));
@@ -157,6 +159,7 @@ test('marker labels reserve space for counters and enum controls validate',()=>{
 });
 test('projects authored before battlefield callouts need no migration',()=>{
   const p=fresh(),h=p.radio.hud;
+  delete p.tactics;
   delete h.bubbles;
   for(const n of h.nodes)delete n.bubble;
   for(const d of p.goals.hud.goals)delete d.marker;
@@ -194,4 +197,177 @@ test('retiming dense bursts never collapses consecutive keys',()=>{
     assert.equal(track[0].at,0);assert.equal(track.at(-1).at,24);
     for(let i=1;i<track.length;i++)assert.ok(track[i].at>track[i-1].at);
   }
+});
+
+test('stage records do not alias, and every actor, route and rule stays local',()=>{
+  const p=fresh(),d=s.tactics;
+  p.flow.plugin='my.campaign';
+  const initial=s.clone(p);
+  d.cloneStage(p,'station','west');
+  const b=d.bank(p,'west');
+  assert.equal(d.sheets(p)[1].entry,'polar');
+  d.rename(p,'marks','north','slope','west');
+  assert(b.events.some(x=>x.zone==='slope'));
+  d.rename(p,'cast','second','west2','west');
+  assert(b.tracks[1].actors.includes('west2'));
+  assert(b.events.some(x=>x.actor==='west2'));
+  d.rename(p,'tracks','escort','newEscort','west');
+  assert(b.events.some(x=>x.track==='newEscort'));
+  b.marks[0].points[0]=4;
+  assert.deepEqual(d.bank(p,'station'),d.bank(initial,'station'));
+  assert.deepEqual(s.lint(p),[]);
+  d.removeStage(p,'west');assert.deepEqual(p,initial);
+});
+test('entries, event pages and cross-plugin referrers track rewiring',()=>{
+  const p=fresh(),d=s.tactics,ev=d.bank(p,'station').events;
+  ev.push({id:'incoming',on:'page',key:'polar',say:'east'});
+  s.rename(p,'polar','opening');
+  assert.equal(d.sheets(p)[0].entry,'opening');
+  assert.equal(ev.at(-1).key,'opening');
+  assert.equal(d.references(p,'bubbles','east').length,2);
+  assert(d.references(p,'goals','snow').length>=3);
+  s.remove(p,'opening','contact');
+  assert.equal(ev.at(-1).key,'contact');
+  assert.equal(d.sheets(p)[0].entry,'contact');
+  assert(!s.lint(p).some(x=>!x.warn));
+});
+test('map shape, real point, selector, formation, guard, trigger and speech validation',()=>{
+  for(const edit of [
+    b=>b.marks[0].radius=25,b=>b.marks[1].points=[1,1],b=>b.marks[1].points=[0],
+    b=>b.marks[1].points=Array.from({length:17},(_,i)=>i),b=>b.marks[1].color='#GGGGGG',
+    b=>b.marks[4].goal='missing',b=>b.marks[3].initial=true,b=>b.marks[1].triggerOnly=true,
+    b=>b.cast[2].ordinal=2,b=>b.cast[2].type='../evil',b=>b.tracks[0].actors=['second','second'],
+    b=>b.tracks[0].steps.length=0,b=>b.tracks[0].steps[0].form='line',b=>b.tracks[0].steps[0].spacing=0,
+    b=>b.tracks[0].steps[0].timeout=18001,b=>b.tracks[0].steps[0].retry=-1,b=>b.tracks[1].steps=[{op:'attack',target:'lead'}],
+    b=>b.tracks[2].steps=[{op:'wait',frames:0}],b=>b.tracks[2].steps=[{op:'turn',dir:256}],
+    b=>b.events[0].key='gone',b=>b.events[1].zone='return',b=>b.events[1].priority=11,b=>b.events[3].ttl=0,
+    b=>b.events[3].times=0,b=>b.events[3].delay=-1,b=>b.events[3].cooldown=-1,b=>b.events[8].say='disappeared',
+    b=>b.events[9].mark='intake',b=>b.events[9].show='true',b=>b.events[6].percent=100,
+    b=>b.events[7].range=49,b=>b.events[7].speaker='unknown',b=>b.events[7].say='blackout',
+    b=>b.events[10].goal='doctor',b=>b.events[12].track='bad',
+  ]){
+    const p=fresh();edit(s.tactics.bank(p,'station'));
+    assert(s.lint(p).some(x=>x.tab==='tactics'&&!x.warn),String(edit));
+  }
+  const p=fresh();
+  const points=Object.fromEntries(Array.from({length:44},(_,i)=>[i,[i%8,i]]));
+  points[42]=[90,91];points[43]=[42,92];delete points[22];
+  const problems=s.lint(p,null,{maps:{'project/polar.map':points}});
+  assert(problems.some(m=>m.id==='intake'&&m.message.includes('48')));
+  assert(problems.some(m=>m.id==='inbound'&&m.message.includes('22')));
+});
+test('chapter sequencing follows earlier requirements without mutating on a rejected edit',()=>{
+  const p=fresh(),d=s.tactics;
+  assert.throws(()=>d.cloneStage(p,'station','Bad/id'));
+  assert.throws(()=>d.cloneStage(p,'station','station'));
+  assert.throws(()=>d.removeStage(p,'station'));
+  d.cloneStage(p,'station','south');
+  d.cloneStage(p,'south','final');
+  const a=p.flow.stages;
+  assert.deepEqual(d.dependencies(p,a[2]),['south']);
+  a[1].requires=[];a[2].requires=['station','south'];
+  assert.deepEqual(s.lint(p),[]);
+  assert.throws(()=>d.removeStage(p,'south'));
+  a[1].requires=['final'];
+  assert(s.lint(p).some(x=>x.kind==='chapter'&&!x.warn));
+  a[1].requires=['station','station'];
+  assert(s.lint(p).some(x=>x.kind==='chapter'&&!x.warn));
+  delete a[1].requires;
+  d.sheets(p)[2].entry='ghostOpening';
+  assert(s.lint(p).some(x=>x.stage==='final'&&!x.warn));
+  p.tactics.hud.sheets[0].marks.push({id:'dup',kind:'box'});
+  assert.throws(()=>s.structure(p));
+});
+test('sparse 128-stage campaign, hard cap and per-stage map resolution',()=>{
+  const p=fresh(),d=s.tactics;
+  p.flow.plugin='my.campaign';
+  const a=p.flow.stages;
+  for(let i=1;i<128;i++){
+    const id='s'+i;
+    a.push({id,title:id,map:'project/north.map',objective:'行军'});
+    d.addStage(p,id);
+    d.sheets(p)[i].entry=p.radio.hud.nodes.find(n=>n.op==='end').id;
+    d.bank(p,id).marks.push({id:'camp',kind:'circle',points:[210],color:'#008888',radius:3,initial:true});
+  }
+  assert.equal(d.sheets(p).length,128);
+  assert.throws(()=>d.cloneStage(p,'station','overflow'));
+  const origin=Object.fromEntries(Array.from({length:44},(_,i)=>[i,[i+20,40]]));
+  const problems=points=>s.lint(p,null,{maps:{'project/polar.map':origin,'project/north.map':points}}).filter(x=>!x.warn);
+  assert.deepEqual(problems({210:[1,1]}),[]);
+  assert.equal(problems({209:[1,1]}).length,127);
+});
+test('shared scenes and speaker positions are validated on the maps using them',()=>{
+  const p=fresh(),d=s.tactics,h=p.radio.hud;
+  d.cloneStage(p,'station','west');
+  p.flow.stages[1].map='project/west.map';
+  const base=Object.fromEntries(Array.from({length:44},(_,i)=>[i,[i+20,40]]));
+  const meta={maps:{'project/polar.map':base,'project/west.map':{...base,71:[3,7]}}};
+  const card=s.clone(h.nodes[0]);
+  card.id='newTitle';
+  card.shot.camera[0].waypoint=71;
+  h.nodes.push(card);
+  d.sheets(p)[1].entry=card.id;
+  h.bubbles.push({id:'hill',waypoint:71,text:'山口到了。'});
+  d.bank(p,'west').events.push({id:'pass',on:'start',say:'hill'});
+  const errors=()=>s.lint(p,null,meta).filter(x=>!x.warn);
+  assert.deepEqual(errors(),[]);
+  assert.deepEqual(Array.from(s.stageUsers(p).nodes.get(card.id),x=>x.id),['west']);
+  d.sheets(p)[0].entry=card.id;
+  d.bank(p,'station').events.push({id:'pass',on:'start',say:'hill'});
+  assert(errors().some(x=>x.id===card.id&&x.message.includes('station')));
+  assert(errors().some(x=>x.id==='hill'&&x.message.includes('station')));
+});
+test('chapter clones retain bindings referenced by the active mission script',()=>{
+  const p=fresh(),d=s.tactics;
+  d.cloneStage(p,'station','east');
+  const b=d.bank(p,'east');
+  assert.throws(()=>d.rename(p,'cast','second','wrong','east'));
+  delete b.cast.find(a=>a.id==='lead').type;
+  b.tracks=b.tracks.filter(v=>v.id!=='march');
+  p.tactics.act_east.tracks=b.tracks;
+  const errors=s.lint(p).filter(x=>x.stage==='east'&&!x.warn);
+  assert(errors.some(x=>x.id==='lead'));
+  assert(errors.some(x=>x.message.includes('march')));
+});
+test('source JSON is compacted only when required, measured in UTF-8 and re-readable',()=>{
+  const p=fresh(),d=s.tactics;
+  assert.equal(d.documentJSON(p.radio),JSON.stringify(p.radio,null,2)+'\n');
+  const rows=Array.from({length:8000},(_,i)=>({i,tag:'冰'}));
+  assert.ok(Buffer.byteLength(JSON.stringify(rows,null,2))>d.fileLimit);
+  assert.ok(d.bytes(rows)<d.fileLimit);
+  assert.equal(d.bytes(rows),Buffer.byteLength(d.documentJSON(rows)));
+  assert.deepEqual(JSON.parse(d.documentJSON(rows)),rows);
+  p.radio.hud.notes='冰'.repeat(90000);
+  assert(s.lint(p).some(x=>!x.warn&&x.message.includes('256 KiB')));
+});
+test('integer formation destinations mirror issued orders before pathfinding',()=>{
+  const d=s.tactics.formation;
+  const v=form=>d([74,80],{op:'move',form},3);
+  assert.deepEqual(v('diagonal'),[[73,79],[74,80],[75,81]]);
+  assert.deepEqual(v('rank'),[[74,80],[74,81],[74,82]]);
+  assert.deepEqual(v('wedge'),[[74,80],[75,79],[75,81]]);
+  assert.deepEqual(d([92,80],{op:'retreat',form:'column',spacing:2},3),[[92,80],[94,80],[96,80]]);
+  assert.deepEqual(d([96,72],{op:'wait'},2),[]);
+});
+test('branch previews keep source locks, joins, free starts and malformed edits distinct',()=>{
+  const p=fresh(),d=s.tactics;
+  d.cloneStage(p,'station','west');
+  d.cloneStage(p,'station','east');
+  d.cloneStage(p,'east','relay');
+  const a=p.flow.stages;
+  assert.deepEqual(a[2].requires,['station']);
+  a[3].requires=['west','east'];
+  const before=JSON.stringify(p);
+  const g=d.chapterGraph(p);
+  assert.equal(g.depth,3);assert.equal(g.width,2);
+  assert.deepEqual(g.nodes.map(n=>[n.level,n.column]),[[0,0],[1,-.5],[1,.5],[2,0]]);
+  assert.deepEqual(g.edges.map(e=>[e.from.index,e.to.index]),[[0,1],[0,2],[1,3],[2,3]]);
+  assert.equal(JSON.stringify(p),before);
+  a[2].requires=[];
+  assert.equal(d.chapterGraph(p).nodes[2].level,0);
+  a[2].requires=['east','relay','missing'];
+  const invalid=d.chapterGraph(p);
+  assert.equal(invalid.nodes[2].invalid,true);
+  assert.equal(invalid.edges.length,3);
+  assert.ok(s.lint(p).some(m=>m.kind==='chapter'&&!m.warn));
 });

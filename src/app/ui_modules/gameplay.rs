@@ -104,6 +104,8 @@ pub(super) struct Gameplay {
     // Resolve the plugin's own bindings here, project the handles only
     // when drawing with the actual final camera and interpolated frame.
     active_notes: Vec<(usize, usize, u64)>,
+    active_guides: Vec<(usize, usize)>,
+    pub(super) ground_probe: Vec<serde_json::Value>,
     pub(super) note_probe: Vec<serde_json::Value>,
     pub art: Vec<String>,
     pub(super) submitted: Option<std::collections::BTreeSet<String>>,
@@ -606,6 +608,7 @@ impl Gameplay {
             self.routes.clear();
             self.world.clear();
             self.active_notes.clear();
+            self.active_guides.clear();
             self.armed = None;
             self.dev.draw(
                 &mut self.shapes,
@@ -683,6 +686,7 @@ impl Gameplay {
         self.canvas = canvas;
         let mut world = Vec::new();
         let mut notes = Vec::new();
+        let mut guides = Vec::new();
         let mut tooltip = None;
         self.hits.clear();
         self.routes.clear();
@@ -695,6 +699,9 @@ impl Gameplay {
             }
             let id = &hud.id;
             if !story.movie() {
+                if !hud.ground.is_empty() && guides.len() < 48 {
+                    guides.extend((0..hud.ground.len().min(48-guides.len())).map(|j| (i,j)));
+                }
                 for (j, note) in hud.callouts.iter().enumerate() {
                     if notes.len() >= 48 {
                         break;
@@ -964,8 +971,11 @@ impl Gameplay {
             || world != self.world
             || !notes.is_empty()
             || !self.active_notes.is_empty()
+            || !guides.is_empty()
+            || !self.active_guides.is_empty()
         {
             self.active_notes = notes;
+            self.active_guides = guides;
             self.shapes = shapes;
             self.world = world;
             self.revision = self.revision.wrapping_add(1);
@@ -974,6 +984,12 @@ impl Gameplay {
 }
 
 impl Gameplay {
+    pub(super) fn guides(&self) -> impl Iterator<Item = (&str, &crate::sim::gameplay_sdk::ground::Guide)> {
+        self.active_guides.iter().filter_map(|&(i,j)| {
+            let hud = self.huds.get(i)?;
+            Some((hud.id.as_str(), hud.ground.get(j)?))
+        })
+    }
     pub(super) fn notes(
         &self,
     ) -> impl Iterator<Item = (&str, &crate::sim::gameplay_sdk::callouts::Callout, u64)> {
@@ -1039,7 +1055,7 @@ impl Gameplay {
             .collect::<Vec<_>>();
         json!({
             "canvas":self.canvas, "hits":hits, "paint":paint, "images":images,
-            "callouts":self.note_probe,
+            "callouts":self.note_probe, "ground":self.ground_probe,
             "imageProbe":self.paint.is_some() && self.submitted.is_some(),
             "truncated":self.hits.len()>2048 || self.shapes.len()>4096,
             "basis":"gameplay paint and interaction rectangles in logical UI pixels, in draw order"

@@ -185,6 +185,47 @@ end)
 }
 
 #[test]
+fn gameplay_sdk_ground_layers_roundtrip_compile_and_clear() {
+    use super::presentation::Hud;
+    let tmp = tempfile::tempdir().unwrap();
+    let path = plugin(tmp.path(), "zones", "test.zones", "");
+    fs::write(
+        path.join("hud.lua"),
+        r##"
+UI.onChange("global.mask",function(v)
+    if v==1 then
+        UI.ground{{id="a",kind="circle",color="#FFC850",points={0},radius=4},
+            {id="g",kind="route",color="#40FFFF",points={7,4,2},animated=false,opacity=75}}
+    elseif v==2 then UI.ground{}
+    else UI.ground{{id="bad",kind="route",color="#010101",points={0}}} end
+end)
+"##,
+    )
+    .unwrap();
+    let p = Project::read(tmp.path()).unwrap();
+    let records = compiled::compile(&p, None).unwrap();
+    let mut huds = compiled::decode_hud(
+        &records.hud,
+        &compiled::decode_game(&records.game).unwrap().plugins,
+    )
+    .unwrap();
+    assert_eq!(huds.len(), 1);
+    huds.push(Hud::load(&p.plugins[0]).unwrap());
+    for mut h in huds {
+        h.refresh(20, 10, 3, 0, |_, _| 1).unwrap();
+        assert_eq!(h.ground.len(), 2);
+        assert_eq!(h.ground[1].points, [7, 4, 2]);
+        assert!(!h.ground[1].animated);
+        assert_eq!(h.ground[1].opacity, 75);
+        h.refresh(30, 11, 3, 0, |_, _| 2).unwrap();
+        assert!(h.ground.is_empty());
+        h.refresh(40, 12, 3, 0, |_, _| 1).unwrap();
+        assert!(h.refresh(50, 13, 3, 0, |_, _| 3).is_err());
+        assert!(h.ground.is_empty());
+    }
+}
+
+#[test]
 fn gameplay_sdk_ui_callouts_replace_clear_and_survive_compilation() {
     use super::presentation::Hud;
     let tmp = tempfile::tempdir().unwrap();

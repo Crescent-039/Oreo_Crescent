@@ -114,6 +114,8 @@ def battlefield(call, mod: Path, record) -> None:
         i, j, u, v = b
         return x < i + u and y < j + v and x + w > i and y + h > j
 
+    layers = {}
+
     def observe(name, ticks, size=(1280, 720), focus=False):
         case = json.loads((mod / "Acceptance/rescue.json").read_text(encoding="utf-8"))
         end = max(240, max(ticks) + 4)
@@ -135,6 +137,11 @@ def battlefield(call, mod: Path, record) -> None:
             report = json.loads(file.with_name(file.stem + "-visual.json").read_text(encoding="utf-8"))
             hud, geometry = report["hud"], report["geometry"]
             tick = capture["frame"]
+            guides = {item["id"]: item for item in hud.get("ground", [])}
+            layers.setdefault(name, {})[tick] = dict(guides=guides, camera=geometry["worldCamera"],
+                                                     zoom=geometry["zoom"])
+            require("fence" not in guides, "An invisible area reached the renderer")
+            require(all(v["patches"] > 0 for v in guides.values()), "Empty drawing reported")
             x, y, w, h = geometry["tactical"]
             panels = [e["rect"] for e in hud["hits"]]
             notes = {}
@@ -182,7 +189,151 @@ def battlefield(call, mod: Path, record) -> None:
     require("close" in final[643] and "convoy" not in final[643], "Convoy still marked")
     require(set(final[754]) == set(final[1200]) == {"hold", "snow"}, "Inactive items left behind")
     require(not final[1350], "Victory did not clear the field")
-    print("Verified dialogue, scroll, actor changes, live camera jumps, expiry and withdrawal", flush=True)
+    if (mod / "Plugins/Tactics/game.json").is_file():
+        observe("guides", [84, 211, 356, 620], (1920, 1080))
+        record("ground", layers)
+        sample = layers["guides"]
+        require(set(sample[84]["guides"]) == {"intake", "inbound"}, "Incorrect dispatch guides")
+        require(sample[84]["zoom"] == 2 and sample[84]["guides"]["inbound"]["patches"] >= 115,
+                "Route cropped at 2x zoom")
+        require({"return", "north", "inbound"} <= set(sample[211]["guides"]),
+                "Doctor route or defence zone missing")
+        require(sample[356]["camera"] != sample[211]["camera"], "No pan back to gate")
+        require(set(sample[620]["guides"]) == {"north"}, "Completed paths not released")
+        require(not layers["withdraw"][1350]["guides"], "Ground layers leaked into ending")
+        require(layers["focus"][48]["camera"] != layers["focus"][73]["camera"],
+                "Tactical focus did not change viewport")
+    print("Verified dialogue, ground guides, scroll, actor changes, focus, expiry and withdrawal", flush=True)
+
+
+def chapters(studio, game, assets, mod, output, record, *, large=False):
+    """Prove a different entry per chapter, a two-key unlock and first-clear rewards.
+
+    Three playable chapters or a boundary fixture reuse the actual station map.
+    Nothing under the user's mod directory, including flow.json, is edited.
+    """
+    import copy
+    import shutil
+
+    replica = output / "Storywatch"
+    shutil.copytree(mod, replica)
+    flow_file = replica / "flow.json"
+    radio_file = replica / "Plugins/Radio/game.json"
+    tactic_file = replica / "Plugins/Tactics/game.json"
+    flow, radio, tactics = [
+        json.loads(f.read_text(encoding="utf-8-sig")) for f in [flow_file, radio_file, tactic_file]
+    ]
+    start = flow["stages"][0]
+    start["reward"] = 30
+    flow["id"] = "polar-workshop-qa"
+    nodes = radio["hud"]["nodes"]
+    card = next(n for n in nodes if n["id"] == "polar")
+    titles = {"station": card["title"], "west": "西  站  来  电", "relay": "中  继  恢  复"}
+    if large:
+        # Force both data sets beyond a single SDK copy. The test enters the
+        # last open stage and checks its unique title, not 128 playthroughs.
+        flow["id"] = "polar-size-qa"
+        first = len(nodes) + 1
+        for i in range(first, 512):
+            nodes.append(dict(id=f"line{i}", op="line", who="qi", text=f"中继测试 {i}",
+                              next=f"line{i + 1}" if i < 511 else "contact",
+                              frames=84, bubble="gate", camera=dict(waypoint=2, speed=0)))
+        for i in range(2, 128):
+            key = f"outpost{i}"
+            flow["stages"].append(dict(start, id=key, title=f"哨站 {i}"))
+            # Only retain the area and actors that ice.beacon uses by name.
+            sheet = tactics["hud"]["sheets"][0]
+            tactics["hud"]["sheets"].append(dict(sheet, id=key, marks=sheet["marks"][:3],
+                                                  entry=f"line{first + (i - 2) * 3}"))
+            tactics["act_" + key] = tactics["act_station"]
+            tactics["events_" + key] = []
+        titles = {"station": card["title"], "edge": "极  地  终  站"}
+    for index, act in enumerate(list(titles)[1:], 1):
+        entry = "intro" + act
+        nodes.append(dict(copy.deepcopy(card), id=entry, title=titles[act]))
+        flow["stages"].append(dict(copy.deepcopy(start), id=act, title=titles[act],
+                                   reward=30 + index, requires=[] if large else list(titles)[:index]))
+        sheet = copy.deepcopy(tactics["hud"]["sheets"][0])
+        sheet.update(id=act, title=titles[act], entry=entry)
+        if not large:
+            # An extra waypoint unique to each test copy proves that the
+            # workshop opened the selected map, not the campaign default.
+            map_file = replica / "Maps" / f"{act}.map"
+            point = 80 + index
+            raw = (replica / "Maps/polar.map").read_bytes()
+            assert b"[Waypoints]" in raw
+            map_file.write_bytes(raw.replace(b"[Waypoints]", f"[Waypoints]\n{point}=80080".encode(), 1))
+            flow["stages"][-1]["map"] = f"project/{act}.map"
+            sheet["marks"].append(dict(id="probe", kind="circle", points=[point], radius=1,
+                                       color="#FFFFFF", triggerOnly=True))
+        tactics["hud"]["sheets"].append(sheet)
+        for key in ["act_", "events_"]:
+            tactics[key + act] = copy.deepcopy(tactics[key + "station"])
+    for f, table in [(flow_file, flow), (radio_file, radio), (tactic_file, tactics)]:
+        raw = json.dumps(table, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        require(len(raw) < 256 * 1024, f"Oversized fixture: {f.name}")
+        f.write_bytes(raw + b"\n")
+    # The workshop only runs loose projects under this installation's Mods.
+    # Retain the fixture for diagnostics, use a fresh sibling to build it.
+    from tempfile import TemporaryDirectory
+    require(mod.resolve().parent == game.resolve().parent / "Mods", "Unexpected mod root")
+    with TemporaryDirectory(dir=mod.parent, prefix="QaChapter") as scratch:
+        stage_copy = Path(scratch)
+        shutil.copytree(replica, stage_copy, dirs_exist_ok=True)
+        with connect(studio, assets, stage_copy, game=game) as call:
+            revision = call("project.index")["revision"]
+            bundle = record("package", call("pack.build", dict(base=revision)))
+            require(bundle["verified"], "Could not build chapter proof")
+    slot = dict(slot="qa" + uuid4().hex[:10])
+    package = Path(bundle["path"])
+    if large:
+        require(len(nodes) == 512 and len(tactics["hud"]["sheets"]) == 128, "Invalid stress fixture")
+        with connect(studio, assets, package, game=game) as call:
+            state = record("initial", call("flow.status", slot))
+            require(len(state["stages"]) == 128 and state["stages"][-1]["unlocked"], "Missing open stage")
+            state = call("flow.change", dict(slot, version=state["version"], action="select", id="edge"))
+            require(state["stage"] == "edge", "Last stage was not selected")
+            frames, inputs = plan(replica, "rescue", "win")
+            next(i for i in inputs if i.get("widget") == "slateTitle")["text"] = titles["edge"]
+            end = record("boundary", call("flow.play", dict(
+                slot, version=state["version"], frames=frames, inputs=inputs)))
+            require(end["ok"] and end["settled"] and end["inputsPassed"]
+                    and end["last"]["outcome"] == "won" and end["credits"] == 31
+                    and end["cleared"] == 1, "Last scene or chapter lost")
+        print("Verified stage 128 starting at node 512 through victory", flush=True)
+        return
+    for index, act in enumerate(titles):
+        with connect(studio, assets, package, game=game) as call:
+            state = record(f"before-{act}", call("flow.status", slot))
+            require(state["cleared"] == index, f"Lost progress before {act}")
+            require([v["unlocked"] for v in state["stages"]] == [i <= index for i in range(3)],
+                    f"Wrong prerequisites at {act}")
+            if index:
+                require(state["next"] == act and state["canAdvance"], "Wrong next chapter")
+            state = call("flow.change", dict(slot, version=state["version"],
+                                              action="next" if index else "continue"))
+            require(state["stage"] == act, "Chapter selection failed")
+            frames, inputs = plan(replica, "rescue", "win")
+            title = next(i for i in inputs if i.get("widget") == "slateTitle")
+            title["text"] = titles[act]
+            state = record(f"play-{act}", call("flow.play", dict(
+                slot, version=state["version"], frames=frames, inputs=inputs)))
+            require(state["ok"] and state["settled"] and state["inputsPassed"]
+                    and state["last"]["outcome"] == "won", f"Entry or victory failed: {act}")
+            require(state["credits"] == sum(range(30, 31 + index)), "Wrong campaign credits")
+            print("Verified chapter", act, state["credits"], "credits", flush=True)
+    with connect(studio, assets, package, game=game) as call:
+        state = record("after", call("flow.status", slot))
+        require(state["finished"] and state["cleared"] == 3 and not state["canAdvance"],
+                "Campaign did not finish after reopening")
+        state = call("flow.change", dict(slot, version=state["version"], action="select", id="station"))
+        frames, inputs = plan(replica, "rescue", "win")
+        again = record("replay", call("flow.play", dict(
+            slot, version=state["version"], frames=frames, inputs=inputs)))
+        require(again["ok"] and again["settled"] and again["inputsPassed"]
+                and again["last"]["outcome"] == "won" and again["cleared"] == 3 and again["credits"] == 93,
+                "First-clear reward repeated or replay failed")
+        print("Verified final reopen, replay and first-clear rewards", flush=True)
 
 
 def verify(install: Path, assets: Path, output: Path, mode="campaign") -> None:
@@ -205,6 +356,13 @@ def verify(install: Path, assets: Path, output: Path, mode="campaign") -> None:
                                                encoding="utf-8")
         return data
 
+    if mode == "events":
+        from tools.story_workshop.verify_events import verify_events
+        verify_events(studio, game, assets, mod, record)
+        return
+    if mode in ("chapters", "scale"):
+        chapters(studio, game, assets, mod, output, record, large=mode == "scale")
+        return
     with connect(studio, assets, mod, game=game) as call:
         if mode == "field":
             battlefield(call, mod, record)
@@ -259,7 +417,9 @@ if __name__ == "__main__":
     parser.add_argument("--install", type=Path, required=True, help="Prepared, muted single-player test directory")
     parser.add_argument("--data", type=Path, required=True, help="Original game data")
     parser.add_argument("--output", type=Path, required=True, help="New report directory")
-    parser.add_argument("--mode", choices=["campaign", "opening", "reel", "field"], default="campaign",
-                        help="Full campaign, opening, opening with 900-frame recording, or battlefield overlays")
+    parser.add_argument("--mode", default="campaign",
+                        choices=["campaign", "opening", "reel", "field", "chapters", "scale", "events"],
+                        help="Full campaign, opening, 900-frame recording, battlefield overlays, "
+                             "chapter progression, 128-stage boundary check or isolated event assertions")
     opts = parser.parse_args()
     verify(opts.install.resolve(), opts.data.resolve(), opts.output.resolve(), opts.mode)

@@ -1,7 +1,7 @@
 """Build an offline dialogue editor from the Workshop source folder.
 
 Usage: python tools/story_workshop/build.py --output story.html
-Only the four small JSON authoring documents and local portrait/voice media
+Only the JSON authoring documents and local portrait/voice media
 are embedded. The application never starts a server or evaluates map scripts.
 """
 from __future__ import annotations
@@ -20,6 +20,7 @@ DOCS = {
     "goals": "Plugins/Goals/game.json",
     "layout": "Plugins/Radio/ui.json",
     "flow": "flow.json",
+    "tactics": "Plugins/Tactics/game.json",
 }
 BASENAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,95}")
 
@@ -43,7 +44,7 @@ def voice_time(path: Path) -> float:
 
 def load_project(folder: Path, embed: bool = True) -> dict:
     project = {k: json.loads((folder / path).read_text(encoding="utf-8-sig"))
-               for k, path in DOCS.items()}
+               for k, path in DOCS.items() if k != 'tactics' or (folder / path).is_file()}
     radio = project["radio"]
     book = radio["hud"]
     declared = set(radio.get("files", []))
@@ -70,11 +71,22 @@ def load_project(folder: Path, embed: bool = True) -> dict:
         if embed:
             data = base64.b64encode(path.read_bytes()).decode("ascii")
             media[name] = f"data:{mime};base64,{data}"
-    waypoints = {}
-    stage = project["flow"]["stages"][0]["map"]
-    if re.fullmatch(r"project/[A-Za-z0-9_-]+\.map", stage):
-        level = folder / "Maps" / stage.split("/")[1]
-        if level.is_file() and level.resolve().parent == folder.resolve() / "Maps":
+    maps = {}
+    levels = folder / "Maps"
+    files = {item["map"].removeprefix("project/") for item in project["flow"]["stages"]}
+    if levels.is_dir() and not levels.is_symlink():
+        for f in sorted(levels.iterdir()):
+            if len(files) < 128 and f.suffix.lower() in {".map", ".mpr", ".yrm"}:
+                files.add(f.name)
+    for name in sorted(files):
+        if (not BASENAME.fullmatch(name) or ".." in name
+                or Path(name).suffix.lower() not in {".map", ".mpr", ".yrm"}):
+            continue
+        level = levels / name
+        if level.is_file() and not level.is_symlink() and level.resolve().parent == folder.resolve() / "Maps":
+            waypoints = maps["project/" + name] = {}
+            if level.stat().st_size >= 16 * 1024 * 1024:
+                continue
             # Include only the named positions, never the terrain or art.
             text = level.read_text(encoding="latin-1")
             section = re.search(r"(?ims)^\[Waypoints\]\s*(.*?)(?=^\[|\Z)", text)
@@ -83,7 +95,8 @@ def load_project(folder: Path, embed: bool = True) -> dict:
                     waypoints[number] = [int(cell) % 1000, int(cell) // 1000]
     return {
         "project": project, "files": sorted(names | declared),
-        "assets": media, "durations": durations, "waypoints": waypoints,
+        "assets": media, "durations": durations, "maps": maps,
+        "waypoints": maps.get(project["flow"]["stages"][0]["map"], {}),
         "base": "Mods/" + folder.name + "/",
     }
 
@@ -93,7 +106,8 @@ def build(folder: Path, destination: Path, embed: bool = True) -> dict:
         raise ValueError("The output must be an .html file")
     seed = load_project(folder, embed)
     source = (HERE / "template.html").read_text(encoding="utf-8")
-    parts = {"STYLE": "style.css", "APP": "app.js", "MODEL": "model.js", "GRAPH": "graph.js"}
+    parts = {"STYLE": "style.css", "APP": "app.js", "MODEL": "model.js", "GRAPH": "graph.js",
+             "TACTICS": "tactics.js", "BOARD": "board.js", "BOARD_STYLE": "board.css"}
     for slot, name in parts.items():
         source = source.replace("/*@" + slot + "*/", (HERE / name).read_text(encoding="utf-8"))
     source = source.replace("/*@SEED*/", json.dumps(

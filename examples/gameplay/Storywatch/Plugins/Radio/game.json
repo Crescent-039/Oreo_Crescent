@@ -48,7 +48,12 @@
       {"id":"close","subject":2,"speaker":"北门哨兵","text":"最后一辆已通过，关门！","color":"#84ECE2","frames":102,"lift":34},
       {"id":"reserve","waypoint":3,"speaker":"指挥部","text":"备用电源已接入。北门还能撑。","color":"#84ECE2","frames":110,"lift":34},
       {"id":"push","waypoint":8,"speaker":"北门防线","text":"压低炮口，等他们再近一点。","color":"#84ECE2","frames":96,"lift":18},
-      {"id":"storm","subject":2,"speaker":"北门哨兵","text":"看不见路了。守住灯下！","color":"#84ECE2","frames":100,"lift":34}
+      {"id":"storm","subject":2,"speaker":"北门哨兵","text":"看不见路了。守住灯下！","color":"#84ECE2","frames":100,"lift":34},
+      {"id":"wheel","subject":3,"speaker":"救援车","text":"挡风玻璃裂了！右侧还有人。","color":"#FF927D","frames":85,"lift":34},
+      {"id":"gap","subject":2,"speaker":"北门哨兵","text":"车队少了一辆。别停车！","color":"#FF927D","frames":96,"lift":34},
+      {"id":"blackout","waypoint":3,"speaker":"陆霁","text":"电台在掉电！先检修指挥部。","color":"#FF927D","frames":92,"lift":76},
+      {"id":"screen","subject":2,"speaker":"护卫一号","text":"看见车队了，我们压住东坡。","color":"#B2DEFF","frames":84,"lift":34},
+      {"id":"holdfire","subject":1,"speaker":"二号车","text":"进了防线。哨兵，别开火！","color":"#FFD38F","frames":74,"lift":34}
     ],
     "nodes": [
       {"id":"polar","op":"card","title":"零  号  回  声","caption":"南极半岛  /  04:17","text":"尤里第十七站    ·    心灵中继离线","frames":126,"next":"contact",

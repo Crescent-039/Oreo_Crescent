@@ -13,6 +13,7 @@ fn parameter(method: &str, k: &str, marked: bool) -> Value {
         ("vera.set", "ref") => "entityRef|projectileRef|houseRef|superRef",
         ("vera.modify", "ref") => "entityRef|houseRef",
         ("Plugin.trace", "ref") => "number",
+        ("Plugin.dataAt", "path") => "table",
         (_, "ref") if ns == "Attributes" => "entityRef|houseRef|0",
         (_, "actor" | "ref" | "unit" | "obj") => "entityRef",
         (_, "viewer" | "owner") | ("Resources.transfer", "from" | "to") => "houseRef",
@@ -30,7 +31,7 @@ fn parameter(method: &str, k: &str, marked: bool) -> Value {
         ("UI.onUpdate", "period") => "integer",
         ("UI.onChange", "binding") => "string",
         ("UI.voice", "file") => "string",
-        ("UI.scene", "shot") | ("UI.callouts", "list") => "table",
+        ("UI.scene", "shot") | ("UI.callouts", "list") | ("UI.ground", "list") => "table",
         ("UI.bind", "binding")
         | ("State.set", "v")
         | ("State.get", "default")
@@ -256,7 +257,7 @@ pub(super) fn returns(method: &str) -> &'static [&'static str] {
         "Timeline.elapsed" | "Timer.remaining" => &["frames|nil"],
         "Timer.after" | "Timer.every" => &["timerId|nil", "reason?"],
         "Events.on" | "Events.listen" => &["listenerId"],
-        "Plugin.data" | "State.get" => &["value|nil"],
+        "Plugin.data" | "Plugin.dataAt" | "State.get" => &["value|nil"],
         "UI.create" => &["string"],
         "UI.send" => &["intent"],
         "AI.startMany" | "AI.stopMany" | "Attributes.get" | "Attributes.base"
@@ -303,7 +304,7 @@ pub(super) fn returns(method: &str) -> &'static [&'static str] {
         | "Entity.define" | "Events.emit" | "Mode.eliminate" | "Mode.headlight" | "Mode.hero"
         | "Mode.join" | "Plugin.log" | "Plugin.trace" | "Plugin.provide" | "Resources.define"
         | "Resources.open" | "State.restore" | "State.set" | "UI.bind" | "UI.on" | "UI.set"
-        | "UI.onChange" | "UI.onUpdate" | "UI.voice" | "UI.scene" | "UI.callouts" | "View.set"
+        | "UI.onChange" | "UI.onUpdate" | "UI.voice" | "UI.scene" | "UI.callouts" | "UI.ground" | "View.set"
         | "vera.log" => &[],
         _ => &["unknown"],
     }
@@ -431,6 +432,14 @@ pub(super) fn details(db: &mut Value) {
         (
             "UI.onUpdate",
             "One optional presentation clock per HUD, 20..60000 ms. Coalesces missed draws. Never use for simulation decisions.",
+        ),
+        (
+            "Plugin.dataAt",
+            "Read a copy of one subtree of this plugin's data with 1..16 string keys or positive array indices. Missing paths return nil. The copy limit applies only to the selected value.",
+        ),
+        (
+            "UI.ground",
+            "From a UI observer replace this HUD's terrain guides. Up to 24 circles, boxes or routes with id, kind, points (waypoints), color and optional opacity and animated. Only the currently visible cells are drawn. An empty list clears them.",
         ),
         (
             "UI.callouts",

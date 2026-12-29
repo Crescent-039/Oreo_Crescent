@@ -1,0 +1,15 @@
+[plugin]
+id = "story.tactics"
+version = "1.0.0"
+api = "1.0"
+critical = true
+budget = 320000
+
+[dependencies]
+"story.goals" = "^1.0"
+"story.radio" = "^1.0"
+
+[runtime]
+simulation = "logic.lua"
+presentation = "ui.lua"
+data = "game.json"

@@ -624,6 +624,12 @@ pub(crate) fn render_game(
         &cursor_targets,
         state.external_launch.trial.visual(),
     );
+    #[cfg(not(target_arch = "wasm32"))]
+    if state.external_launch.trial.visual_active()
+        && let Some(ui) = state.match_state.ui_modules.as_mut()
+    {
+        ui.inspect_guides(&world.module_field);
+    }
     // The skip table the bodies just built name, before any of this picture's
     // command buffers (`PassSubmission` submits inside the draw passes).
     state
@@ -1878,6 +1884,7 @@ fn upload_to_gpu(
 
     // Residual effects keep their existing uploads and pass ownership.
     pool.upload("cell_sparkles", &world.cell_sparkles);
+    pool.upload("story_guides", &world.module_field.guides);
     pool.upload("module_field_fill", &world.module_field.fills);
     pool.upload("module_field_art", &world.module_field.pictures);
     pool.upload("module_field_sheets", &world.module_field.sheet_pictures);

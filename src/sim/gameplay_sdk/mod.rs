@@ -12,6 +12,8 @@ pub mod check;
 pub mod compiled;
 mod components;
 mod graphs;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod ground;
 mod manifest;
 pub(crate) mod mode;
 #[cfg(not(target_arch = "wasm32"))]

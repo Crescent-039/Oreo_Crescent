@@ -2,7 +2,7 @@
 -- requested at load time. Changed values are delivered together, not as input.
 local watched,listeners,previous,pending={},{},{},{}
 local interval,pulse,sealed=0,nil,false
-local voice,allowed,scene,dirty,callouts=nil,{},nil,nil,nil
+local voice,allowed,scene,dirty,callouts,ground=nil,{},nil,nil,nil,nil
 for _,file in ipairs(voice_files) do allowed[file]=true end
 function UI.onChange(binding,fn)
     assert(not sealed and type(binding)=="string" and type(fn)=="function","bad UI subscription")
@@ -23,17 +23,20 @@ function UI.scene(shot)
     assert(sealed and dirty and type(shot)=="table","UI.scene requires a presentation observer")
     scene=json(shot)
 end
-function UI.callouts(list)
-    assert(sealed and dirty and type(list)=="table" and #list<=24,"UI.callouts requires a presentation observer and up to 24 notes")
+local function layer(list,name)
+    assert(sealed and dirty and type(list)=="table" and #list<=24,name.." requires a presentation observer and up to 24 records")
     local n=0
     for k in pairs(list) do
-        assert(type(k)=="number" and k%1==0 and k>=1 and k<=#list,"expected a dense callout list")
+        assert(type(k)=="number" and k%1==0 and k>=1 and k<=#list,"expected a dense presentation list")
         n=n+1
     end
-    assert(n==#list,"missing callout")
-    callouts=n>0 and json(list) or "[]"
+    assert(n==#list,"missing entry")
+    return n>0 and json(list) or "[]"
 end
+function UI.callouts(list) callouts=layer(list,"UI.callouts") end
+function UI.ground(list) ground=layer(list,"UI.ground") end
 local function withVoice(s)
+    if ground then s=s:sub(1,-2)..',"ground":'..ground..'}' end
     if callouts then s=s:sub(1,-2)..',"callouts":'..callouts..'}' end
     if scene then s=s:sub(1,-2)..',"scene":'..scene..'}' end
     if voice==nil then return s end
@@ -73,7 +76,7 @@ function _ui_event(id,a,b,c,d,e)
         pending[a]=b
         return ""
     end
-    voice,scene,callouts=nil,nil,nil
+    voice,scene,callouts,ground=nil,nil,nil,nil
     if id=="@rollback" then
         for i=#(undo or {}),1,-1 do
             local item=undo[i]
@@ -101,6 +104,6 @@ function _ui_event(id,a,b,c,d,e)
         if dirty[n.id] then delta[#delta+1]=n end
     end
     dirty=nil
-    if #delta==0 and voice==nil and scene==nil and callouts==nil then return "" end
+    if #delta==0 and voice==nil and scene==nil and callouts==nil and ground==nil then return "" end
     return withVoice('{"nodes":'..(#delta==0 and "[]" or json(delta))..'}')
 end
