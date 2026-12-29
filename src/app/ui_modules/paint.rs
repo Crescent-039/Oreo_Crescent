@@ -198,6 +198,38 @@ pub(crate) fn build(state: &mut AppState) {
         &state.shell_rules,
         &state.match_state.sim_runtime,
     );
+    #[cfg(not(target_arch = "wasm32"))]
+    let notes = (|| {
+        let ms = &state.match_state;
+        let hud = ui.gameplay.as_ref()?;
+        if ms.match_presentation.story.movie() || hud.notes().next().is_none() {
+            return None;
+        }
+        let sim = &ms.sim_runtime.presentation()?.simulation;
+        let canvas = hud.canvas();
+        let owner = crate::app::input::commands::preferred_local_owner_name(ms);
+        let view = super::field::FieldView {
+            sim,
+            frame: ms.sim_runtime.frame()?,
+            rules,
+            unit_motion: &ms.match_presentation.unit_motion,
+            player: owner.as_deref().and_then(|name| sim.interner().get(name)),
+            hovered: None,
+            viewport: crate::app::presentation::ui_overlays::StatusViewport {
+                camera: [ms.input.camera_x, ms.input.camera_y],
+                size: [canvas[2] as f32, canvas[3] as f32],
+                zoom: ms.input.zoom_level,
+                ignore_visibility: ms.sandbox_full_visibility,
+            },
+        };
+        Some(super::field::callouts::build(
+            hud,
+            &view,
+            &state.renderer.bit_font,
+            state.external_launch.trial.visual_active(),
+        ))
+    })()
+    .unwrap_or_default();
     let side =
         crate::app::presentation::sidebar_render::current_sidebar_side(&state.match_state, rules);
     let screen = Rect::new(
@@ -236,6 +268,10 @@ pub(crate) fn build(state: &mut AppState) {
     };
     #[cfg(not(target_arch = "wasm32"))]
     let observe = state.external_launch.trial.visual_active();
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(hud) = ui.gameplay.as_mut() {
+        hud.note_probe = notes.probe;
+    }
     #[cfg(not(target_arch = "wasm32"))]
     ui.pictures.observe_uploads(observe);
     // The pictures named since the last frame: a picture file as the file
@@ -321,7 +357,7 @@ pub(crate) fn build(state: &mut AppState) {
             }
             ui.huds
                 .of(layer)
-                .paint_overlay(&parts, tint, camera, font, &hud.shapes, |name| {
+                .paint_overlay(&parts, tint, camera, font, notes.shapes.iter().chain(&hud.shapes), |name| {
                     let value = picture(name, None, None)?;
                     if let Some(set) = submitted.as_mut() {
                         set.insert(name.to_owned());

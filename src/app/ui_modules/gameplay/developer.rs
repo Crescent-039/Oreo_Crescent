@@ -37,12 +37,12 @@ pub(crate) struct InspectorControls<'a> {
     pub paused_event: bool,
 }
 
-fn reload(
+pub(super) fn reload(
     hud: &mut Gameplay,
     host: &mut SimHost,
     assets: Option<&AssetManager>,
     logic: bool,
-) -> Result<&'static str, String> {
+) -> Result<(&'static str, bool), String> {
     if hud.pressed != 0 || hud.armed.is_some() || !hud.packets.is_empty() {
         return Err("finish input before reloading".into());
     }
@@ -70,13 +70,14 @@ fn reload(
     fresh.dev.loads = fresh.dev.loads.saturating_add(1);
     fresh.revision = hud.revision.wrapping_add(1);
     *hud = fresh;
-    Ok(if changed {
+    let message = if changed {
         "已重载规则和界面，本局记录一致"
     } else if logic {
         "规则未变化，已重载界面"
     } else {
         "已重载界面，模拟未变"
-    })
+    };
+    Ok((message, changed))
 }
 
 pub(in crate::app::ui_modules) fn handles(code: KeyCode) -> bool {
@@ -141,7 +142,7 @@ pub(in crate::app::ui_modules) fn key(
         }
         F5 | F6 => {
             let msg = match reload(h, host, controls.assets, code == F5) {
-                Ok(msg) => {
+                Ok((msg, _)) => {
                     log::info!(target:"gameplay","SDK {code:?}: {msg}");
                     (msg.into(), false)
                 }

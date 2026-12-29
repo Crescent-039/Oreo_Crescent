@@ -20,6 +20,26 @@ fn asset(root: &Path, name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Use the same flat, regular-file restriction for source and compiled HUDs.
+/// Never resolve arbitrary paths or traverse a directory supplied by Lua.
+pub fn voice_bytes(root: &Path, name: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    if !super::presentation::voice_name(name) {
+        return Err("expected a local WAV basename".into());
+    }
+    asset(root, name)?;
+    let mut bytes = Vec::new();
+    const MAX: usize = 4 * 1024 * 1024;
+    let file = fs::File::open(root.join(name)).map_err(|e| e.to_string())?;
+    file.take((MAX + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > MAX {
+        return Err("WAV line exceeds 4 MiB".into());
+    }
+    Ok(bytes)
+}
+
 fn check_ini(root: &Path, name: &str) -> Result<usize, String> {
     let path = root.join(name);
     let m = plain(&path)?;

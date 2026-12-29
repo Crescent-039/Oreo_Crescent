@@ -27,6 +27,7 @@ use crate::rules::house_colors::{HouseColorIndex, RELATION_ALLY, RELATION_ENEMY,
 use crate::ui::sidebar::{SidebarChromeLayoutSpec, SidebarTab};
 
 pub(crate) struct MatchPresentationState {
+    pub(crate) story: super::story::Director,
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     pub(crate) render_tuner: super::render_tuner::RenderTuner,
     pub(crate) shatters: super::instances::model_shatter::Shatters,

@@ -11,6 +11,7 @@ pub(super) use menu::{entries as menu_entries, remember as remember_slot, saved 
 mod profile;
 mod runner;
 mod storage;
+mod story;
 #[cfg(test)]
 mod tests;
 
@@ -39,9 +40,35 @@ pub(super) fn owner(image: &content::Image) -> Result<Option<String>> {
         .transpose()
 }
 
+pub(super) fn book_info(bytes: &[u8]) -> Result<(Value, BTreeMap<String, String>)> {
+    let c = Campaign::read(bytes)?;
+    let maps = c
+        .stages
+        .iter()
+        .map(|s| (s.id.clone(), s.map.clone()))
+        .collect();
+    Ok((
+        json!({"id":c.id,"title":c.title,"season":c.season,"stages":c.stages.len(),
+        "difficulties":c.difficulties.len()}),
+        maps,
+    ))
+}
+pub(crate) fn check_parts(ws: &Workspace) -> Result<Value> {
+    ws.package
+        .as_ref()
+        .context("no campaign")?
+        .check_parts(&ws.root)
+}
 pub(super) fn validate_package(image: &content::Image) -> Result<Value> {
+    validate_part(image, None)
+}
+pub(super) fn validate_part(image: &content::Image, stage: Option<&str>) -> Result<Value> {
     use vera20k_core::sim::gameplay_sdk::compiled;
-    let campaign = Campaign::read(image.files.get("flow.json").context("此包未定义战役流程")?)?;
+    let mut campaign = Campaign::read(image.files.get("flow.json").context("此包未定义战役流程")?)?;
+    if let Some(id) = stage {
+        campaign.stages.retain(|s| s.id == id);
+        ensure!(campaign.stages.len() == 1, "stage missing from book");
+    }
     campaign.check_maps(image)?;
     compiled::campaign_match(
         image.files.get(compiled::GAME).context("没有规则文件")?,
@@ -170,7 +197,7 @@ pub(crate) fn run(ws: &Workspace, op: &str, p: &Value) -> Result<Value> {
         }
         "play" => {
             object(p, "version slot? frames? inputs?")?;
-            let count = number(p, "frames", 1, 3600, 600)? as u32;
+            let count = number(p, "frames", 1, 18000, 600)? as u32;
             runner::play(ws, p, Launch::Test(count))
         }
         // Local Slint entry only. No RPC method maps to this branch.

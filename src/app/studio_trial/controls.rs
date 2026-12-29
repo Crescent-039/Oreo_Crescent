@@ -4,6 +4,8 @@
 use super::Recorder;
 #[path = "blind_driver.rs"]
 mod blind;
+#[path = "dialogue.rs"]
+pub(super) mod dialogue;
 #[path = "../../bin/gameplay_studio/input_plan.rs"]
 mod input_plan;
 use anyhow::{Context, Result, ensure};
@@ -21,6 +23,7 @@ pub(super) struct Driver {
     steps: Vec<Value>,
     observation: Value,
     pilot: blind::Pilot,
+    dialogue: dialogue::Navigation,
     mailbox: Option<blind::Mailbox>,
     labels: Option<blind::LabelClock>,
 }
@@ -49,6 +52,7 @@ impl Driver {
             steps: vec![],
             observation: Value::Null,
             pilot: blind::Pilot::default(),
+            dialogue: Default::default(),
             mailbox: None,
         }))
     }
@@ -76,6 +80,9 @@ impl Driver {
                 .is_some_and(|at| (1..=3).contains(&u64::from(self.tick).saturating_sub(at)))
     }
     pub(super) fn receipt(&self) -> Value {
+        if let Some(input) = self.plan.inputs.first().and_then(|i| i.dialogue.as_ref()) {
+            return self.dialogue.receipt(input, &self.steps, self.size);
+        }
         let mut steps = self.steps.clone();
         let mut all = steps.len() == self.plan.inputs.len() && self.size == self.plan.size;
         for (entry, e) in steps.iter_mut().zip(&self.plan.inputs) {
@@ -94,7 +101,10 @@ impl Driver {
                         error = Some("command_not_submitted")
                     } else if sent.len() != 1 {
                         error = Some("unexpected_command_count")
-                    } else if sent[0]["plugin"] != self.plan.plugin || sent[0]["command"] != *name {
+                    } else if sent[0]["plugin"]
+                        != e.plugin.as_ref().unwrap_or(&self.plan.plugin).as_str()
+                        || sent[0]["command"] != *name
+                    {
                         error = Some("command_mismatch")
                     } else if e.arg.is_some_and(|arg| sent[0]["arg"] != arg) {
                         error = Some("argument_mismatch")
@@ -161,6 +171,9 @@ impl Recorder {
         let Some(d) = self.0.as_mut().and_then(|run| run.player.as_mut()) else {
             return Vec::new();
         };
+        if d.plan.inputs.first().is_some_and(|i| i.dialogue.is_some()) {
+            return d.dialogue_input(size, widgets);
+        }
         let mut widgets = Some(widgets);
         let mut cached = None;
         if let Some(clock) = &mut d.labels
@@ -198,7 +211,9 @@ impl Recorder {
                     d.mailbox.as_mut(),
                 )
             } else {
-                edge(step, &d.plan.plugin, size, &mut row, widgets)
+                let plugin = step.plugin.as_ref().unwrap_or(&d.plan.plugin);
+                row["plugin"] = json!(plugin);
+                edge(step, plugin, size, &mut row, widgets)
             };
             match input {
                 Ok(v) => events = v,

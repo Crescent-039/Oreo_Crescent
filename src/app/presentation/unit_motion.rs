@@ -295,6 +295,10 @@ impl UnitMotion {
         self.drawing.get_mut().begin(frame, fraction, zoom);
     }
 
+    pub(super) fn draw_fraction(&self) -> f32 {
+        self.drawing.borrow().fraction.unwrap_or(0.).clamp(0., 1.)
+    }
+
     pub(super) fn sampling(&self) -> bool {
         self.drawing.borrow().fraction.is_some()
     }

@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "plugin": "ice.beacon",
+  "map": "project/polar.map",
+  "actors": {
+    "pilot": {
+      "owner": "human",
+      "type": "YTNK"
+    }
+  },
+  "goal": "片头中途跳读，核对北门选择不会被略过，静默路线只执行一次。",
+  "targets": [
+    "story.radio/@layout/skip",
+    "story.radio/@layout/answer2",
+    "story.radio/commands/read"
+  ],
+  "frames": 239,
+  "resolutions": [
+    [
+      1280,
+      720
+    ]
+  ],
+  "captures": [
+    174,
+    186,
+    194,
+    221
+  ],
+  "inputs": [
+    {
+      "frame": 175,
+      "plugin": "story.radio",
+      "op": "check",
+      "widget": "skip",
+      "text": "长按 Esc 跳过"
+    },
+    {
+      "frame": 177,
+      "plugin": "story.radio",
+      "op": "click",
+      "widget": "skip",
+      "command": "read",
+      "arg": 20
+    },
+    {
+      "frame": 188,
+      "plugin": "story.radio",
+      "op": "check",
+      "widget": "answer1",
+      "text": "点灯引路"
+    },
+    {
+      "frame": 198,
+      "plugin": "story.radio",
+      "op": "click",
+      "widget": "answer2",
+      "command": "read",
+      "arg": 26
+    },
+    {
+      "frame": 217,
+      "plugin": "story.radio",
+      "op": "check",
+      "widget": "speaker",
+      "text": "陆霁"
+    }
+  ],
+  "assertions": [
+    {
+      "frame": 227,
+      "metric": "attribute",
+      "actor": "pilot",
+      "name": "route",
+      "value": 2
+    }
+  ]
+}

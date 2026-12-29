@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "id": "polar-echo",
+  "season": 1,
+  "title": "零号回声",
+  "subtitle": "南极，尤里第十七站。中继失联后，冰原上有三辆运输车正在向你呼救。",
+  "plugin": "ice.beacon",
+  "menu": {"start":"接入电台","tutorial":"接入电台","retry":"重新接入","replay":"重演行动"},
+  "difficulties": [
+    {"id":"normal","title":"标准","description":"亲自部署装甲车，选择接应路线，抵挡四至五波追兵。","stats":{"assault":1}},
+    {"id":"story","title":"剧情","description":"缩减敌袭，自动检修，专心收听十七站的通讯。","stats":{"assault":0}},
+    {"id":"eclipse","title":"极夜","description":"追兵获得重装增援。调动北门部队，抓准电磁脉冲的时机。","stats":{"assault":2}}
+  ],
+  "stages": [
+    {
+      "id": "station",
+      "title": "十七站的来电",
+      "map": "project/polar.map",
+      "objective": "守住指挥部，护送至少两辆车进站。林医生的去向由你决定。",
+      "briefing": "按 J 继续，点击选项决策。K 释放北门脉冲，L 检修指挥部和附近载具。战斗中查看记录不会暂停游戏。",
+      "reward": 0
+    }
+  ],
+  "items": []
+}

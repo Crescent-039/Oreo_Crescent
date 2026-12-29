@@ -13,6 +13,7 @@ fn parameter(method: &str, k: &str, marked: bool) -> Value {
         ("vera.set", "ref") => "entityRef|projectileRef|houseRef|superRef",
         ("vera.modify", "ref") => "entityRef|houseRef",
         ("Plugin.trace", "ref") => "number",
+        ("Plugin.dataAt", "path") => "table",
         (_, "ref") if ns == "Attributes" => "entityRef|houseRef|0",
         (_, "actor" | "ref" | "unit" | "obj") => "entityRef",
         (_, "viewer" | "owner") | ("Resources.transfer", "from" | "to") => "houseRef",
@@ -27,6 +28,10 @@ fn parameter(method: &str, k: &str, marked: bool) -> Value {
         ("vera.var_get" | "vera.var_set", "scope") => "0|houseRef|entityRef",
         ("View.set", "scope") => "integer",
         ("vera.modify", "source") => "entityRef|0",
+        ("UI.onUpdate", "period") => "integer",
+        ("UI.onChange", "binding") => "string",
+        ("UI.voice", "file") => "string",
+        ("UI.scene", "shot") | ("UI.callouts", "list") | ("UI.ground", "list") => "table",
         ("UI.bind", "binding")
         | ("State.set", "v")
         | ("State.get", "default")
@@ -252,7 +257,7 @@ pub(super) fn returns(method: &str) -> &'static [&'static str] {
         "Timeline.elapsed" | "Timer.remaining" => &["frames|nil"],
         "Timer.after" | "Timer.every" => &["timerId|nil", "reason?"],
         "Events.on" | "Events.listen" => &["listenerId"],
-        "Plugin.data" | "State.get" => &["value|nil"],
+        "Plugin.data" | "Plugin.dataAt" | "State.get" => &["value|nil"],
         "UI.create" => &["string"],
         "UI.send" => &["intent"],
         "AI.startMany" | "AI.stopMany" | "Attributes.get" | "Attributes.base"
@@ -299,7 +304,8 @@ pub(super) fn returns(method: &str) -> &'static [&'static str] {
         | "Entity.define" | "Events.emit" | "Mode.eliminate" | "Mode.headlight" | "Mode.hero"
         | "Mode.join" | "Plugin.log" | "Plugin.trace" | "Plugin.provide" | "Resources.define"
         | "Resources.open" | "State.restore" | "State.set" | "UI.bind" | "UI.on" | "UI.set"
-        | "View.set" | "vera.log" => &[],
+        | "UI.onChange" | "UI.onUpdate" | "UI.voice" | "UI.scene" | "UI.callouts" | "UI.ground" | "View.set"
+        | "vera.log" => &[],
         _ => &["unknown"],
     }
 }
@@ -420,6 +426,34 @@ pub(super) fn details(db: &mut Value) {
             "Return the intent from a UI callback. The simulation validates the command again.",
         ),
         (
+            "UI.onChange",
+            "Observe up to 24 distinct HUD bindings in registration order. Called on first sample and changes. Presentation only, cannot send commands.",
+        ),
+        (
+            "UI.onUpdate",
+            "One optional presentation clock per HUD, 20..60000 ms. Coalesces missed draws. Never use for simulation decisions.",
+        ),
+        (
+            "Plugin.dataAt",
+            "Read a copy of one subtree of this plugin's data with 1..16 string keys or positive array indices. Missing paths return nil. The copy limit applies only to the selected value.",
+        ),
+        (
+            "UI.ground",
+            "From a UI observer replace this HUD's terrain guides. Up to 24 circles, boxes or routes with id, kind, points (waypoints), color and optional opacity and animated. Only the currently visible cells are drawn. An empty list clears them.",
+        ),
+        (
+            "UI.callouts",
+            "From a UI observer replace this HUD's battlefield bubbles and markers. Up to 24 non-interactive records with id, kind, text and object, waypoint or global binding. An empty list clears them.",
+        ),
+        (
+            "UI.scene",
+            "From a UI observer, play a local movie, guide or radio track with camera keys, weather and an optional installed WGSL filter. Mode focus jumps to one waypoint or living owned subject without a track. Pass {mode=\"stop\"} to release your track.",
+        ),
+        (
+            "UI.voice",
+            "Play a local PCM16 WAV declared in game.json files, replacing the previous HUD line. An empty string stops this HUD's line. Voice volume applies.",
+        ),
+        (
             "vera.model_frame",
             "Returns a copy of the object handles. Model rendering is local to each viewer.",
         ),
@@ -459,6 +493,11 @@ pub(super) fn details(db: &mut Value) {
         ("Timer.after", "fn(timerId,tick)"),
         ("Timer.every", "fn(timerId,tick) -> false to stop"),
         ("UI.on", "fn(event) -> intent or nil"),
+        (
+            "UI.onChange",
+            "fn(value, previousOrNil, {ms,frame,house,selection}) -> nil",
+        ),
+        ("UI.onUpdate", "fn({ms,frame,house,selection}) -> nil"),
         ("Plugin.provide", "fn(copiedValue) -> copiedValue"),
     ] {
         signatures[name]["callback"] = json!(callback);

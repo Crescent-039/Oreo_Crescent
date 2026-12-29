@@ -835,6 +835,11 @@ pub(crate) fn install(state: &mut AppState, sources: UiModuleSources) {
 /// (`reset_scenario_exit_runtime`) and [`install`]. A load in the middle of
 /// a match keeps that `Gui`, so the nodes would outlive their modules.
 pub(crate) fn drop_modules(match_state: &mut MatchState) {
+    match_state.match_presentation.story.stop();
+    match_state
+        .match_presentation
+        .story
+        .restore(&mut match_state.input);
     if match_state.ui_modules.take().is_none() {
         return;
     }
@@ -939,6 +944,7 @@ pub(super) fn render_frame(state: &mut AppState, pass: HudPass) {
         .unwrap_or_default();
     post_lines(state, pending);
     if catching_up(&state.match_state) {
+        state.match_state.match_presentation.story.stop();
         if let Some(ui) = state.match_state.ui_modules.as_mut() {
             ui.started = false;
             ui.outbox = ClientOutbox::default();
@@ -984,7 +990,21 @@ pub(super) fn render_frame(state: &mut AppState, pass: HudPass) {
     let selected = crate::app::input::dispatch::selected_in_order(&state.match_state, rules);
     let playback = state.match_state.match_diagnostics.is_replay_playback();
     #[cfg(not(target_arch = "wasm32"))]
-    let viewport = viewport(state);
+    let viewport = crate::app::input::camera::tactical_layout_px(
+        &state.platform,
+        &state.renderer,
+        &state.frontend.screen,
+        &state.match_state.match_presentation,
+        &state.settings,
+    );
+    #[cfg(not(target_arch = "wasm32"))]
+    let screen = (
+        state.renderer.render_width(&state.frontend.screen),
+        state.renderer.render_height(&state.frontend.screen),
+    );
+    #[cfg(not(target_arch = "wasm32"))]
+    let local_scene =
+        !playback && !viewer.spectator && !state.match_state.session_mode().is_network();
     let now = Instant::now();
     let mut out = CallOutput::default();
     {
@@ -1036,7 +1056,21 @@ pub(super) fn render_frame(state: &mut AppState, pass: HudPass) {
                 state.external_launch.trial.controls_active()
                     || state.external_launch.trial.visual_active(),
             );
-            hud.update(&view, viewport, at, ms);
+            let movie = match_state.match_presentation.story.movie();
+            hud.update(
+                &view,
+                viewport,
+                at,
+                ms,
+                screen,
+                local_scene,
+                &mut match_state.match_presentation.story,
+            );
+            if !movie && match_state.match_presentation.story.movie() {
+                match_state.input.cancel_tactical_drag();
+                match_state.input.keys_held.clear();
+            }
+            hud.voice(state.audio.sfx_player.as_mut());
             hud_delivery::drain(ui, &view, &mut out, &mut state.external_launch.trial);
         }
         ui.run_frame(gui, &view, &inputs, &selected, dt, &mut out);

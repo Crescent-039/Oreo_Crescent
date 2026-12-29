@@ -5,6 +5,68 @@
 
 use super::*;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn workshop_voice_decodes_pcm16_with_bounded_length_and_rate() {
+    let mut pcm = b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\xC0\x5D\0\0\x80\xBB\0\0\x02\0\x10\0data\x04\0\0\0\0\x40\0\xC0".to_vec();
+    let clip = decode_hud_voice("test.wav", &pcm).unwrap();
+    assert_eq!(clip.sample_rate, 24000);
+    assert_eq!(clip.samples.len(), 4);
+    assert!(decode_hud_voice("bad.wav", &pcm[..17]).is_none());
+    pcm[24..28].copy_from_slice(&96000u32.to_le_bytes());
+    assert!(decode_hud_voice("bad.wav", &pcm).is_none());
+    pcm[24..28].copy_from_slice(&8000u32.to_le_bytes());
+    let size = 2 * (8000 * 30 + 1);
+    pcm.resize(size + 44, 0);
+    pcm[4..8].copy_from_slice(&((size + 36) as u32).to_le_bytes());
+    pcm[40..44].copy_from_slice(&(size as u32).to_le_bytes());
+    assert!(decode_hud_voice("long.wav", &pcm).is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn workshop_voice_story_example_decodes_before_each_automatic_cut() {
+    // Exercise the same bounded file read and production decoder as the
+    // native player without creating an audio device or launching a match.
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/gameplay/Storywatch");
+    let book: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join("Plugins/Radio/game.json")).unwrap())
+            .unwrap();
+    let mut lines = std::collections::BTreeSet::new();
+    for node in book["hud"]["nodes"].as_array().unwrap() {
+        let Some(file) = node["voice"].as_str() else {
+            continue;
+        };
+        assert!(book["files"].as_array().unwrap().iter().any(|s| s == file));
+        let bytes = crate::sim::gameplay_sdk::check::voice_bytes(&root, file).unwrap();
+        let audio = decode_hud_voice(file, &bytes).unwrap();
+        assert!(
+            audio.samples.iter().any(|s| s.abs() > 0.01),
+            "silent line {file}"
+        );
+        if let Some(frames) = node["frames"].as_u64() {
+            let duration_ms = audio.samples.len() as u64 * 500 / u64::from(audio.sample_rate);
+            assert!(
+                frames * book["hud"]["frameMs"].as_u64().unwrap() >= duration_ms,
+                "cut off {file}"
+            );
+        }
+        lines.insert(file);
+    }
+    assert_eq!(lines.len(), 16);
+    let gain = SfxOutputGain::new(VOLUME_SCALE, SfxChannel::EvaStream);
+    assert!(gain.effective(test_output_scales(0.0, 0.82, VOLUME_SCALE, 1.0)) > 0.0);
+    assert_eq!(
+        gain.effective(test_output_scales(1.0, 0.0, VOLUME_SCALE, 1.0)),
+        0.0
+    );
+    assert_eq!(
+        gain.effective(test_output_scales(0.0, 0.82, VOLUME_SCALE, 0.0)),
+        0.0
+    );
+}
+
 /// Drive the production clock/service owners without app/window setup.
 /// This supplies neither sample choices nor independent RNG logic.
 struct TestAudioService {

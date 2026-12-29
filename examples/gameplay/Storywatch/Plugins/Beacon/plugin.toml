@@ -1,0 +1,16 @@
+[plugin]
+id = "ice.beacon"
+version = "1.0.0"
+api = "1.0"
+critical = true
+budget = 145000
+
+[dependencies]
+"story.radio" = "^1.0"
+"story.goals" = "^1.0"
+"story.tactics" = "^1.0"
+
+[runtime]
+simulation = "logic.lua"
+layout = "ui.json"
+data = "game.json"

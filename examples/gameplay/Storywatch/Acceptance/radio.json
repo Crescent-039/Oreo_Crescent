@@ -1,0 +1,157 @@
+{
+  "version": 1,
+  "plugin": "story.radio",
+  "map": "project/polar.map",
+  "actors": {
+    "pilot": {
+      "owner": "human",
+      "type": "YTNK"
+    }
+  },
+  "goal": "核对十七站对话、记录切换、继续、跳读和北门决策。",
+  "targets": [
+    "story.radio/@layout/speaker",
+    "story.radio/@layout/answer1",
+    "story.radio/@layout/advance",
+    "story.radio/commands/read"
+  ],
+  "frames": 127,
+  "resolutions": [
+    [
+      1280,
+      720
+    ]
+  ],
+  "captures": [
+    6,
+    16,
+    22,
+    34,
+    46,
+    55,
+    67,
+    92,
+    124
+  ],
+  "inputs": [
+    {
+      "frame": 4,
+      "op": "check",
+      "widget": "slateTitle",
+      "text": "零  号  回  声"
+    },
+    {
+      "frame": 8,
+      "op": "key",
+      "widget": "advance",
+      "key": "J",
+      "command": "read",
+      "arg": 8
+    },
+    {
+      "frame": 16,
+      "op": "check",
+      "widget": "speaker",
+      "text": "祁远"
+    },
+    {
+      "frame": 19,
+      "op": "click",
+      "widget": "typing"
+    },
+    {
+      "frame": 23,
+      "op": "check",
+      "widget": "speaker",
+      "text": "祁远"
+    },
+    {
+      "frame": 24,
+      "op": "click",
+      "widget": "replay"
+    },
+    {
+      "frame": 26,
+      "op": "key",
+      "widget": "advance",
+      "text": "继续   J",
+      "command": "read",
+      "arg": 16,
+      "key": "J"
+    },
+    {
+      "frame": 33,
+      "op": "check",
+      "widget": "speaker",
+      "text": "陆霁"
+    },
+    {
+      "frame": 36,
+      "op": "click",
+      "widget": "history"
+    },
+    {
+      "frame": 39,
+      "op": "click",
+      "widget": "earlier"
+    },
+    {
+      "frame": 42,
+      "op": "check",
+      "widget": "speaker",
+      "text": "祁远"
+    },
+    {
+      "frame": 47,
+      "op": "click",
+      "widget": "back"
+    },
+    {
+      "frame": 51,
+      "op": "click",
+      "widget": "skip",
+      "command": "read",
+      "arg": 28
+    },
+    {
+      "frame": 56,
+      "op": "check",
+      "widget": "answer1",
+      "text": "点灯引路"
+    },
+    {
+      "frame": 62,
+      "op": "click",
+      "widget": "answer1",
+      "command": "read",
+      "arg": 33
+    },
+    {
+      "frame": 66,
+      "op": "check",
+      "widget": "speaker",
+      "text": "陆霁"
+    },
+    {
+      "frame": 74,
+      "op": "click",
+      "widget": "advance",
+      "command": "read",
+      "arg": 40
+    },
+    {
+      "frame": 83,
+      "op": "check",
+      "widget": "archive",
+      "text": "通讯记录"
+    }
+  ],
+  "assertions": [
+    {
+      "frame": 122,
+      "actor": "pilot",
+      "metric": "alive",
+      "value": 1
+    }
+  ]
+}

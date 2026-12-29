@@ -1,0 +1,290 @@
+{
+  "version": 1,
+  "plugin": "ice.beacon",
+  "map": "project/polar.map",
+  "actors": {
+    "pilot": {
+      "owner": "human",
+      "type": "YTNK"
+    }
+  },
+  "goal": "在 1080p 观看片头，切换手动与自动播放、回看指令、重听，再接应车队并返回北门。",
+  "targets": [
+    "story.radio/@layout/autoplay",
+    "story.radio/@layout/replay",
+    "story.radio/@layout/history",
+    "story.radio/@layout/earlier",
+    "story.radio/commands/read",
+    "story.radio/commands/auto"
+  ],
+  "frames": 1120,
+  "resolutions": [
+    [
+      1920,
+      1080
+    ]
+  ],
+  "captures": [
+    82,
+    176,
+    252,
+    372,
+    412,
+    584,
+    664,
+    688,
+    711,
+    729,
+    760,
+    963
+  ],
+  "inputs": [
+    {
+      "op": "move",
+      "frame": 10,
+      "point": [
+        584,
+        327
+      ]
+    },
+    {
+      "frame": 34,
+      "plugin": "story.radio",
+      "widget": "slateTitle",
+      "op": "check",
+      "text": "零  号  回  声"
+    },
+    {
+      "frame": 138,
+      "plugin": "story.radio",
+      "widget": "speaker",
+      "op": "check",
+      "text": "祁远"
+    },
+    {
+      "frame": 146,
+      "plugin": "story.radio",
+      "widget": "autoplay",
+      "op": "click",
+      "command": "auto",
+      "arg": 16
+    },
+    {
+      "frame": 150,
+      "plugin": "story.radio",
+      "widget": "autoplay",
+      "op": "check",
+      "text": "手动"
+    },
+    {
+      "frame": 156,
+      "plugin": "story.radio",
+      "widget": "typing",
+      "op": "click"
+    },
+    {
+      "op": "move",
+      "frame": 159,
+      "point": [
+        541,
+        410
+      ]
+    },
+    {
+      "frame": 199,
+      "plugin": "story.radio",
+      "widget": "advance",
+      "op": "click",
+      "command": "read",
+      "arg": 16
+    },
+    {
+      "frame": 211,
+      "plugin": "story.radio",
+      "widget": "replay",
+      "op": "click"
+    },
+    {
+      "op": "move",
+      "frame": 220,
+      "point": [
+        166,
+        203
+      ]
+    },
+    {
+      "frame": 279,
+      "plugin": "story.radio",
+      "widget": "advance",
+      "op": "click",
+      "command": "read",
+      "arg": 24
+    },
+    {
+      "op": "move",
+      "frame": 287,
+      "point": [
+        192,
+        226
+      ]
+    },
+    {
+      "frame": 328,
+      "plugin": "story.radio",
+      "widget": "advance",
+      "op": "click",
+      "command": "read",
+      "arg": 32
+    },
+    {
+      "op": "move",
+      "frame": 340,
+      "point": [
+        610,
+        318
+      ]
+    },
+    {
+      "frame": 384,
+      "plugin": "story.radio",
+      "widget": "answer1",
+      "op": "click",
+      "command": "read",
+      "arg": 41
+    },
+    {
+      "frame": 397,
+      "plugin": "story.radio",
+      "widget": "history",
+      "op": "click"
+    },
+    {
+      "frame": 403,
+      "plugin": "story.radio",
+      "widget": "earlier",
+      "op": "click"
+    },
+    {
+      "frame": 410,
+      "plugin": "story.radio",
+      "widget": "speaker",
+      "op": "check",
+      "text": "指挥官"
+    },
+    {
+      "frame": 418,
+      "plugin": "story.radio",
+      "widget": "back",
+      "op": "click"
+    },
+    {
+      "frame": 425,
+      "plugin": "story.radio",
+      "widget": "autoplay",
+      "op": "click",
+      "command": "auto",
+      "arg": 49
+    },
+    {
+      "frame": 430,
+      "plugin": "story.radio",
+      "widget": "autoplay",
+      "op": "check",
+      "text": "自动"
+    },
+    {
+      "op": "move",
+      "frame": 432,
+      "point": [
+        600,
+        383
+      ]
+    },
+    {
+      "frame": 462,
+      "plugin": "story.radio",
+      "widget": "advance",
+      "op": "click",
+      "command": "read",
+      "arg": 48
+    },
+    {
+      "op": "move",
+      "frame": 477,
+      "point": [
+        532,
+        352
+      ]
+    },
+    {
+      "frame": 608,
+      "plugin": "story.radio",
+      "widget": "speaker",
+      "op": "check",
+      "text": "祁远"
+    },
+    {
+      "frame": 642,
+      "plugin": "story.radio",
+      "widget": "advance",
+      "op": "click",
+      "command": "read",
+      "arg": 64
+    },
+    {
+      "frame": 649,
+      "plugin": "story.radio",
+      "widget": "answer1",
+      "op": "check",
+      "text": "派车折返"
+    },
+    {
+      "op": "move",
+      "frame": 655,
+      "point": [
+        575,
+        400
+      ]
+    },
+    {
+      "frame": 675,
+      "plugin": "story.radio",
+      "widget": "answer1",
+      "op": "click",
+      "command": "read",
+      "arg": 73
+    },
+    {
+      "frame": 703,
+      "plugin": "story.radio",
+      "widget": "advance",
+      "op": "click",
+      "command": "read",
+      "arg": 80
+    },
+    {
+      "op": "move",
+      "frame": 713,
+      "point": [
+        620,
+        498
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "frame": 847,
+      "metric": "attribute",
+      "actor": "pilot",
+      "name": "choice",
+      "value": 1
+    },
+    {
+      "frame": 848,
+      "metric": "attribute",
+      "actor": "pilot",
+      "name": "phase",
+      "value": 3
+    }
+  ]
+}

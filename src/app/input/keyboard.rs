@@ -136,6 +136,16 @@ pub(crate) fn in_game_key_edge(
         return;
     }
     let is_escape = matches!(edge.logical, Key::Named(NamedKey::Escape));
+    if !paused_at_event
+        && is_escape
+        && state
+            .match_state
+            .match_presentation
+            .story
+            .escape(edge.state.is_pressed(), edge.repeat)
+    {
+        return;
+    }
     let locked = crate::app::input::campaign_input::is_locked(&state.match_state);
     // Esc dismisses a client module's node before the game's own Escape
     // (RFC 0001 section 10, `Dismiss`).
@@ -162,6 +172,12 @@ pub(crate) fn in_game_key_edge(
         )
     {
         return;
+    }
+    if !paused_at_event && !is_escape && edge.state.is_pressed() {
+        if state.match_state.match_presentation.story.movie() {
+            return;
+        }
+        state.match_state.match_presentation.story.release_guide();
     }
     let mut resolution = state.match_state.input.hotkey_bindings.resolve_event(
         binding_key,

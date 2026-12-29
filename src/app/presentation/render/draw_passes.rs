@@ -492,6 +492,17 @@ pub(super) fn dispatch_draw_passes(
             "uiScale":[ui,ui], "tactical":tactical,
             "worldCamera":camera.camera_pos, "zoom":camera.zoom
         });
+        let director = &match_state.match_presentation.story;
+        if let Some(s) = director.shot() {
+            let sample = director.look().unwrap_or_default();
+            probe.geometry["story"] = serde_json::json!({
+                "movie":director.movie(), "elapsed":s.elapsed,
+                "filter":s.spec.filter, "snow":sample.snow, "ambient":sample.ambient,
+                "tint":sample.tint, "fade":sample.fade, "shake":sample.shake,
+                "bars":sample.bars, "follow":s.spec.framing(s.elapsed as f32)
+                    .map(|(a,_,_)|a.follow).filter(|id|*id!=0)
+            });
+        }
         probe.hud = match_state
             .ui_modules
             .as_ref()
@@ -781,6 +792,11 @@ pub(super) fn dispatch_draw_passes(
         .selection_overlay
         .as_ref()
         .map(|o| o.white_texture());
+    // Story guidance belongs to this live terrain pass. Real tactical
+    // orders, structures, units and the shroud must remain on top.
+    if let (Some(white),Some((buf,count))) = (bracket_tex,pool.get("story_guides")) {
+        renderer.batch_renderer.draw_story_guides(&mut pass,white,buf,count);
+    }
     // VERA ground marks (the formation line's dots, the ferry's pick-up and
     // drop circles) lie on the ground. They follow the kept terrain picture,
     // so are never stored in it, and precede the building bases and every
@@ -1738,7 +1754,8 @@ pub(super) fn dispatch_draw_passes(
     // column and the bar's to the strip left of it, scaled by the Sidebar
     // size. The copies scissor themselves.
     let (target_width, target_height) = renderer.composition_size(&frontend.screen);
-    if let Some(surface) = renderer.sidebar_surface.as_ref() {
+    let movie = match_state.match_presentation.story.movie();
+    if !movie && let Some(surface) = renderer.sidebar_surface.as_ref() {
         // The touch HUD's floating column shows only its radar.
         #[cfg(any(
             target_os = "android",
@@ -1779,7 +1796,7 @@ pub(super) fn dispatch_draw_passes(
     }
     // The column's text, where its copy would resample it, over the copy
     // within the column (`sidebar_surface::column_text`).
-    if let crate::app::presentation::sidebar_surface::ColumnText::Frame(_) =
+    if !movie && let crate::app::presentation::sidebar_surface::ColumnText::Frame(_) =
         crate::app::presentation::sidebar_surface::column_text(
             platform,
             renderer,
@@ -1814,7 +1831,7 @@ pub(super) fn dispatch_draw_passes(
     // Phobos SuperWeaponSidebar: left-edge screen-fixed layers. Drawn after
     // the right sidebar blit and before messages, like Phobos' own gadgets.
     #[cfg(feature = "phobos")]
-    {
+    if !movie {
         let presentation = &match_state.match_presentation;
         let chrome = crate::app::presentation::sidebar_render::current_sidebar_chrome(
             match_state,
@@ -1927,7 +1944,7 @@ pub(super) fn dispatch_draw_passes(
         }
     }
     let font = Some(renderer.bit_font.atlas());
-    if text_in_frame {
+    if !movie && text_in_frame {
         for (texture, key) in [(solid, "message_fill"), (font, "message_text")] {
             draw_pooled_ui(&mut pass, &renderer.batch_renderer, pool, texture, key);
         }
@@ -1963,7 +1980,7 @@ pub(super) fn dispatch_draw_passes(
             ),
         }
     }
-    if text_in_frame {
+    if !movie && text_in_frame {
         for (texture, key) in [
             (solid, "tooltip_fill"),
             (solid, "tooltip_border"),

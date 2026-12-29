@@ -188,11 +188,56 @@ impl SpawnActionTimers {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod rehearsal;
+
+/// Only a private Studio launch may export variables from a healthy plugin.
+/// Retain the projection at the winning frame, never read a later score screen.
+#[derive(Default)]
+pub(super) struct StudioStory {
+    #[cfg(not(target_arch = "wasm32"))]
+    enabled: bool,
+    values: std::collections::BTreeMap<String, i64>,
+}
+
+impl StudioStory {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn enable(&mut self) {
+        self.enabled = true;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn record(&mut self, view: &vera20k_wasm_ext::GameplayView) {
+        if self.enabled
+            && !view.fields(-1).any(|(key, _)| key.ends_with(":disabled"))
+            && view.faults().next().is_none()
+        {
+            self.values = view
+                .fields(0)
+                .filter(|(key, _)| key.contains(":story."))
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect();
+        }
+    }
+
+    pub(super) fn values(&self) -> &std::collections::BTreeMap<String, i64> {
+        &self.values
+    }
+}
+
 /// The external launch's state, and the local result of the match an
 /// external launch or an online lobby match played.
 #[derive(Default)]
 pub(crate) struct ExternalLaunch {
     pub(super) trial: super::studio_trial::Recorder,
+    pub(super) story: StudioStory,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) rehearsal: Option<rehearsal::Rehearsal>,
     /// External offline launch: returning from the session closes the
     /// process for its client.
     external: bool,
@@ -226,6 +271,11 @@ impl ExternalLaunch {
     /// `progress`'s mode, match and seat, and nothing observed yet.
     pub(crate) fn begin(&mut self, progress: ExternalLaunchProgress) {
         self.external = true;
+        self.story.values.clear();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.story.enabled = progress.studio_debrief;
+        }
         self.progress = progress;
     }
 
@@ -282,6 +332,7 @@ impl ExternalLaunch {
 
     /// An online match starts: no earlier match's result may stand for it.
     pub(crate) fn clear_result(&mut self) {
+        self.story.values.clear();
         self.result = None;
         self.winners = None;
         self.result_at = None;

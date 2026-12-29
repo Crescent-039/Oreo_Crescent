@@ -1,0 +1,29 @@
+{
+  "station.ping": {
+    "mode": "guide",
+    "camera": [
+      {
+        "at": 0,
+        "waypoint": 4,
+        "zoom": 130
+      },
+      {
+        "at": 110,
+        "waypoint": 2,
+        "zoom": 165
+      }
+    ],
+    "weather": [
+      {
+        "at": 0,
+        "snow": 80,
+        "wind": 14
+      },
+      {
+        "at": 110,
+        "snow": 146,
+        "wind": 58
+      }
+    ]
+  }
+}

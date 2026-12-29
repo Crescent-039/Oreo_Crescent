@@ -1485,6 +1485,9 @@ fn keyboard_scroll_distance(match_state: &MatchState) -> f32 {
 
 /// The simulation has locked tactical input; a replay's camera stays free.
 fn scroll_input_locked(match_state: &MatchState) -> bool {
+    if match_state.match_presentation.story.movie() {
+        return true;
+    }
     !match_state.match_diagnostics.is_replay_playback()
         && match_state
             .sim_runtime
@@ -1524,6 +1527,7 @@ pub(crate) fn queue_keyboard_scroll(match_state: &mut MatchState, steps: ScrollS
     }
     let input = &mut match_state.input;
     if movement != (0.0, 0.0) {
+        match_state.match_presentation.story.release_guide();
         input.edge_scroll.note_scrolled();
     }
     if steps != ScrollSteps::Whole {
@@ -1614,6 +1618,7 @@ pub(crate) fn sample_mouse_scroll(
     };
     let input = &mut match_state.input;
     if movement != (0.0, 0.0) {
+        match_state.match_presentation.story.release_guide();
         input.edge_scroll.note_scrolled();
     }
     if steps == ScrollSteps::Whole {
@@ -2235,6 +2240,27 @@ fn tactical_camera_center(
 /// be opaque that frame.
 ///
 pub(crate) fn tactical_viewport_px(
+    platform: &PlatformState,
+    renderer: &RendererState,
+    screen: &GameScreen,
+    presentation: &MatchPresentationState,
+    settings: &RetailOptionsProfile,
+) -> (u32, u32, u32, u32) {
+    if presentation.story.movie() {
+        return (
+            0,
+            0,
+            renderer.render_width(screen),
+            renderer.render_height(screen),
+        );
+    }
+    tactical_layout_px(platform, renderer, screen, presentation, settings)
+}
+
+/// The HUD resolves scene changes during layout. Always begin with the
+/// battlefield rectangle so the first frame after a movie restores the
+/// sidebar inset immediately, even if the previous scene covered it.
+pub(crate) fn tactical_layout_px(
     platform: &PlatformState,
     renderer: &RendererState,
     screen: &GameScreen,

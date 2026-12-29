@@ -3,6 +3,7 @@
 //!
 //! | Property | Owner |
 //! | --- | --- |
+//! | `Cell` | Physical cell reference, including the resolved cell of a map waypoint. Invalid or absent points return `NotFound` before this read. |
 //! | `Passable.<SpeedType>` | the land row's cost for that SpeedType (`ResolvedTerrainGrid::land_speed_costs`, the 89EA40 table CheckCellPassability reads): passable when not zero. Terrain only; objects and overlays standing there are not asked |
 //! | `Revealed` | the viewpoint house's revealed map (`FogState::is_cell_revealed`) |
 //! | `Placeable` | `production::is_within_build_area` (Display4A8EB0's proximity) and `build_site::can_place_building_at` (BuildingTypeClass::CanPlaceAt `0x00464AC0`) for the viewpoint house and the query's TechnoType at this cell as the foundation's top left; 0 for a type that is not a building. Only in `find` with a type, else `Unsupported` |
@@ -82,6 +83,7 @@ impl Reader<'_> {
         };
         let overlay = || self.map.overlay_grid.as_ref().map(|grid| grid.cell(x, y));
         let value = match name {
+            "Cell" => cell_ref(x, y),
             "LandType" => i64::from(cell.land_type),
             // Ordinary low wooden bridge, including its approaches. Never cache
             // this in the module: a weapon or engineer can change it mid-tick.

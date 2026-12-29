@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' file: blob: data:; media-src 'self' file: blob: data:">
+<title>Oreo · 剧情工坊</title>
+<style>/*@STYLE*/
+/*@BOARD_STYLE*/</style>
+<body>
+<header>
+  <div id="brand"><svg viewBox="0 0 42 42" width="37" height="37" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><circle cx="21" cy="21" r="17" opacity=".42" stroke-width="1.5"/><path d="M2 21h9m20 0h9M15 16v10m6-16v22m6-16v10"/></svg>
+    <span>Oreo <b>剧情工坊</b></span></div>
+  <div class="where"><strong id="chapter"></strong><span id="origin"></span></div>
+  <div class="top-actions">
+    <button id="undo" title="撤销 Ctrl+Z" aria-label="撤销">↶</button><button id="redo" aria-label="重做" title="重做 Ctrl+Shift+Z">↷</button>
+    <button id="battle" title="编辑任务区域、路线、演员动作和事件">战场编排</button>
+    <button id="graph" title="查看决策与剧情走向">分支图</button>
+    <button id="open">打开工程</button><button id="more" title="导入与导出">导入导出</button>
+    <button class="primary" id="save">保存工程</button><button id="help" aria-label="使用说明">?</button>
+  </div>
+</header>
+<main>
+  <aside class="left">
+    <nav id="tabs"></nav>
+    <div id="toolbar"></div>
+    <div id="entries"></div>
+    <div id="addArea"></div>
+  </aside>
+  <div class="workspace" id="inspector"></div>
+  <aside class="right">
+    <article class="signal">
+      <div class="monitorTop"><span><span class="led"></span>通讯预览</span><button id="test">试读剧情  ▷</button></div>
+      <div id="monitor"></div>
+    </article>
+    <section id="links"></section>
+    <section id="review"></section>
+  </aside>
+</main>
+<footer><span id="summary"></span><span id="hint"></span><button id="check">检查剧本</button></footer>
+<div role="status" id="toast" aria-live="polite"></div>
+<input type="file" id="jsonFile" accept=".json,application/json" hidden>
+<input type="file" id="folder" webkitdirectory multiple hidden>
+<dialog id="sheet"><div id="dialogBody"></div></dialog>
+<dialog id="atlas" aria-labelledby="atlasTitle">
+  <div class="mapBar">
+    <h2 id="atlasTitle">剧情分支图</h2>
+    <select id="mapJump" aria-label="定位剧情节点"></select>
+    <button id="mapStart">起点</button>
+    <button id="mapHere">当前节点</button>
+    <label class="row"><input type="checkbox" id="mapFull">展开全部</label>
+    <button id="mapClose">关闭</button>
+  </div>
+  <div class="mapRoom">
+    <div id="mapPane" tabindex="0" aria-label="拖动空白区域或滚动浏览剧情连接"><div id="mapField"></div></div>
+    <div id="mapDetail"></div>
+  </div>
+</dialog>
+<dialog id="battleRoom" aria-label="战场编排"></dialog>
+<script id="seed" type="application/json">/*@SEED*/</script>
+<script>/*@TACTICS*/</script>
+<script>/*@MODEL*/</script>
+<script>/*@BOARD*/</script>
+<script>/*@GRAPH*/</script>
+<script>/*@APP*/</script>
+</body>
+</html>

@@ -2,6 +2,7 @@
 //! The HUD keeps no simulation borrow, even across a lent simulation tick.
 pub(crate) mod developer;
 mod observed;
+pub(crate) mod rehearsal;
 #[cfg(all(test, tests_app))]
 mod tests;
 use super::ClientView;
@@ -22,7 +23,7 @@ const RIM: Color = [52, 75, 84, 255];
 const MINT: Color = [95, 228, 190, 255];
 const AMBER: Color = [255, 191, 95, 255];
 
-fn color(s: &str, default: Color) -> Color {
+pub(super) fn color(s: &str, default: Color) -> Color {
     let Some(hex) = s.strip_prefix('#') else {
         return default;
     };
@@ -98,8 +99,15 @@ pub(super) struct Gameplay {
     pub root: PathBuf,
     dev: developer::Inspector,
     huds: Vec<Hud>,
+    speaking: Option<usize>,
     pub shapes: Vec<Shape>,
     pub world: Vec<(u64, String, Color, i32, i32)>,
+    // Resolve the plugin's own bindings here, project the handles only
+    // when drawing with the actual final camera and interpolated frame.
+    active_notes: Vec<(usize, usize, u64)>,
+    active_guides: Vec<(usize, usize)>,
+    pub(super) ground_probe: Vec<serde_json::Value>,
+    pub(super) note_probe: Vec<serde_json::Value>,
     pub art: Vec<String>,
     pub(super) submitted: Option<std::collections::BTreeSet<String>>,
     pub revision: u64,
@@ -173,6 +181,36 @@ impl Gameplay {
             state.huds.push(hud);
         }
         Ok(state)
+    }
+    pub(super) fn voice(&mut self, mut player: Option<&mut crate::audio::sfx::SfxPlayer>) {
+        for (index, hud) in self.huds.iter_mut().enumerate() {
+            let Some(name) = hud.take_voice() else {
+                continue;
+            };
+            let Some(sfx) = player.as_deref_mut() else {
+                continue;
+            };
+            if name.is_empty() {
+                if self.speaking == Some(index) {
+                    sfx.stop_hud_voice();
+                    self.speaking = None;
+                }
+                continue;
+            }
+            sfx.stop_hud_voice();
+            self.speaking = None;
+            if sfx.voice_volume() <= 0.0 {
+                continue;
+            }
+            match crate::sim::gameplay_sdk::check::voice_bytes(&self.root, &name) {
+                Ok(data) => {
+                    if sfx.play_hud_voice(&name, &data) {
+                        self.speaking = Some(index);
+                    }
+                }
+                Err(err) => log::warn!(target:"gameplay","{} voice: {err}",hud.id),
+            }
+        }
     }
     pub(super) fn mirror_pause(&mut self, paused: bool) {
         self.dirty |= self.dev.paused != paused;
@@ -531,6 +569,9 @@ impl Gameplay {
         viewport: (u32, u32, u32, u32),
         at: [i32; 2],
         ms: u64,
+        screen: (u32, u32),
+        allow_scene: bool,
+        story: &mut crate::app::presentation::story::Director,
     ) {
         let sim = &view.runtime.simulation;
         self.viewer = view.viewer.house;
@@ -538,15 +579,21 @@ impl Gameplay {
         self.tick = sim.session().binary_frame();
         self.cursor = at;
         self.ms = ms;
-        let canvas = [
+        let mut canvas = [
             viewport.0 as i32,
             viewport.1 as i32,
             viewport.2 as i32,
             viewport.3 as i32,
         ];
-        self.canvas = canvas;
         let stamp = (self.tick, ms / 100, canvas, self.selected, self.viewer, at);
-        if self.stamp == Some(stamp) && !self.dirty {
+        if !allow_scene {
+            story.stop()
+        }
+        if self.stamp == Some(stamp)
+            && !self.dirty
+            && story.progress().is_none()
+            && !self.huds.iter().any(|h| h.due(ms))
+        {
             return;
         }
         self.stamp = Some(stamp);
@@ -556,10 +603,13 @@ impl Gameplay {
             paint.clear();
         }
         let Some(values) = sim.ext_modules().gameplay_view() else {
+            story.stop();
             self.shapes.clear();
             self.hits.clear();
             self.routes.clear();
             self.world.clear();
+            self.active_notes.clear();
+            self.active_guides.clear();
             self.armed = None;
             self.dev.draw(
                 &mut self.shapes,
@@ -590,15 +640,81 @@ impl Gameplay {
             strength: prop("Strength"),
             values,
         };
+        // Refresh every subscription before laying anything out. A movie can
+        // start or end on this frame, including from the very last plugin.
+        for (i, hud) in self.huds.iter_mut().enumerate() {
+            if values.get(-1, &format!("{}:disabled", hud.id)).is_some() {
+                if story.owns(i) {
+                    story.stop()
+                }
+                continue;
+            }
+            if let Err(err) = hud.refresh(ms, self.tick, self.viewer, self.selected, |id, b| {
+                read.read(id, b, 0)
+            }) {
+                log::error!(target:"gameplay","{} UI subscription: {err}",hud.id);
+                if story.owns(i) {
+                    story.stop()
+                }
+                self.feedback = Some((err, ms + 1800));
+            }
+            if let Some(scene) = hud.take_scene().filter(|_| allow_scene) {
+                story.accept(i, scene, self.tick, |wp| {
+                    let (x, y) = sim.session().waypoint_cell(wp)?;
+                    let (x, y) = (u16::try_from(x).ok()?, u16::try_from(y).ok()?);
+                    let z = sim.resolved_terrain()?.cell(x, y)?.level;
+                    Some(crate::app::input::camera::cell_centre_world_point(x, y, z))
+                });
+            }
+        }
+        story.step(self.tick);
         let mut shapes = Vec::with_capacity(self.shapes.len());
+        if story.movie() {
+            canvas = [0, 0, screen.0 as i32, screen.1 as i32];
+            let band = (canvas[3] as f32 * story.look().unwrap_or_default().bars).round() as i32;
+            for top in [0, canvas[3] - band] {
+                if band > 0 {
+                    shapes.push(Shape::Fill([0, top, canvas[2], band], [0, 0, 0, 255]));
+                }
+            }
+            if let Some(fraction) = story.progress() {
+                let left = (canvas[2] - 180) / 2;
+                shapes.push(Shape::Fill([left, 14, 180, 3], RIM));
+                shapes.push(Shape::Fill([left, 14, (180.0 * fraction) as i32, 3], MINT));
+            }
+            self.armed = None;
+        }
+        self.canvas = canvas;
         let mut world = Vec::new();
+        let mut notes = Vec::new();
+        let mut guides = Vec::new();
         let mut tooltip = None;
         self.hits.clear();
         self.routes.clear();
-        for (i, hud) in self.huds.iter().enumerate() {
-            let id = &hud.id;
-            if values.get(-1, &format!("{id}:disabled")).is_some() {
+        for (i, hud) in self.huds.iter_mut().enumerate() {
+            if values.get(-1, &format!("{}:disabled", hud.id)).is_some() {
                 continue;
+            }
+            if story.movie() && !story.owns(i) {
+                continue;
+            }
+            let id = &hud.id;
+            if !story.movie() {
+                if !hud.ground.is_empty() && guides.len() < 48 {
+                    guides.extend((0..hud.ground.len().min(48-guides.len())).map(|j| (i,j)));
+                }
+                for (j, note) in hud.callouts.iter().enumerate() {
+                    if notes.len() >= 48 {
+                        break;
+                    }
+                    if note.age(self.tick).is_none() {
+                        continue;
+                    }
+                    let handle = read.read(id, &note.bind, note.object as i64);
+                    if handle > 0 || handle == 0 && note.waypoint.is_some() {
+                        notes.push((i, j, handle as u64));
+                    }
+                }
             }
             for (name, route) in routes(id, values.fields(-1)) {
                 self.routes.insert((i, name.to_owned()), route);
@@ -693,6 +809,21 @@ impl Gameplay {
                             ))
                         }
                         label(&mut shapes, rect, text, INK, true);
+                    }
+                    Kind::Button
+                        if story.movie()
+                            && !inside(rect, at)
+                            && !held(&hit)
+                            && w.image.is_empty() =>
+                    {
+                        label(
+                            &mut shapes,
+                            rect,
+                            text,
+                            if disabled { DIM } else { accent },
+                            true,
+                        );
+                        self.hits.push(hit);
                     }
                     Kind::Button => {
                         action_button(
@@ -826,7 +957,26 @@ impl Gameplay {
                 self.tick,
             );
         }
-        if shapes != self.shapes || world != self.world {
+        if let Some((index, id)) = story.take_skip()
+            && let Some(hit) = self
+                .hits
+                .iter()
+                .find(|h| {
+                    h.hud == index && !h.disabled && self.huds[index].widgets[h.node].id == id
+                })
+                .cloned()
+        {
+            self.activate(hit, None);
+        }
+        if shapes != self.shapes
+            || world != self.world
+            || !notes.is_empty()
+            || !self.active_notes.is_empty()
+            || !guides.is_empty()
+            || !self.active_guides.is_empty()
+        {
+            self.active_notes = notes;
+            self.active_guides = guides;
             self.shapes = shapes;
             self.world = world;
             self.revision = self.revision.wrapping_add(1);
@@ -835,6 +985,23 @@ impl Gameplay {
 }
 
 impl Gameplay {
+    pub(super) fn guides(&self) -> impl Iterator<Item = (&str, &crate::sim::gameplay_sdk::ground::Guide)> {
+        self.active_guides.iter().filter_map(|&(i,j)| {
+            let hud = self.huds.get(i)?;
+            Some((hud.id.as_str(), hud.ground.get(j)?))
+        })
+    }
+    pub(super) fn notes(
+        &self,
+    ) -> impl Iterator<Item = (&str, &crate::sim::gameplay_sdk::callouts::Callout, u64)> {
+        self.active_notes.iter().filter_map(|&(i, j, handle)| {
+            let hud = self.huds.get(i)?;
+            Some((hud.id.as_str(), hud.callouts.get(j)?, handle))
+        })
+    }
+    pub(super) fn canvas(&self) -> Rect {
+        self.canvas
+    }
     pub(super) fn visual_hud(
         &self,
         pictures: &crate::render::ui_pictures::UiPictures,
@@ -889,6 +1056,7 @@ impl Gameplay {
             .collect::<Vec<_>>();
         json!({
             "canvas":self.canvas, "hits":hits, "paint":paint, "images":images,
+            "callouts":self.note_probe, "ground":self.ground_probe,
             "imageProbe":self.paint.is_some() && self.submitted.is_some(),
             "truncated":self.hits.len()>2048 || self.shapes.len()>4096,
             "basis":"gameplay paint and interaction rectangles in logical UI pixels, in draw order"

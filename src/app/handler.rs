@@ -2334,6 +2334,10 @@ impl App {
                 if crate::app::ui_modules::gameplay_wheel(&mut state.match_state, lines) {
                     return;
                 }
+                if state.match_state.match_presentation.story.movie() {
+                    return;
+                }
+                state.match_state.match_presentation.story.release_guide();
                 if crate::app::presentation::super_timers::wheel(
                     &state.platform,
                     &state.renderer,
@@ -3600,6 +3604,13 @@ impl ApplicationHandler for App {
                 state.match_state.input.reset_window_cursor_motion();
             }
             WindowEvent::Focused(active) => {
+                if !active {
+                    state
+                        .match_state
+                        .match_presentation
+                        .story
+                        .escape(false, false);
+                }
                 #[cfg(target_os = "linux")]
                 if state.platform.defer_x11_focus_loss(active) {
                     return;

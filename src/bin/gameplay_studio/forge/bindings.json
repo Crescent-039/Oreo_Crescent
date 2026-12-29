@@ -964,6 +964,9 @@
     "Plugin.data": [
       "name"
     ],
+    "Plugin.dataAt": [
+      "path"
+    ],
     "Plugin.log": [
       "s"
     ],
@@ -1078,12 +1081,29 @@
       "id",
       "binding"
     ],
+    "UI.callouts": [
+      "list"
+    ],
     "UI.create": [
       "def"
+    ],
+    "UI.ground": [
+      "list"
     ],
     "UI.on": [
       "id",
       "fn"
+    ],
+    "UI.onChange": [
+      "binding",
+      "fn"
+    ],
+    "UI.onUpdate": [
+      "period",
+      "fn"
+    ],
+    "UI.scene": [
+      "shot"
     ],
     "UI.send": [
       "command",
@@ -1093,6 +1113,9 @@
       "id",
       "field",
       "value"
+    ],
+    "UI.voice": [
+      "file"
     ],
     "View.set": [
       "name",

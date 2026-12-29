@@ -28,6 +28,8 @@ pub(super) struct Profile {
     difficulty: String,
     // Record actual prices and rewards. An author's later balance change
     // must never retroactively give or take credits.
+    #[serde(default, skip_serializing_if = "story::Timeline::empty")]
+    timeline: story::Timeline,
     completed: BTreeMap<String, u32>,
     owned: BTreeMap<String, u32>,
     equipped: Option<String>,
@@ -70,6 +72,7 @@ pub(super) enum Outcome {
 pub(super) struct ResultData {
     pub outcome: Outcome,
     pub frames: u64,
+    pub story: Vec<i32>,
     pub reason: String,
 }
 
@@ -84,6 +87,7 @@ impl Profile {
             screen: Screen::Menu,
             stage: c.stages[0].id.clone(),
             difficulty: c.difficulties[0].id.clone(),
+            timeline: Default::default(),
             completed: BTreeMap::new(),
             owned: BTreeMap::new(),
             equipped: None,
@@ -118,10 +122,23 @@ impl Profile {
         );
         Ok((income - total) as u32)
     }
-    fn unlocked(&self, s: &Stage) -> bool {
+    fn finished(&self, c: &Campaign) -> bool {
+        self.completed.len() == c.stages.len()
+            || c.stages
+                .iter()
+                .any(|s| s.finale && self.completed.contains_key(&s.id))
+    }
+    fn unlocked(&self, c: &Campaign, s: &Stage) -> bool {
         s.requires
             .as_ref()
             .is_some_and(|deps| deps.iter().all(|k| self.completed.contains_key(k)))
+            && (self.completed.contains_key(&s.id)
+                || (!self.finished(c)
+                    && (s.when.is_empty()
+                        || self
+                            .timeline
+                            .values(c, None)
+                            .is_ok_and(|v| story::matches(&s.when, &v)))))
     }
     fn prerequisites(&self, i: &Item) -> bool {
         i.requires.iter().all(|k| self.completed.contains_key(k))
@@ -130,7 +147,7 @@ impl Profile {
     fn next<'c>(&self, c: &'c Campaign) -> Option<&'c Stage> {
         c.stages
             .iter()
-            .find(|s| self.unlocked(s) && !self.completed.contains_key(&s.id))
+            .find(|s| self.unlocked(c, s) && !self.completed.contains_key(&s.id))
     }
     fn can_retry(&self) -> bool {
         self.last
@@ -156,11 +173,12 @@ impl Profile {
             (self.screen == Screen::Battle) == self.running(),
             "invalid flow session"
         );
-        ensure!(self.unlocked(c.stage(&self.stage)?), "locked stage");
+        self.timeline.validate(c, &self.completed)?;
+        ensure!(self.unlocked(c, c.stage(&self.stage)?), "locked stage");
         c.difficulty(&self.difficulty)?;
         for (id, reward) in &self.completed {
             ensure!(
-                *reward <= 1_000_000 && self.unlocked(c.stage(id)?),
+                *reward <= 1_000_000 && self.unlocked(c, c.stage(id)?),
                 "invalid clear {id}"
             );
         }
@@ -205,8 +223,12 @@ impl Profile {
         let mut value = json!({
            "campaign":c.id,"season":c.season,"stage":self.stage,"difficulty":self.difficulty,
            "tutorial":c.stage(&self.stage)?.tutorial,"level":1+self.completed.len(),
-           "credits":self.credits()?,"completed":flags(&self.completed),"owned":flags(&self.owned),"stats":self.stats(c)?
+           "credits":self.credits()?,"completed":flags(&self.completed),"owned":flags(&self.owned),"stats":self.stats(c)?,
+           "replay":self.completed.contains_key(&self.stage)
         });
+        if !c.story.variables.is_empty() {
+            value["story"] = json!(self.timeline.values(c, Some(&self.stage))?);
+        }
         // The plugin SDK forbids null. Missing gear is simply absent.
         if let Some(id) = &self.equipped {
             value["equipped"] = json!(id);
@@ -234,7 +256,7 @@ impl Profile {
         match action {
             "select" => {
                 let stage = c.stage(id)?;
-                ensure!(self.unlocked(stage), "stage locked: {id}");
+                ensure!(self.unlocked(c, stage), "stage locked: {id}");
                 self.show(stage);
             }
             "difficulty" => self.difficulty = c.difficulty(id)?.id.clone(),
@@ -298,6 +320,7 @@ impl Profile {
             result.outcome == Outcome::Won && !self.completed.contains_key(&self.stage);
         let reward = if first_clear { stage.reward } else { 0 };
         if first_clear {
+            self.timeline.record(c, &self.stage, result.story)?;
             self.completed.insert(self.stage.clone(), reward);
         }
         self.last = Some(Receipt {
@@ -312,7 +335,7 @@ impl Profile {
             reason: result.reason.chars().take(512).collect(),
         });
         self.active = None;
-        self.screen = if result.outcome == Outcome::Won && self.completed.len() == c.stages.len() {
+        self.screen = if result.outcome == Outcome::Won && self.finished(c) {
             Screen::Complete
         } else {
             Screen::Result
@@ -328,6 +351,7 @@ impl Profile {
                 c,
                 &ticket,
                 ResultData {
+                    story: Vec::new(),
                     outcome: Outcome::Interrupted,
                     frames: 0,
                     reason: "上次试玩中断，未结算奖励。可以重试。".to_owned(),
@@ -338,9 +362,18 @@ impl Profile {
     }
     pub fn response(&self, c: &Campaign, revision: &str, playable: bool) -> Result<Value> {
         let credits = self.credits()?;
-        let stages=c.stages.iter().map(|s|json!({
+        let story = self.timeline.values(c, None)?;
+        let ending = if self.finished(c) {
+            c.story
+                .endings
+                .iter()
+                .find(|e| story::matches(&e.when, &story))
+        } else {
+            None
+        };
+        let stages=c.stages.iter().filter(|s| !s.hidden || self.unlocked(c,s)).map(|s|json!({
             "id":s.id,"title":s.title,"objective":s.objective,"briefing":s.briefing,"map":s.map,
-            "tutorial":s.tutorial,"reward":s.reward,"requires":s.requires,"unlocked":self.unlocked(s),
+            "volume":s.volume,"finale":s.finale,"when":s.when,"tutorial":s.tutorial,"reward":s.reward,"requires":s.requires,"unlocked":self.unlocked(c,s),
             "completed":self.completed.contains_key(&s.id),"stats":s.stats
         })).collect::<Vec<_>>();
         let difficulties = c
@@ -383,7 +416,8 @@ impl Profile {
             "screen":self.screen,"running":self.running(),"active":self.active,
             "stage":self.stage,"difficulty":self.difficulty,"stages":stages,"difficulties":difficulties,
             "items":items,"level":1+self.completed.len(),"credits":credits,"stats":self.stats(c)?,
-            "last":self.last,"cleared":self.completed.len(),"finished":self.completed.len()==c.stages.len(),
+            "last":self.last,"cleared":self.completed.len(),"finished":self.finished(c),
+            "story":story,"storyVariables":c.story.variables,"ending":ending,
             "next":next.map(|s|&s.id),"canAdvance":!self.running() && next.is_some(),
             "canRetry":!self.running() && self.can_retry(),"canPlay":playable && !self.running(),
             "playLabel":label

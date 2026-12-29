@@ -13,6 +13,19 @@ const GAME_TAG: &[u8; 8] = b"OGCsim\0\x01";
 const HUD_TAG: &[u8; 8] = b"OGChud\0\x01";
 const LIMIT: usize = 4 << 20;
 const HEADER: usize = 8 + 32 + 32;
+// SDK 1.0 at c21a7d35e2, before Plugin.dataAt. Existing rules embed their
+// complete runtime. Only read this historical ID, never use it for new builds.
+const CLASSIC_GAME_ABI: [u8; 32] = [
+    0xe9, 0x17, 0x23, 0x0b, 0x85, 0x85, 0x1e, 0xdb, 0x59, 0xf0, 0x24, 0x7e, 0x2a, 0x18, 0x55, 0x87,
+    0x9c, 0xbf, 0xf3, 0xff, 0xa8, 0xfc, 0x38, 0x02, 0x3a, 0xf1, 0xcb, 0x40, 0xb2, 0x32, 0x98, 0x71,
+];
+// The three shipped Polar Echo previews carried the same base prelude but
+// successive versions of signals.lua. Their complete Lua runs in the HUD VM.
+const STORY_PREVIEW_HUD_IDS: [&str; 3] = [
+    "c471c8ed6783b255ca128770b5b40966a415698ac12b5f5e01dfcc8d93d83c4f", // radio
+    "b5aa1be01ae48e65b31d8de3ec4c1270d0f8376403fdec742e730aaae31b4d06", // camera
+    "3b5962ce3bfad79c65b9f76773e6a47a3794f8bcabc15481324d4ebce067f317", // callouts
+];
 type Order = Vec<(String, String)>;
 
 pub struct Game {
@@ -29,6 +42,9 @@ fn hash(data: &[u8]) -> [u8; 32] {
     sha.finalize()
 }
 fn abi(hud: bool) -> [u8; 32] {
+    framework_id(hud, hud)
+}
+fn framework_id(hud: bool, signals: bool) -> [u8; 32] {
     let mut sha = Sha256::new();
     sha.update(if hud { HUD_TAG } else { GAME_TAG });
     sha.update(API.as_bytes());
@@ -41,6 +57,13 @@ fn abi(hud: bool) -> [u8; 32] {
         .replace("\r\n", "\n")
         .as_bytes(),
     );
+    if signals {
+        sha.update(
+            super::presentation::SIGNALS
+                .replace("\r\n", "\n")
+                .as_bytes(),
+        );
+    }
     sha.finalize()
 }
 pub fn compiler_id(hud: bool) -> String {
@@ -58,10 +81,23 @@ fn frame(hud: bool, bytes: &[u8]) -> Result<Vec<u8>, String> {
     v.extend_from_slice(bytes);
     Ok(v)
 }
+fn supported_abi(hud: bool, id: &[u8]) -> bool {
+    if id == abi(hud) {
+        return true;
+    }
+    if !hud {
+        return id == CLASSIC_GAME_ABI;
+    }
+    // Classic HUDs have no signal helpers. Never accept an unknown prelude.
+    id == framework_id(true, false)
+        || id.try_into().is_ok_and(|old| {
+            STORY_PREVIEW_HUD_IDS.contains(&digest_hex(old).as_str())
+        })
+}
 fn body(hud: bool, v: &[u8]) -> Result<&[u8], String> {
     if !(HEADER + 1..=HEADER + LIMIT).contains(&v.len())
         || !v.starts_with(if hud { HUD_TAG } else { GAME_TAG })
-        || v[8..40] != abi(hud)
+        || !supported_abi(hud, &v[8..40])
     {
         return Err("incompatible Oreo record, rebuild this mod".into());
     }
@@ -295,6 +331,94 @@ mod tests {
             project.bundle(None).unwrap().unwrap()
         );
         (tmp, records)
+    }
+
+    fn classic_hud(plugins: &Order) -> Vec<u8> {
+        let mut plain = Vec::new();
+        push(&mut plain, &serde_json::to_vec(plugins).unwrap());
+        let lua = format!(
+            "{}\nUI.create{{id='classic',w=12,h=20}}\nreturn snapshot()",
+            include_str!("presentation.lua").replace("\r\n", "\n")
+        );
+        push(&mut plain, lua.as_bytes());
+        let mut bytes = frame(true, &plain).unwrap();
+        bytes[8..40].copy_from_slice(&framework_id(true, false));
+        bytes
+    }
+
+    #[test]
+    fn gameplay_sdk_classic_campaign_binds_without_upgrading_embedded_rules() {
+        let (tmp, _) = sample();
+        let project = Project::read(tmp.path()).unwrap();
+        let owner = "lab.shield";
+        let records = compile_campaign(&project, None, owner).unwrap();
+        assert_eq!(records.game[8..40], abi(false));
+        assert_ne!(abi(false), CLASSIC_GAME_ABI);
+
+        // Recreate the exact pre-dataAt runtime without a second copy of all
+        // the SDK Lua sources. Derive its compiler ID just as the old writer did.
+        let current = FRAMEWORK.replace("\r\n", "\n");
+        let start = current.find("    -- Read a single chapter").unwrap();
+        let end = current.find("    function plugin.trace(").unwrap();
+        let old = [&current[..start], &current[end..]].concat();
+        let id = hash(&[GAME_TAG.as_slice(), API.as_bytes(), old.as_bytes()].concat());
+        assert_eq!(id, CLASSIC_GAME_ABI);
+        let mut payload = body(false, &records.game).unwrap().to_vec();
+        let at = payload
+            .windows(current.len())
+            .position(|s| s == current.as_bytes())
+            .unwrap();
+        payload.splice(at..at + current.len(), old.bytes());
+        let mut classic = frame(false, &payload).unwrap();
+        classic[8..40].copy_from_slice(&id);
+        let game = decode_game(&classic).unwrap();
+        let ui = classic_hud(&game.plugins);
+        decode_hud(&ui, &game.plugins).unwrap();
+        let bound = campaign_match(&classic, owner, &serde_json::json!({"stage":"intro"})).unwrap();
+        let bound = decode_game(&bound).unwrap();
+        assert_eq!(bound.plugins, game.plugins);
+        assert!(bound.bytes.windows(old.len()).any(|s| s == old.as_bytes()));
+        decode_hud(&ui, &bound.plugins).unwrap();
+
+        let mut unknown = classic.clone();
+        unknown[8] ^= 1;
+        assert!(decode_game(&unknown).is_err());
+        *classic.last_mut().unwrap() ^= 1;
+        assert!(decode_game(&classic).is_err());
+    }
+
+    #[test]
+    fn gameplay_sdk_story_preview_ids_are_hud_only() {
+        let (_, records) = sample();
+        for hex in STORY_PREVIEW_HUD_IDS {
+            let id: [u8; 32] = std::array::from_fn(|i| {
+                u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap()
+            });
+            let mut ui = records.hud.clone();
+            ui[8..40].copy_from_slice(&id);
+            assert!(body(true, &ui).is_ok());
+            assert!(!supported_abi(false, &id));
+            *ui.last_mut().unwrap() ^= 1;
+            assert!(body(true, &ui).is_err());
+            ui[8] ^= 1;
+            assert!(!supported_abi(true, &ui[8..40]));
+        }
+        assert!(!supported_abi(true, &CLASSIC_GAME_ABI));
+    }
+
+    #[test]
+    fn gameplay_sdk_classic_hud_prelude_remains_readable() {
+        let (_, records) = sample();
+        let game = decode_game(&records.game).unwrap();
+        let mut bytes = classic_hud(&game.plugins);
+        let mut hud = decode_hud(&bytes, &game.plugins).unwrap().remove(0);
+        hud.refresh(0, 0, 1, 0, |_, _| {
+            panic!("classic HUD must not schedule events")
+        })
+        .unwrap();
+        assert_eq!(hud.widgets[0].id, "classic");
+        *bytes.last_mut().unwrap() ^= 1;
+        assert!(decode_hud(&bytes, &game.plugins).is_err());
     }
 
     #[test]

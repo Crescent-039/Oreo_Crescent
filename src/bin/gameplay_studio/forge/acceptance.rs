@@ -106,12 +106,12 @@ pub(super) fn validate(spec: &Value) -> Result<()> {
 pub(super) fn describe() -> Value {
     json!({"version":1,"directory":"Acceptance/","add":{"op":"acceptance","name":"mirror","spec":"object as below"},
     "rules":["Use the same actor and assertion format as a trial, but no direct actions. Inputs run after the indicated HUD frame. A later game-state assertion is required.",
-        "Each widget uses its visible, evaluated hit rectangle in the test plugin. Use item for a grid or list. A later panel covering the interaction point is an error.",
-        "command on click/key/drag means exactly one outgoing accepted packet from this plugin, optionally with arg. Check consequences with assertions. On check or a disabled widget it checks the binding.",
+        "Widgets use their visible, evaluated hit rectangle. A scripted widget step may specify plugin to target another HUD. The case plugin still owns the assertions. Use item for a grid or list. A later panel covering the interaction point is an error.",
+        "command on click/key/drag means exactly one outgoing accepted packet from the selected HUD plugin, optionally with arg. Check consequences with assertions. On check or a disabled widget it checks the binding.",
         "Coordinates are client pixels. To box-select use drag with point, to and minSelected. Specify toItem instead of to for inventory items.",
         "Use acceptance.run with a spec or a stored filename, acceptance.suite for all. project.verify and protected project.apply include all player checks."],
     "limits":{"steps":64,"cases":64,"resolutions":4,"min":[800,600],"max":[3840,2160],"frames":3598},
-    "inputFields":["frame","op","widget","point","to","button","key","item","toItem","command","arg","visible","enabled","text","minSelected"],
+    "inputFields":["frame","op","plugin","widget","point","to","button","key","item","toItem","command","arg","visible","enabled","text","minSelected"],
     "operations":["check","click","key","move","drag"],"key":"ASCII letter or digit","button":["left","right"],
     "example":serde_json::from_str::<Value>(include_str!("../../../../examples/gameplay/AegisLab/Acceptance/mirror.json")).expect("validated example")})
 }

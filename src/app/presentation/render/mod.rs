@@ -374,6 +374,50 @@ pub(crate) fn render_game(
     // during this run, so they show at once when it zooms in
     // (`UnitAtlas::set_hd_voxels`). A match starts at 100% with HD art on too.
     let hd_art_on = crate::app::state::hd_art_on(&state.settings).0;
+    if state.match_state.match_presentation.story.shot().is_some()
+        || state.match_state.match_presentation.story.restoring()
+    {
+        let extent = crate::app::input::camera::tactical_centring_size(
+            &state.platform,
+            &state.renderer,
+            &state.frontend.screen,
+            &state.match_state.match_presentation,
+            &state.settings,
+        );
+        let ms = &mut state.match_state;
+        let owner = if ms.match_presentation.story.needs_focus_owner() {
+            crate::app::input::commands::preferred_local_owner_name(ms)
+        } else {
+            None
+        };
+        super::story::frame(
+            &mut ms.match_presentation,
+            &mut ms.input,
+            &ms.sim_runtime,
+            owner.as_deref(),
+            extent,
+        );
+    }
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    {
+        let director = &mut state.match_state.match_presentation.story;
+        let dir = state.config.game_config().map(|c| c.paths.settings_dir());
+        let renderer = &mut state.renderer;
+        if renderer.reshade.is_none() && director.begin_effects_setup() {
+            renderer.reshade = crate::render::reshade::Effects::for_story(
+                &renderer.gpu,
+                &renderer.batch_renderer,
+                dir,
+            );
+        }
+        if let Some(fx) = renderer.reshade.as_mut() {
+            let cue = director
+                .shot()
+                .zip(director.look())
+                .map(|(s, l)| (&s.spec, s.elapsed as f32, l));
+            fx.set_scene(&renderer.gpu, &renderer.batch_renderer, dir, cue);
+        }
+    }
     // The camera's zoom: the wheel's times the Options zoom's.
     let zooms_in = state.match_state.input.zoom_level
         * state.renderer.frame_scale(&state.frontend.screen)
@@ -418,6 +462,7 @@ pub(crate) fn render_game(
         Some(ui) => ui.picture_follow(player),
         None => player.map(crate::app::input::camera::FollowTarget::Player),
     };
+    let follow = follow.filter(|_| !state.match_state.match_presentation.story.restoring());
     crate::app::input::camera::align_follow_camera(
         &state.platform,
         &state.renderer,
@@ -589,6 +634,12 @@ pub(crate) fn render_game(
         &cursor_targets,
         state.external_launch.trial.visual(),
     );
+    #[cfg(not(target_arch = "wasm32"))]
+    if state.external_launch.trial.visual_active()
+        && let Some(ui) = state.match_state.ui_modules.as_mut()
+    {
+        ui.inspect_guides(&world.module_field);
+    }
     // The skip table the bodies just built name, before any of this picture's
     // command buffers (`PassSubmission` submits inside the draw passes).
     state
@@ -1030,7 +1081,8 @@ pub(crate) fn render_game(
     // The effects above that age or take Main draws in each composite count
     // while any is alive, shown or not; the lines and rings that read the
     // composite's clock or pulse count while drawn.
-    let animated = !presentation.lasers.is_empty()
+    let animated = presentation.story.shot().is_some()
+        || !presentation.lasers.is_empty()
         || !presentation.electric_bolts.is_empty()
         || !presentation.line_trails.is_empty()
         || !presentation.radiation_beams.is_empty()
@@ -1842,6 +1894,7 @@ fn upload_to_gpu(
 
     // Residual effects keep their existing uploads and pass ownership.
     pool.upload("cell_sparkles", &world.cell_sparkles);
+    pool.upload("story_guides", &world.module_field.guides);
     pool.upload("module_field_fill", &world.module_field.fills);
     pool.upload("module_field_art", &world.module_field.pictures);
     pool.upload("module_field_sheets", &world.module_field.sheet_pictures);

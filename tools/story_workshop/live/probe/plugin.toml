@@ -1,0 +1,16 @@
+[plugin]
+id = "story.lab"
+version = "1.0.0"
+api = "1.0"
+budget = 240000
+critical = true
+
+[dependencies]
+"story.radio" = "^1.0"
+"story.goals" = "^1.0"
+"story.tactics" = "^1.0"
+"ice.beacon" = "^1.0"
+
+[runtime]
+simulation = "logic.lua"
+data = "game.json"

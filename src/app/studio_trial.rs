@@ -42,6 +42,8 @@ struct Run {
     end: u32,
     last: Option<u32>,
     failed: usize,
+    #[cfg(not(target_arch = "wasm32"))]
+    dialogue: controls::dialogue::Trail,
 }
 
 impl Recorder {
@@ -52,7 +54,7 @@ impl Recorder {
         let data: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
         let end = data["frames"].as_u64().context("trial frames")?;
         ensure!(
-            data["protocol"] == 1 && (1..=3600).contains(&end),
+            data["protocol"] == 1 && (1..=18000).contains(&end),
             "unknown trial protocol"
         );
         let prefix = data["plugin"].as_str().map(|s| format!("{s}:trial."));
@@ -85,6 +87,20 @@ impl Recorder {
             "expected 1..4 visual frames"
         );
         let mut player = controls::Driver::parse(&data, end as u32)?;
+        // Only an explicit local operator can expand a short, scripted
+        // 720p preview. The public probe and its 12-shot limit stay intact.
+        if std::env::var("OREO_STUDIO_REEL").as_deref() == Ok("1")
+            && end <= 900
+            && prefix.is_some()
+            && player.is_some()
+            && data["player"]["size"] == serde_json::json!([1280, 720])
+            && !visual
+            && !package
+            && !captures.is_empty()
+            && data["blind"] != true
+        {
+            captures.extend(1..=end as u32);
+        }
         if data["blind"] == true {
             ensure!(
                 prefix.is_none() && !visual && !package && captures.is_empty(),
@@ -111,6 +127,7 @@ impl Recorder {
             end: end as u32,
             last: None,
             failed: 0,
+            dialogue: Default::default(),
         });
         Ok(())
     }
@@ -206,8 +223,14 @@ impl Recorder {
                 .unwrap_or(0),
         };
         let wanted = run.captures.contains(&tick).then_some(tick);
+        let changed = run.dialogue.observe(
+            tick,
+            view.get(0, "story.radio:page"),
+            view.get(0, "story.radio:serial"),
+        );
         if let Some(player) = &mut run.player {
             player.tick = tick;
+            player.observe_dialogue(&run.dialogue);
             if player.turn_due(tick) {
                 player.record_units(sim, tick);
             }
@@ -219,7 +242,8 @@ impl Recorder {
             .fields(-1)
             .filter(|(k, _)| k.ends_with(":disabled"))
             .count();
-        if disabled == run.failed
+        if !changed
+            && disabled == run.failed
             && !run.player.as_ref().is_some_and(|d| d.due())
             && (run.last == Some(tick)
                 || (run.last.is_some() && wanted.is_none() && tick % 30 != 0 && tick != run.end))
@@ -247,6 +271,9 @@ impl Recorder {
             "scenarioCursor":[rng.scenario.index_a,rng.scenario.index_b],"binaryFrame":sim.session().binary_frame(),
             "profile":metrics,"disabled":disabled,"faults":faults,
             "trace":view.trace().rev().take(20).collect::<Vec<_>>()});
+        if !run.dialogue.empty() {
+            data["dialogue"] = run.dialogue.value();
+        }
         if run.package && !run.captures.is_empty() && wanted.is_some() {
             run.hashes
                 .entry(tick)
