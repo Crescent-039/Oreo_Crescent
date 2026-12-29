@@ -202,7 +202,7 @@ fn changing_surface_preserves_gameplay_packs_and_mod_extensions() -> Result<()> 
 #[test]
 fn paused_layers_are_retained_and_can_be_applied_again() -> Result<()> {
     let (mut raw, _) = generate(&example())?;
-    let section = b"[OreoTerrain]\r\n Enabled = yes  ; manual\r\nBiome=Tundra\r\nSeed=792\r\nBaseDDS=MyGrass.dds\r\nWeather=Rain\r\n";
+    let section = b"[OreoTerrain]\r\n Enabled = yes  ; manual\r\nBiome=Tundra\r\nSeed=792\r\nBaseDDS=MyGrass.dds\r\nWeather=Rain\r\nGeology=88\r\nRockStyle=Glacier\r\nSnowLine=4\r\nLavaFlow=37\r\n";
     raw.extend_from_slice(section);
     let old = image_with(raw.clone())?;
     let off = existing(&old, json!({"surface":null}), "surface")?;
@@ -211,6 +211,10 @@ fn paused_layers_are_retained_and_can_be_applied_again() -> Result<()> {
     let style = &off.report["pausedSurface"];
     assert_eq!(style["seed"], 792);
     assert_eq!(style["layers"]["base"], "MyGrass.dds");
+    assert_eq!(style["geology"], 88);
+    assert_eq!(style["rockStyle"], "glacier");
+    assert_eq!(style["snowLine"], 4);
+    assert_eq!(style["lavaFlow"], 37);
     assert_eq!(style["weather"], "rain");
     let paused = image_with(off.bytes.clone())?;
     assert_eq!(

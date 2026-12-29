@@ -110,6 +110,14 @@ fn vs_tide(@builtin(vertex_index) idx:u32, instance:Instance) -> VertexOutput {
             textureLoad(geo_field,clamp(point+vec2i(1,1),vec2i(0),end),6,0).a>0.0 ||
             textureLoad(geo_field,clamp(point+vec2i(1,-1),vec2i(0),end),6,0).a>0.0 ||
             textureLoad(geo_field,clamp(point+vec2i(-1,1),vec2i(0),end),6,0).a>0.0 {return v;}
+        // A flat tile's interpolated catchment can span the surrounding
+        // 3x3 footprint. Keep its whole diamond if even a corner is hot.
+        for (var y=-1; y<=1; y++) {
+            for (var x=-1; x<=1; x++) {
+                let xy=clamp(point+vec2i(x,y),vec2i(0),end);
+                if textureLoad(geo_field,xy,4,0).a>0.50 {return v;}
+            }
+        }
     }
     if !mixed && (!tidal_kind(kind) || (kind==1u && textureLoad(geo_field,cell,1,0).r>0.82)) {
         v.position=vec4f(2.0,2.0,0.0,1.0);

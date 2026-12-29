@@ -363,9 +363,8 @@ impl Landscape {
                 self.weather = w;
             }
         }
-        // Time and wake motion affect only the water overlay. They must
-        // never evict the static land, including its colored beach, from
-        // TerrainPicture. Freeze waves with the simulation.
+        // Water, wakes and molten highlights animate over the cached
+        // TerrainPicture. Freeze every one of them with the simulation.
         let seconds = frame as f32 / 30.0;
         queue.write_buffer(&self.constants, 40, bytemuck::bytes_of(&seconds));
         if frame % 30 == 0 && log::log_enabled!(log::Level::Debug) {

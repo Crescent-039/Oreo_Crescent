@@ -378,7 +378,7 @@ impl Composer {
                         "/surface/lavaFlow",
                         "熔岩溢流",
                         surface["lavaFlow"].as_u64().unwrap_or(100).to_string(),
-                        "控制崖壁流动熔岩的强度。0 只保留静态地裂。",
+                        "控制崖壁和盆地里的流动熔岩。0 只保留静态地裂。",
                         Some((0, 100)),
                     );
                 }

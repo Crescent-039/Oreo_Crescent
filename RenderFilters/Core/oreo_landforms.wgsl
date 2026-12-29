@@ -172,7 +172,7 @@ fn lf_cut(s:GeoSample,p:LandPlot,base:vec3f,rock:u32,stone:vec3f,mantle:f32) -> 
         let cap=h-(0.08+col.g*0.25-abs(f-0.47)*0.089);
         let rise=smoothstep(-0.01,0.036,cap);
         let breaks=1.-smoothstep(0.51,0.86,h+col.b*0.23-plates.g*0.27);
-        let vent=smoothstep(0.54,0.83,p.mass.b*0.44+p.grit.g*0.42+0.43*col.r);
+        let vent=select(0.,smoothstep(0.54,0.83,p.mass.b*0.44+p.grit.g*0.42+0.43*col.r),geo.climate.z==3.);
         let heat=vent*smoothstep(0.21,0.95,h)*joint;
         let core=prism*(1.-0.71*joint)*(0.85+col.y*0.46)+0.66*ledge+raw*0.49-0.29*softgap;
         light=mix(light,core,rise*breaks*0.93)+0.21*(1.-smoothstep(0.028,0.058,abs(cap)));
@@ -207,7 +207,60 @@ fn lf_cut(s:GeoSample,p:LandPlot,base:vec3f,rock:u32,stone:vec3f,mantle:f32) -> 
     let oldrock=(1.-pigment)*smoothstep(0.32,0.92,s.terrain.b+0.28*(p.chip.w-0.5));
     let apron=mix(base,back,oldrock*(1.-0.7*push)*(1.-0.76*p.hydro.x)*0.82);
     let toe=mix(apron,caprock,trim*push*0.98);
-    return mix(toe,wall,strata*push);
+    var face=mix(toe,wall,strata*push);
+    if rock==0u && (geo.climate.z==0. || geo.climate.z==4.) {
+        // A rooted mat overhangs the loamy horizon. Broken strips expose
+        // the rock below. Keep a continuous passage through either gate.
+        let soil=lf_tex(vec2f(along*0.11,band*0.047)+shift,4,s.lod+0.18);
+        let fringe=lip-0.14*(soil.g-0.5)-0.07*(p.chip.y-0.5)-0.043*softgap;
+        let backing=push*(1.-mantle)*(1.-p.hydro.r)*smoothstep(0.122,0.688,0.56*soil.r+0.5*p.mass.b);
+        let root=smoothstep(0.107,0.223,fringe)*(1.-smoothstep(0.24,0.336,fringe));
+        let capsoil=vec3f(0.302,0.215,0.141)*(0.72+0.54*soil.r+0.53*ledge+raw*0.31);
+        face=mix(face,capsoil,backing*0.653*root);
+        let rim=smoothstep(0.059,0.129,fringe)*(1.-smoothstep(0.182,0.221,fringe));
+        let clump=smoothstep(0.23,0.66,0.47*p.grit.r+0.53*soil.y+0.33*(p.mass.b-0.5));
+        let sod=mix(base,vec3f(0.312,0.391,0.153),0.59)*(1.02+0.46*ledge+0.41*(soil.g-0.5));
+        face=mix(face,sod,backing*rim*clump);
+    }
+    return face;
+}
+
+// Deep, dry catchments collect a lens of cooling lava. The broken plates
+// sit still at the margin and drift along broad convection cells inside.
+fn lf_basin(w:vec2f,hydro:vec4f,bed:vec4f,coast:f32) -> vec4f {
+    if hydro.w<0.54 || coast<1.85 {return vec4f(0.);}
+    let low=1.-smoothstep(0.033,0.53,bed.g);
+    let safe=(1.-smoothstep(0.007,0.33,hydro.r))*smoothstep(1.85,3.46,coast);
+    let pressure=smoothstep(0.642,0.953,hydro.w-0.12*(hydro.b-0.34)+0.05*hydro.g);
+    let weight=pressure*low*safe;
+    if weight<0.004 {return vec4f(0.);}
+    let seed=geo.drift.xy;
+    let lod=max(0.,log2(1./max(0.1,camera.zoom)));
+    let lava=lf_turn(w);
+    let m=lf_tex(lava/41.113+seed,4,lod);
+    let v=lf_tex(w/11.04-seed,4,lod+0.41);
+    let arc=0.062*(m.xy-0.5)+0.011*(v.bg-0.5);
+    let clock=geo.drift.z;
+    let eddy=vec2f(sin(clock*0.379+4.28*m.r),cos(clock*0.274+4.28*m.g));
+    let t=lf_tex(lava/10.78+arc+seed+vec2f(-0.019,0.017)*clock,4,lod+0.58);
+    let axis=(lava/22.35+seed.yx)+arc+0.0027*eddy+0.0015*(t.xy-0.5);
+    let glass=lf_tex(axis,5,lod);
+    let fine=lf_tex(1.817*axis+seed+0.0024*t.ba,5,0.48+lod);
+    let stretch=0.451*(m.g-0.5)+0.136*(v.r-0.5)+0.156*(t.y-0.5);
+    let face=glass.b+0.23*(fine.a-0.5)+0.19*(t.z-0.5);
+    let joint=min(face,fine.b+0.194+0.37*(m.x-0.5));
+    let film=smoothstep(0.019,0.164,joint-stretch);
+    let border=smoothstep(0.22,0.76,weight+0.39*(v.b-0.5)+0.733*(m.g-0.5)+0.29*(m.x-0.5));
+    let plume=smoothstep(0.23,0.82,t.x*0.42+0.34*m.a+0.38*t.b-0.51*joint);
+    let coal=vec3f(0.193,0.155,0.174)*(0.12+0.393*v.x+0.867*glass.r+0.48*fine.r);
+    let radiance=mix(vec3f(0.704,0.068,0.003),vec3f(1.,0.389,0.013),smoothstep(0.02,0.51,plume));
+    let flow=mix(radiance,vec3f(1.,0.91,0.448),smoothstep(0.529,0.91,plume));
+    let wash=0.36*(1.-smoothstep(0.104,0.547,face))*film;
+    let color=mix(flow,coal,film)+vec3f(0.643,0.104,0.013)*wash;
+    let snow=select(0.,smoothstep(geo.geology.w-1.,geo.geology.w+1.,bed.x*255.-128.),geo.geology.w>=0.);
+    let cold=smoothstep(0.14,0.79,max(geo.climate.x,snow));
+    let melt=smoothstep(-0.141,0.20,stretch+0.31*(v.a-0.5)-0.37*film);
+    return vec4f(color,0.934*border*weight*mix(1.,melt,cold));
 }
 
 // Bedrock and ground cover share the same drainage and light field.
@@ -245,7 +298,12 @@ fn geo_outcrop(s:GeoSample) -> vec3f {
     let bare=exposure+0.62*p.mass.b+weathering*1.17+0.18*g.w+0.42*rim;
     let plates=p.joint;
     let shelf=smoothstep(0.69,0.981,bare+0.39*(plates.g-0.50)-0.21*trickle)*water;
-    let outcrop=max(shelf,0.48*foot)*(1.-0.985*gate);
+    let elevation=z+2.29*m.b+0.89*g.x+0.73*c.g-0.53*p.grade.x+0.52*trickle-0.26*ridge;
+    let line=geo.geology.w;
+    let high=select(0.,smoothstep(line-3.3,line-0.31,elevation),line>=0.);
+    let alpine=select(0.,smoothstep(line-2.01,line+1.67,elevation),line>=0.);
+    let talus_band=high*smoothstep(0.49,1.035,slope*0.71+ridge*0.45+0.34*p.grit.x+0.51*plates.g+0.37*m.y);
+    let outcrop=max(max(shelf,0.48*foot),talus_band)*(1.-0.985*gate);
     let stone=mix(lf_lithology(rock,p),s.stone.rgb,custom*0.79);
     let glow=smoothstep(0.52,0.91,plates.r*0.84+0.52*p.chip.y);
     let chip=lf_tex((s.world+0.11*p.grit.xy)*geo.detail.y/4.71+seed,5,lod+0.58);
@@ -259,8 +317,6 @@ fn geo_outcrop(s:GeoSample) -> vec3f {
     let tracks=max(paths,max(0.63*foot,gate*0.76));
     // Heights are projected with the same interpolation as the slope.
     // Ragged windward snowline; gullies hold snow below the exposed crest.
-    let altitude=z+1.13*m.b+0.71*g.x+0.49*c.g-0.37*p.grade.x+0.52*trickle-0.26*ridge;
-    let alpine=select(0.,smoothstep(geo.geology.w-1.42,geo.geology.w+1.43,altitude),geo.geology.w>=0.);
     let cover=max(geo.climate.x,alpine*0.862);
     let winter=saturate(cover*1.23);
     let shade=clamp(1.+0.19*p.grade.x+0.048*p.grade.y-0.11*hollow+0.059*ridge+0.061*crown,0.74,1.20);
@@ -300,12 +356,15 @@ fn geo_outcrop(s:GeoSample) -> vec3f {
         color=mix(crust,s.grass.rgb,0.18+custom*0.63);
     }
 
-    color=mix(color,crag,outcrop);
+    let exposed=vec3f(0.413,0.388,0.322)*(0.92+detail+0.29*plates.g+0.34*g.w);
+    color=mix(color,exposed,high*0.81);
+    let granite=mix(crag,crag*vec3f(0.704,0.793,1.127),high*0.79);
+    color=mix(color,granite,outcrop);
     // Broken sun-facing shelves retain snow. Scoured rock on the lee cut
     // breaks the snowfield as accumulation retreats in the spring.
     let load=cover+0.017*clamp(z,-4.,8.)+0.49*deposit+0.17*g.y+0.23*c.g+0.10*fleck
         -0.27*min(1.,outcrop+0.44*ridge)+0.19*hollow+0.10*glow-0.11*crack-0.135*tracks;
-    let snow=smoothstep(0.29,0.61,load)*saturate(cover*4.5);
+    let snow=smoothstep(0.29-0.14*high,0.61+0.077*high,load+high*(0.231*g.x+0.269*c.b))*saturate(cover*4.5);
     let snowbed=mix(vec3f(0.718,0.798,0.875),vec3f(0.935,0.949,0.954),saturate(0.64+0.56*m.r+0.38*g.x+0.55*p.grade.x-0.31*lee));
     let powder=mix(snowbed,s.frost.rgb,0.18+0.60*custom)*(1.+0.15*detail+0.034*fleck);
     let runoff=saturate(hollow+0.39*p.mass.b+0.35*m.x+0.17*p.grit.a+0.54*trickle);
@@ -382,7 +441,15 @@ fn geo_outcrop(s:GeoSample) -> vec3f {
     // Existing tidal delineation and airfield approaches remain definitive.
     let keep=max(0.86*paths,1.-smoothstep(0.02,1.91,s.bank.x));
     let match_style=mix(color,s.legacy,custom*0.12);
-    return mix(match_style,s.legacy,keep);
+    let coast=mix(match_style,s.legacy,keep);
+    if s.bank.x<2.83 && paths<0.4 {
+        let wash=smoothstep(-0.042,0.49,s.bank.x)*(1.-smoothstep(0.72,2.01,s.bank.x+g.w*0.47));
+        let damp=mix(coast,vec3f(0.214,0.249,0.274)*(1.+detail),0.27*wash*winter);
+        let beach=vec3f(0.346,0.352,0.341)*(1.+0.31*g.x+0.18*c.y);
+        let shore=lf_scree(damp,p.px/vec2f(315.,226.)+seed,beach,wash*max(0.24,min(1.,mantle*2.72)),winter*0.72,lod+0.53);
+        return mix(coast,shore,1.-smoothstep(0.05,0.39,paths));
+    }
+    return coast;
 }
 
 // Wet margins share the exact boundary used by the water mask. The
@@ -397,7 +464,9 @@ fn lf_ice(col:vec3f,uv:vec2f,offset:vec2f,gap:f32,weight:f32,grit:f32,lod:f32) -
     let top=mix(vec3f(0.298,0.583,0.719),vec3f(0.884,0.952,0.997),white);
     let sunlight=0.78+0.37*a.r+0.101*rim+0.097*grit;
     let toe=vec3f(0.092,0.337,0.472)+vec3f(0.167,0.24,0.292)*(b.g+0.21*grit);
-    let wash=col*mix(1.,0.62,lower*weight);
+    let below=lf_tex(uv-vec2f(offset.y*0.59,offset.y*1.96),5,lod+0.73);
+    let shade=smoothstep(gap-0.11,gap+0.24,below.b+0.18*(below.a-0.5));
+    let wash=col*mix(1.,0.53,max(lower,shade)*weight);
     let flank=mix(wash,toe,lower*weight);
     return mix(flank,top*sunlight,upper*weight);
 }
@@ -420,18 +489,24 @@ fn geo_tide_detail(start:vec3f,p:vec2f,b:vec4f,deep:f32,ripple:vec2f) -> vec3f {
             let dist=-b.x;
             let body=lf_tex(p/21.+seed,4,lod);
             let fine=lf_tex(p/4.35-seed,4,lod+0.81);
-            let ice_edge=0.26+1.48*body.g+0.37*(b.y-0.5)+0.22*(fine.g-0.5);
+            let ice_edge=0.18+1.56*body.g+0.56*(b.y-0.5)+0.29*(fine.g-0.5);
             let broken=dist-ice_edge*frost;
             let edge=1.-smoothstep(-0.38,0.33,broken);
-            let extent=1.-smoothstep(0.32,1.84,broken+0.31*(b.z-0.5));
+            let breakup=lf_tex(p/51.-seed,4,0.);
+            let extent=1.-smoothstep(0.17,1.76,broken+0.45*(b.z-0.5)+1.33*(breakup.r-0.5));
             let drift=vec2f(0.007*sin(geo.drift.z*0.82+seed.x*6.28),0.0039*cos(geo.drift.z*0.48+seed.y*6.28));
             let crack=saturate(0.42*(1.-edge)+0.61*max(0.,broken));
             let grid=xy/vec2f(617.,367.)+0.046*body.rg-0.011*fine.gr+seed;
             let grit=fine.r+0.4*fine.b-0.68;
             sea+=vec3f(0.07,0.15,0.16)*frost*extent;
-            sea=lf_ice(sea,grid*2.87+drift+seed,vec2f(0.,0.006),0.44+0.53*crack,
-                frost*extent*0.94,grit,lod+1.046);
-            sea=lf_ice(sea,grid,vec2f(0.,0.008),0.078+crack+0.048*grit,
+            sea=lf_ice(sea,grid*2.61+drift+seed,vec2f(0.,0.006),0.47+0.541*crack+0.34*(body.r-0.5),
+                frost*extent*0.85,grit,lod+1.046);
+            let floe=smoothstep(0.52,0.77,breakup.g+0.37*(body.g-0.5))*(1.-edge)*near_shore;
+            if floe>0.002 {
+                sea=lf_ice(sea,grid*0.824-3.13*drift,vec2f(0.,0.026),0.378+0.22*crack,
+                           frost*floe,grit,lod);
+            }
+            sea=lf_ice(sea,grid,vec2f(0.,0.012),0.12+crack+0.071*grit,
                 frost*edge,grit,lod+0.164);
         }
     } else if biome==4u {
@@ -440,12 +515,26 @@ fn geo_tide_detail(start:vec3f,p:vec2f,b:vec4f,deep:f32,ripple:vec2f) -> vec3f {
         let slab=lf_tex(reef_uv,5,lod);
         let shoal=smoothstep(0.38,0.73,slab.g-0.23*deep+0.34*(b.y-0.49)+0.11*b.z);
         let clear=vec3f(0.019,0.199,0.241)+vec3f(0.053,0.29,0.204)*(1.-deep);
-        sea=mix(sea,clear+0.61*(start-vec3f(0.15,0.262,0.277)),0.47);
+        let trough=lf_tex(p/37.4+seed,4,lod);
+        let atlas=0.66*trough.x+0.34*trough.z+0.23*(b.y-0.5);
+        let shoals=smoothstep(0.375,0.728,atlas)*deep;
+        sea=mix(sea,clear+0.61*(start-vec3f(0.15,0.262,0.277)),0.41);
+        sea+=vec3f(0.014,0.094,0.072)*shoals;
         let teal=mix(vec3f(0.103,0.258,0.258),vec3f(0.289,0.691,0.576),slab.r);
         sea=mix(sea,teal,shoal*near_shore*0.57);
         let ridge=lf_tex(reef_uv*1.59+vec2f(0.031,-0.026)*geo.drift.z+0.03*ripple,5,lod+0.56);
         let line=1.-smoothstep(0.003,0.14,0.5*ridge.b+0.32*slab.b);
-        sea+=vec3f(0.38,0.64,0.5)*line*near_shore*0.42;
+        sea+=vec3f(0.38,0.64,0.5)*line*near_shore*0.57;
+        // Refracted, moving lenses cross a fixed, broken shelf.
+        let curl=lf_tex(p/7.914+0.123*ripple+seed+vec2f(-0.034,0.012)*geo.drift.z,5,lod+0.82);
+        let reef=(1.-smoothstep(0.013,0.24,abs(ridge.b*0.58+curl.b*0.49-0.21)))*near_shore;
+        sea+=vec3f(0.166,0.291,0.236)*reef*saturate(shoal+0.18*shoals)*0.417;
+        let edge=1.-smoothstep(0.27,1.52,-b.x);
+        let surf=lf_tex(p/7.4+vec2f(0.,0.013)*geo.drift.z,4,lod+0.37);
+        let phase=fract(-b.x*0.74+geo.drift.z*0.273+0.19*surf.g+0.16*b.z+0.09*ripple.x);
+        let breaking=1.-smoothstep(0.005,0.149,abs(phase-0.49));
+        let scatter=smoothstep(0.38,0.748,0.47*curl.r+0.32*surf.b+0.38*surf.y+0.39*ripple.y);
+        sea=mix(sea,vec3f(0.892,1.,0.953),edge*breaking*scatter*0.716);
     } else if biome==3u {
         sea=sea*vec3f(1.09,0.78,0.88)+vec3f(0.018,0.002,0.015);
     }
@@ -460,51 +549,83 @@ fn geo_tide_detail(start:vec3f,p:vec2f,b:vec4f,deep:f32,ripple:vec2f) -> vec3f {
     return mix(start,sea,geo.geology.x);
 }
 
-// The underlying TMP and static crust are retained by TerrainPicture.
-// Only the bright moving fraction is drawn in the depth-equal tide pass.
-// The alpha channel is optical coverage only. No gameplay damage or light.
-fn geo_vent(p:vec2f,uv:vec2f,coast:f32) -> vec4f {
+// Routes are selected from actual cliff crests in world space. A shallow,
+// crusted feeder accelerates over the lip, breaking into separate strands,
+// then spreads and darkens on impact. Only the luminous fraction is dynamic.
+fn lf_cascade(p:vec2f,uv:vec2f,coast:f32) -> vec4f {
     let route=textureSampleLevel(geo_field,geo_sampler,uv,6,0.);
-    if route.a<0.005 || coast<0.19 {return vec4f(0.);}
+    if route.a<0.002 || coast<0.19 {return vec4f(0.);}
     let field=route.xyz/route.w;
     let h=field.y*4.-1.;
-    let gate=textureSampleLevel(geo_field,geo_sampler,uv,4,0.).r;
-    let seed=geo.drift.xy;
-    let variation=vec3f(field.z,0.5+0.42*sin(11.3*field.z),0.5+0.35*cos(9.1*field.z));
     let dx=(field.x-0.5)*8.;
-    let fall=smoothstep(0.04,0.44,h)*(1.-smoothstep(0.76,1.06,h));
-    let head=1.-smoothstep(-0.21,0.21,h);
-    let pool=smoothstep(0.69,1.14,h);
-    let meander=0.054*sin(variation.r*16.+4.79*h)+head*0.69*sin(h*5.2+variation.b*8.9)
-        +1.37*pool*(variation.r-0.41)+pool*0.28*sin(h*6.7);
-    let x=dx+meander;
-    let scale=0.21+0.46*variation.y;
-    let t=geo.drift.z*(0.126+0.12*variation.g);
-    let lod=max(0.,log2(1./max(0.1,camera.zoom)));
-    // More compressed flow lines along the foot and upstream cap. Both
-    // fields advect continuously past the lip with independent velocities.
-    let travel=h*0.43+0.268*pool-0.21*head;
-    let streak=lf_tex(vec2f(x*0.103,travel*0.32-0.51*t)+seed,4,lod);
-    let debris=lf_tex(vec2f(x*0.24,travel*0.45-0.691*t)+0.053*streak.yz-seed,5,lod+0.671);
-    let scar=lf_tex(p/8.81-seed,4,lod);
-    let cut=(scar.x-0.5)*0.54+(scar.b-0.5)*0.37+(streak.g-0.5)*0.22;
-    let width=scale*(1.26-0.15*fall+0.48*head+1.05*pool);
-    let bank=abs(x)+cut*(1.-0.42*fall)-width;
-    let toe=h+cut*0.47+0.11*debris.r;
-    let end=smoothstep(-0.617,-0.058,toe)*(1.-smoothstep(1.34,2.053,toe));
-    let liquid=(1.-smoothstep(-0.086,0.099,bank))*end;
-    let glow=(1.-smoothstep(-0.19,0.87+0.61*pool,bank))*end;
-    let crust=smoothstep(0.55,0.915,0.71*debris.g+0.53*streak.r+0.124*pool-0.21*fall);
-    let core=saturate(1.-abs(x)/max(0.193,width)-0.28*cut);
-    let strand=lf_tex(vec2f(x*0.224,travel*0.124-0.161*t)+seed,4,lod+0.57);
-    let temp=saturate(0.25*core+0.81*streak.z+0.23*streak.r-0.41*crust+0.39*debris.r-0.48+0.46*strand.x);
-    let red=mix(vec3f(0.689,0.048,0.009),vec3f(1.,0.385,0.024),smoothstep(0.,0.419,temp));
-    let light=mix(red,vec3f(1.,0.936,0.591),smoothstep(0.38,0.812,temp));
-    let rgba=mix(vec3f(0.912,0.313,0.04),light,liquid);
+    let key=field.z;
+    let gate=textureSampleLevel(geo_field,geo_sampler,uv,4,0.).r;
     let z=textureSampleLevel(geo_field,geo_sampler,uv,0,0.).x*255.-128.;
     let snow=select(0.,smoothstep(geo.geology.w-1.2,geo.geology.w+1.52,z),geo.geology.w>=0.);
-    let steam=(1.-smoothstep(0.13,0.69,gate))*(1.-smoothstep(0.09,0.732,max(snow,geo.climate.x)));
-    let weight=route.w*steam*smoothstep(0.21,1.92,coast);
-    let alpha=max(glow*(0.121-0.038*fall+0.07*pool),liquid*(0.977-0.47*crust));
-    return vec4f(rgba,saturate(weight*alpha));
+    let winter=smoothstep(0.09,0.72,max(snow,geo.climate.x));
+    let admit=1.-smoothstep(0.08,0.63,gate);
+    let weight=route.w*admit*smoothstep(0.21,1.92,coast);
+    if weight<0.005 {return vec4f(0.);}
+    let seed=geo.drift.xy+vec2f(1.34*key,2.26*key);
+    let lod=max(0.,log2(1./max(0.1,camera.zoom)));
+    let t=geo.drift.z*(0.089+0.027*key);
+    let head=1.-smoothstep(-0.29,0.185,h);
+    let plunge=smoothstep(0.032,0.33,h)*(1.-smoothstep(0.762,0.98,h));
+    let foot=smoothstep(0.76,1.25,h);
+    let impact=smoothstep(0.79,1.023,h)*(1.-smoothstep(1.05,1.46,h));
+    let spur=cos(key*21.05);
+    let m=lf_tex(p/11.84-seed,4,lod);
+    let gravel=lf_tex(p/4.67+seed,4,lod+0.73);
+    let crack=lf_tex(p/8.27+seed,5,lod+0.4);
+    let steep=dx+0.065*(m.x-0.5)+0.041*sin(7.1*h+key*12.);
+    let bend=head*0.66*sin(10.*key+3.4*h)+foot*0.82*spur*(h-0.69);
+    let path=steep+bend+(1.-plunge)*(0.936*(m.y-0.5)+0.387*(gravel.g-0.5));
+    let width=0.22+0.26*(0.5+0.49*cos(key*29.1));
+    let arc=h*0.282-0.242*head+0.31*foot;
+    let streak=lf_tex(vec2f(path*0.26,arc*0.41-t)+seed,4,lod+0.59);
+    let fall=lf_tex(vec2f(steep*0.158,(h-0.33*h*h)*0.141-0.93*t)+seed,4,lod+0.59);
+    let flare=(1.-plunge)*(0.18*head+0.35*foot+0.32*impact);
+    let channel=abs(path)-width-flare+0.061*(fall.x-0.5);
+    let split=abs(steep-0.31*spur-0.12*fall.y)-0.087;
+    let ragged=(0.42*(gravel.g-0.5)+0.28*(gravel.z-0.5)+0.42*(m.z-0.5)+0.24*(crack.y-0.5))*(1.-0.89*plunge);
+    let edge=min(channel,split+0.67*(1.-plunge))+ragged;
+    let reach=h+0.48*(gravel.w-0.5)+0.37*(m.r-0.5)+0.37*(crack.y-0.5);
+    let end=smoothstep(-0.742,-0.079,reach)*(1.-smoothstep(1.1,1.96,reach));
+    let bright=1.-smoothstep(-0.21,0.012,edge);
+    let skin=lf_tex(p/6.08+seed+0.037*(streak.rg-0.5)-t*0.36,5,lod+0.62);
+    let spread=length(vec2f(path,h*2.3-2.34)+0.29*(skin.rb-0.5));
+    let ribbon=lf_tex(vec2f(spread*0.139-0.882*t,0.195*path+0.16*streak.r)+seed,4,lod+0.72);
+    let eddy=impact*(ribbon.y-0.54);
+    let raft=smoothstep(0.423,0.823,0.65*skin.g+0.28*m.z+0.39*streak.r-0.115*impact+0.25*eddy);
+    let flow=0.56*streak.y+0.33*fall.z+0.43*gravel.r-0.61*raft+0.144-0.31*eddy;
+    let stream=0.72*fall.g+0.41*fall.z+0.32*streak.r-0.28*streak.y;
+    let shade=saturate(mix(flow,stream,plunge)+0.22*bright-0.18+0.026*impact);
+    let glow=(1.-smoothstep(-0.07,0.74+0.61*impact,edge))*end;
+    let dark=mix(vec3f(0.548,0.086,0.008),vec3f(0.981,0.283,0.012),smoothstep(0.02,0.47,shade));
+    let core=mix(dark,vec3f(1.,0.911,0.522),smoothstep(0.372,0.985,shade));
+    let fill=1.-smoothstep(-0.036,0.078,edge);
+    let crust=(1.-plunge)*raft*(0.34+0.66*crack.b);
+    let hot=mix(vec3f(0.874,0.268,0.027),core,fill);
+    let alpha=max(glow*(0.122+0.113*impact),fill*end*(0.969-0.83*crust));
+    // Melt strips persist beside the moving stream. The glowing core
+    // displaces the thin snow cover only inside the same narrow channel.
+    let melt=1.-smoothstep(0.061,0.631,edge+0.12*(skin.z-0.5));
+    let rock=vec3f(0.226,0.177,0.152)*(0.61+0.8*crack.x+0.32*m.z);
+    let mask=weight*saturate(alpha);
+    let wet=melt*winter*weight*0.916*end*(1.-mask);
+    let fade=max(mask+wet,0.0001);
+    return vec4f((hot*mask+rock*wet)/fade,fade);
+}
+
+// Composite in the live pass. The cached terrain picture must not retain
+// a different moment of the flow after a camera scroll or a repair.
+fn geo_vent(p:vec2f,uv:vec2f,coast:f32) -> vec4f {
+    let spray=lf_cascade(p,uv,coast);
+    let catchment=textureSampleLevel(geo_field,geo_sampler,uv,4,0.);
+    if catchment.w<0.54 || coast<1.85 {return spray;}
+    let bed=textureSampleLevel(geo_field,geo_sampler,uv,0,0.);
+    let pool=lf_basin(p,catchment,bed,coast);
+    let blend=pool.a*(1.-spray.a);
+    let alpha=spray.a+blend;
+    return vec4f((spray.rgb*spray.a+pool.rgb*blend)/max(0.0001,alpha),alpha);
 }
