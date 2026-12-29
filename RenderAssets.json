@@ -378,7 +378,7 @@
     "RenderFilters/Core/reshade_preset.wgsl": "ef5beb7c49e8628649b7f626f3c191e6ef233758ae3a612ef833aac52a5830e6",
     "RenderFilters/Core/reshade_qgr_cloud.wgsl": "fa8aa13c2d2c0b9e2b4e9ecfead83027de66743f20d48bc6bd7263d463dc5264",
     "RenderFilters/Core/reshade_qgr_water.wgsl": "1d05469a047f5d75c41ce8c1c3c40885b93ee1340b1d188d195a0d7771cd8a8d",
-    "RenderFilters/Core/reshade_snow.wgsl": "a36a02331270d62e7a703c454434010f2fe14c5debbbc18abe67ce3aae17c0ac",
+    "RenderFilters/Core/reshade_snow.wgsl": "3ea86b560a5e8599905b9cdd666f54d3d01f44f58c39f782acbc6f1f28d211bb",
     "RenderFilters/Core/reshade_water.wgsl": "584f7efa46ab80d89583baee2ba9267bc71e2c7f6e8e721f06a2ab5bf7d3d85d",
     "RenderFilters/Core/reshade_water_mask.wgsl": "4c3331e03105461846d18a46611c85fc09fce40aa0f58efc08da8c5e98e606d2",
     "RenderFilters/Core/smaa_blend.wgsl": "bfc28a8372542b7f322bd7530072b46467555f1b89e6a06d83eb27b798c41bf1",

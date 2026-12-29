@@ -22,6 +22,8 @@ use super::reshade_water::{WaterMask, WaterRipples};
 use super::reshade_wgsl::{ColorAdjustment, ShaderClock, ShaderOptions};
 
 const COMMON_SHADER: &str = concat!(
+    include_str!("weather_visibility.wgsl"),
+    "\n",
     include_str!("reshade_color.wgsl"),
     "\n",
     include_str!("reshade_common.wgsl"),

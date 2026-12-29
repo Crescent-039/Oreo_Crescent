@@ -196,7 +196,7 @@ fn fs_landscape(input:VertexOutput) -> FragOutput {
     let original=covered_color(input);
     let depth=tile_depth(input);
     var color=original;
-    if original.a>=0.999 && tactical_a_raw_at(input.position.xy)>5u {
+    if original.a>=0.999 && tactical_a_raw_at(input.position.xy)>OREO_SHROUD_FLOOR {
         color=vec4f(surface_color(input,original.rgb),original.a);
     }
     var out: FragOutput;

@@ -111,9 +111,7 @@ fn distant_snow(world: vec2f, params: vec4f, style: vec4f, landing_time: vec4f) 
 @fragment
 fn ProceduralSnow(input: SnowPixel) -> @location(0) vec4f {
     let pixel = input.position.xy;
-    // Stock full shroud writes A=2. Read the plane before the optional fog lift.
-    // Same opaque-shroud cutoff as vera_visibility, including low nonzero A.
-    let visibility = smoothstep(8.0, 64.0, f32(tactical_a_raw_at(pixel)));
+    let visibility = oreo_weather_visibility(tactical_a_raw_at(pixel));
     if visibility == 0.0 { discard; }
     let world = block_world(pixel) + camera.camera_pos;
     let distant = distant_snow(world, input.params, input.style, input.landing_time);
