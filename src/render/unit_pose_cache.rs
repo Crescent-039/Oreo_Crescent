@@ -45,6 +45,7 @@ pub enum LivePage {
 
 #[derive(Default)]
 pub struct VxlPoseFrameCache {
+    pub(crate) vehicles: super::vehicle_mesh::VehicleMeshes,
     pages: Vec<PosePage>,
     /// Only frame-local derived sprites; immutable models remain cached below.
     unit_poses: HashMap<UnitSpriteKey, HashMap<(PoseTiltKey, bool), UnitSpriteEntry>>,
@@ -456,6 +457,7 @@ impl VxlPoseFrameCache {
     /// raster-style variants and page allocations. No live instance survives
     /// this presentation boundary.
     pub fn begin_frame(&mut self) {
+        self.vehicles.begin_frame();
         self.buffered_draws = BufferedDraws::default();
         self.unit_poses.clear();
         for image in self.image_models.values_mut() {
@@ -791,6 +793,7 @@ impl VxlPoseFrameCache {
         batch: &BatchRenderer,
         encoder: &mut wgpu::CommandEncoder,
     ) {
+        self.vehicles.encode(device, queue, batch, encoder);
         for page in self.pages.iter_mut().filter(|page| page.dirty) {
             let texture = page.texture.get_or_insert_with(|| {
                 batch.create_unit_page_texture(device, PAGE_SIZE, PAGE_SIZE)
@@ -861,6 +864,9 @@ impl VxlPoseFrameCache {
     }
 
     pub fn page_texture(&self, page: usize) -> Option<&BatchTexture> {
+        if page >= super::vehicle_mesh::FIRST_MESH_PAGE {
+            return self.vehicles.page(page);
+        }
         self.pages.get(page)?.texture.as_ref()
     }
 
