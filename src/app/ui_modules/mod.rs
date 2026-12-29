@@ -73,8 +73,6 @@ mod gameplay;
 mod hud_delivery;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use gameplay::developer::InspectorControls;
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) use gameplay::rehearsal::Rehearsal;
 pub(crate) mod host;
 pub(crate) mod local;
 pub(crate) mod paint;
@@ -992,14 +990,13 @@ pub(super) fn render_frame(state: &mut AppState, pass: HudPass) {
     let selected = crate::app::input::dispatch::selected_in_order(&state.match_state, rules);
     let playback = state.match_state.match_diagnostics.is_replay_playback();
     #[cfg(not(target_arch = "wasm32"))]
-    let viewport = crate::app::state::sidebar_frame(
+    let viewport = crate::app::input::camera::tactical_layout_px(
         &state.platform,
-        &state.settings,
         &state.renderer,
         &state.frontend.screen,
-        &state.match_state.match_presentation.sidebar_layout_spec,
-    )
-    .tactical_rect();
+        &state.match_state.match_presentation,
+        &state.settings,
+    );
     #[cfg(not(target_arch = "wasm32"))]
     let screen = (
         state.renderer.render_width(&state.frontend.screen),

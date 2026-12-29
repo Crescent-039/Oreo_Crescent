@@ -374,7 +374,7 @@ pub(crate) fn render_game(
     // during this run, so they show at once when it zooms in
     // (`UnitAtlas::set_hd_voxels`). A match starts at 100% with HD art on too.
     let hd_art_on = crate::app::state::hd_art_on(&state.settings).0;
-    if state.match_state.match_presentation.story.shot.is_some()
+    if state.match_state.match_presentation.story.shot().is_some()
         || state.match_state.match_presentation.story.restoring()
     {
         let extent = crate::app::input::camera::tactical_centring_size(
@@ -384,15 +384,26 @@ pub(crate) fn render_game(
             &state.match_state.match_presentation,
             &state.settings,
         );
-        super::story::frame(&mut state.match_state, extent);
+        let ms = &mut state.match_state;
+        let owner = if ms.match_presentation.story.needs_focus_owner() {
+            crate::app::input::commands::preferred_local_owner_name(ms)
+        } else {
+            None
+        };
+        super::story::frame(
+            &mut ms.match_presentation,
+            &mut ms.input,
+            &ms.sim_runtime,
+            owner.as_deref(),
+            extent,
+        );
     }
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     {
         let director = &mut state.match_state.match_presentation.story;
         let dir = state.config.game_config().map(|c| c.paths.settings_dir());
         let renderer = &mut state.renderer;
-        if director.shot.is_some() && renderer.reshade.is_none() && !director.attempted {
-            director.attempted = true;
+        if renderer.reshade.is_none() && director.begin_effects_setup() {
             renderer.reshade = crate::render::reshade::Effects::for_story(
                 &renderer.gpu,
                 &renderer.batch_renderer,
@@ -401,9 +412,8 @@ pub(crate) fn render_game(
         }
         if let Some(fx) = renderer.reshade.as_mut() {
             let cue = director
-                .shot
-                .as_ref()
-                .zip(director.look)
+                .shot()
+                .zip(director.look())
                 .map(|(s, l)| (&s.spec, s.elapsed as f32, l));
             fx.set_scene(&renderer.gpu, &renderer.batch_renderer, dir, cue);
         }
@@ -1071,7 +1081,7 @@ pub(crate) fn render_game(
     // The effects above that age or take Main draws in each composite count
     // while any is alive, shown or not; the lines and rings that read the
     // composite's clock or pulse count while drawn.
-    let animated = presentation.story.shot.is_some()
+    let animated = presentation.story.shot().is_some()
         || !presentation.lasers.is_empty()
         || !presentation.electric_bolts.is_empty()
         || !presentation.line_trails.is_empty()

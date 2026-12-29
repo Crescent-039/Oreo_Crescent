@@ -1,10 +1,9 @@
 //! Project only visible, authored subjects. Lay out against the tactical
 //! HUD after camera motion, never in simulation or the mouse hit list.
-use super::{FieldView, StatusViewport, ground_point, object_anchor};
-use crate::app::match_runtime::state::MatchState;
+use super::{FieldView, ground_point, object_anchor};
 use crate::app::presentation::layout_parts::HudShape as Shape;
+use crate::app::ui_modules::gameplay::Gameplay;
 use crate::render::bit_font::BitFont;
-use crate::rules::ruleset::RuleSet;
 use crate::sim::gameplay_sdk::callouts::{Callout, Icon, Kind};
 
 type Rect = [i32; 4];
@@ -527,44 +526,18 @@ fn layout(
 }
 
 pub(in crate::app::ui_modules) fn build(
-    ms: &MatchState,
-    rules: Option<&RuleSet>,
+    hud: &Gameplay,
+    view: &FieldView<'_>,
     font: &BitFont,
     observe: bool,
 ) -> Layer {
     let mut layer = Layer::default();
-    let Some(hud) = ms.ui_modules.as_ref().and_then(|ui| ui.gameplay.as_ref()) else {
-        return layer;
-    };
-    let mut notes = hud.notes().peekable();
-    if notes.peek().is_none() || ms.match_presentation.story.movie() {
-        return layer;
-    }
-    let (Some(runtime), Some(frame)) = (ms.sim_runtime.presentation(), ms.sim_runtime.frame())
-    else {
-        return layer;
-    };
-    let sim = &runtime.simulation;
     let canvas = hud.canvas();
-    let owner = crate::app::input::commands::preferred_local_owner_name(ms);
-    let view = FieldView {
-        sim,
-        frame,
-        rules,
-        unit_motion: &ms.match_presentation.unit_motion,
-        player: owner.as_deref().and_then(|name| sim.interner().get(name)),
-        hovered: None,
-        viewport: StatusViewport {
-            camera: [ms.input.camera_x, ms.input.camera_y],
-            size: [canvas[2] as f32, canvas[3] as f32],
-            zoom: ms.input.zoom_level,
-            ignore_visibility: ms.sandbox_full_visibility,
-        },
-    };
-    let items: Vec<_> = notes
+    let items: Vec<_> = hud
+        .notes()
         .filter_map(|(owner, c, object)| {
-            let age = c.age(sim.session().binary_frame())?;
-            let anchor = point(&view, c, object)?;
+            let age = c.age(view.sim.session().binary_frame())?;
+            let anchor = point(view, c, object)?;
             if !c.edge && !contains(canvas, anchor) {
                 return None;
             }

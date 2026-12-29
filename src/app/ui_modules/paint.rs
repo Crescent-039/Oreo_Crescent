@@ -199,12 +199,37 @@ pub(crate) fn build(state: &mut AppState) {
         &state.match_state.sim_runtime,
     );
     #[cfg(not(target_arch = "wasm32"))]
-    let notes = super::field::callouts::build(
-        &state.match_state,
-        rules,
-        &state.renderer.bit_font,
-        state.external_launch.trial.visual_active(),
-    );
+    let notes = (|| {
+        let ms = &state.match_state;
+        let hud = ui.gameplay.as_ref()?;
+        if ms.match_presentation.story.movie() || hud.notes().next().is_none() {
+            return None;
+        }
+        let sim = &ms.sim_runtime.presentation()?.simulation;
+        let canvas = hud.canvas();
+        let owner = crate::app::input::commands::preferred_local_owner_name(ms);
+        let view = super::field::FieldView {
+            sim,
+            frame: ms.sim_runtime.frame()?,
+            rules,
+            unit_motion: &ms.match_presentation.unit_motion,
+            player: owner.as_deref().and_then(|name| sim.interner().get(name)),
+            hovered: None,
+            viewport: crate::app::presentation::ui_overlays::StatusViewport {
+                camera: [ms.input.camera_x, ms.input.camera_y],
+                size: [canvas[2] as f32, canvas[3] as f32],
+                zoom: ms.input.zoom_level,
+                ignore_visibility: ms.sandbox_full_visibility,
+            },
+        };
+        Some(super::field::callouts::build(
+            hud,
+            &view,
+            &state.renderer.bit_font,
+            state.external_launch.trial.visual_active(),
+        ))
+    })()
+    .unwrap_or_default();
     let side =
         crate::app::presentation::sidebar_render::current_sidebar_side(&state.match_state, rules);
     let screen = Rect::new(

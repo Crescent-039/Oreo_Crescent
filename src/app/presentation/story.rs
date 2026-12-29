@@ -1,7 +1,8 @@
 //! Short-lived local shots. The camera and the presented model sample the
 //! same draw. Nothing here issues orders, advances the match or edits a preset.
+use super::state::MatchPresentationState;
 use crate::app::input::{camera, state::MatchInputState};
-use crate::app::match_runtime::state::MatchState;
+use crate::app::match_runtime::sim_host::SimHost;
 use crate::sim::gameplay_sdk::scene::{Lighting, Mode, Scene, mix};
 use crate::util::time::Instant;
 
@@ -17,16 +18,29 @@ pub(crate) struct Shot {
 
 #[derive(Default)]
 pub(crate) struct Director {
-    pub shot: Option<Shot>,
-    pub attempted: bool,
+    shot: Option<Shot>,
+    attempted: bool,
     saved: Option<(Point, f32, f32)>,
     focus: Option<(Point, u64)>,
     leave_framed: bool,
     held: Option<Instant>,
-    pub look: Option<Lighting>,
+    look: Option<Lighting>,
 }
 
 impl Director {
+    pub(crate) fn shot(&self) -> Option<&Shot> {
+        self.shot.as_ref()
+    }
+    pub(crate) fn look(&self) -> Option<Lighting> {
+        self.look
+    }
+    pub(crate) fn needs_focus_owner(&self) -> bool {
+        self.focus.is_some_and(|(_, unit)| unit != 0) && !self.movie()
+    }
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub(crate) fn begin_effects_setup(&mut self) -> bool {
+        self.shot.is_some() && !std::mem::replace(&mut self.attempted, true)
+    }
     pub fn restoring(&self) -> bool {
         self.saved.is_some() || self.focus.is_some()
     }
@@ -157,14 +171,18 @@ impl Director {
     }
 }
 
-fn owned_position(ms: &MatchState, unit: u64) -> Option<Point> {
+fn owned_position(
+    presentation: &MatchPresentationState,
+    runtime: &SimHost,
+    owner: Option<&str>,
+    unit: u64,
+) -> Option<Point> {
     if unit == 0 {
         return None;
     }
-    let sim = &ms.sim_runtime.presentation()?.simulation;
-    let name = crate::app::input::commands::preferred_local_owner_name(ms)?;
-    let player = sim.interner().get(&name)?;
-    let entity = ms.sim_runtime.frame()?.object(unit)?;
+    let sim = &runtime.presentation()?.simulation;
+    let player = sim.interner().get(owner?)?;
+    let entity = runtime.frame()?.object(unit)?;
     if entity.owner() != player
         || !entity.is_object_alive()
         || entity.in_limbo()
@@ -176,7 +194,7 @@ fn owned_position(ms: &MatchState, unit: u64) -> Option<Point> {
     }
     let p = entity.hud.location;
     Some(
-        ms.match_presentation
+        presentation
             .unit_motion
             .follow_anchor(entity)
             .unwrap_or_else(|| crate::util::lepton::absolute_leptons_to_screen(p.x, p.y, p.z)),
@@ -185,18 +203,23 @@ fn owned_position(ms: &MatchState, unit: u64) -> Option<Point> {
 
 /// One update before ordinary follow and the one shared clamp. A
 /// following subject always has a map fallback, also while it is in limbo.
-pub(crate) fn frame(ms: &mut MatchState, extent: (u32, u32)) {
+pub(crate) fn frame(
+    presentation: &mut MatchPresentationState,
+    input: &mut MatchInputState,
+    runtime: &SimHost,
+    owner: Option<&str>,
+    extent: (u32, u32),
+) {
     // Consume the jump once, without stealing a different HUD's weather
     // track. A legacy CenterCamera request may still have a multi-frame
     // FocusOn interpolation. Leaving it active would immediately pan back.
-    if let Some((fallback, unit)) = ms.match_presentation.story.focus.take()
-        && !ms.match_presentation.story.movie()
+    if let Some((fallback, unit)) = presentation.story.focus.take()
+        && !presentation.story.movie()
     {
-        let center = owned_position(ms, unit).unwrap_or(fallback);
-        let director = &mut ms.match_presentation.story;
+        let center = owned_position(presentation, runtime, owner, unit).unwrap_or(fallback);
+        let director = &mut presentation.story;
         director.release_guide();
-        director.restore(&mut ms.input);
-        let input = &mut ms.input;
+        director.restore(input);
         input.pending_camera_scroll = Default::default();
         input.follow_target = None;
         let target = camera::tactical_camera_top_left(
@@ -208,16 +231,15 @@ pub(crate) fn frame(ms: &mut MatchState, extent: (u32, u32)) {
         camera::set_camera_position(input, target);
         return;
     }
-    let director = &ms.match_presentation.story;
+    let director = &presentation.story;
     let pose = director.shot.as_ref().and_then(|s| {
         if s.released {
             return None;
         }
-        let t = s.elapsed as f32 + ms.match_presentation.unit_motion.draw_fraction();
+        let t = s.elapsed as f32 + presentation.unit_motion.draw_fraction();
         let (a, b, f) = s.spec.framing(t)?;
         let anchor = |k: &crate::sim::gameplay_sdk::scene::Camera| {
-            let position = ms
-                .sim_runtime
+            let position = runtime
                 .frame()
                 .and_then(|frame| {
                     if k.follow == 0 {
@@ -228,7 +250,7 @@ pub(crate) fn frame(ms: &mut MatchState, extent: (u32, u32)) {
                         return None;
                     }
                     Some(
-                        ms.match_presentation
+                        presentation
                             .unit_motion
                             .follow_anchor(entity)
                             .unwrap_or_else(|| {
@@ -245,7 +267,7 @@ pub(crate) fn frame(ms: &mut MatchState, extent: (u32, u32)) {
         };
         let p = anchor(a);
         let q = anchor(b);
-        let saved_zoom = director.saved.map_or(ms.input.zoom_level, |(_, z, _)| z);
+        let saved_zoom = director.saved.map_or(input.zoom_level, |(_, z, _)| z);
         let zoom = |key: &crate::sim::gameplay_sdk::scene::Camera| {
             if key.player_zoom {
                 saved_zoom
@@ -261,8 +283,7 @@ pub(crate) fn frame(ms: &mut MatchState, extent: (u32, u32)) {
         );
         Some((center, z, s.spec.keep))
     });
-    let director = &mut ms.match_presentation.story;
-    let input = &mut ms.input;
+    let director = &mut presentation.story;
     if let Some((center, z, keep)) = pose {
         director.saved.get_or_insert((
             (input.camera_x, input.camera_y),
@@ -334,17 +355,24 @@ mod tests {
         d.accept(2, shot(Mode::Guide), 42, |_| None);
         d.accept(4, jump(), 43, |_| Some((31., 25.)));
         assert_eq!(d.focus, Some(((31., 25.), 9)));
+        assert!(d.needs_focus_owner());
         assert!(d.owns(2));
         d.accept(2, shot(Mode::Movie), 43, |_| None);
         assert!(d.focus.is_none());
         d.accept(4, jump(), 44, |_| Some((31., 25.)));
         assert!(d.focus.is_none() && d.movie() && d.owns(2));
+        assert!(!d.needs_focus_owner());
     }
     #[test]
     fn escape_can_be_cancelled_and_fires_once_for_the_active_owner() {
         let mut d = Director::default();
         d.accept(2, shot(Mode::Movie), 42, |_| None);
         assert!(d.movie());
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        {
+            assert!(d.begin_effects_setup());
+            assert!(!d.begin_effects_setup());
+        }
         assert!(d.escape(true, false));
         assert!(d.escape(false, false));
         assert!(d.take_skip().is_none());

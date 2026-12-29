@@ -2254,6 +2254,19 @@ pub(crate) fn tactical_viewport_px(
             renderer.render_height(screen),
         );
     }
+    tactical_layout_px(platform, renderer, screen, presentation, settings)
+}
+
+/// The HUD resolves scene changes during layout. Always begin with the
+/// battlefield rectangle so the first frame after a movie restores the
+/// sidebar inset immediately, even if the previous scene covered it.
+pub(crate) fn tactical_layout_px(
+    platform: &PlatformState,
+    renderer: &RendererState,
+    screen: &GameScreen,
+    presentation: &MatchPresentationState,
+    settings: &RetailOptionsProfile,
+) -> (u32, u32, u32, u32) {
     crate::app::state::sidebar_frame(
         platform,
         settings,

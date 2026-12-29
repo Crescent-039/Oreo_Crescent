@@ -671,7 +671,7 @@ impl Gameplay {
         let mut shapes = Vec::with_capacity(self.shapes.len());
         if story.movie() {
             canvas = [0, 0, screen.0 as i32, screen.1 as i32];
-            let band = (canvas[3] as f32 * story.look.unwrap_or_default().bars).round() as i32;
+            let band = (canvas[3] as f32 * story.look().unwrap_or_default().bars).round() as i32;
             for top in [0, canvas[3] - band] {
                 if band > 0 {
                     shapes.push(Shape::Fill([0, top, canvas[2], band], [0, 0, 0, 255]));

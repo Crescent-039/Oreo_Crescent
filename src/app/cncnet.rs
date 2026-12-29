@@ -570,7 +570,14 @@ impl App {
             && std::env::var_os("OREO_STUDIO_CAMPAIGN").is_none()
             && std::env::var_os("OREO_STUDIO_PROBE").is_none()
         {
-            state.external_launch.rehearsal = Some(crate::app::ui_modules::Rehearsal::open()?);
+            let dir = std::env::current_dir()?.canonicalize()?;
+            crate::entry::studio_session::validate(
+                &dir,
+                &std::env::current_exe()?.canonicalize()?,
+            )?;
+            state.external_launch.rehearsal = Some(
+                crate::app::external_launch::rehearsal::Rehearsal::open(dir)?,
+            );
         }
         #[cfg(not(target_arch = "wasm32"))]
         if matches!(&request.game, SpawnGame::Skirmish(_))
@@ -589,7 +596,7 @@ impl App {
                 .external_launch
                 .trial
                 .begin(dir, request.seed.context("Studio trial needs a seed")?)?;
-            state.external_launch.capture_story = true;
+            state.external_launch.story.enable();
             if state.external_launch.trial.needs_single_step() {
                 state.diag.use_map_presentation_clock()?;
             }
@@ -780,7 +787,7 @@ impl App {
             failure,
         );
         if let Some(launch) = external_launch.filter(|_| report.result == "won") {
-            report.studio_story.clone_from(&launch.studio_story);
+            report.studio_story.clone_from(launch.story.values());
         }
         report.network_quality = network_quality.and_then(|quality| quality.report());
         if let Some(parts) =
@@ -1114,7 +1121,7 @@ impl App {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let capture = external_launch.capture_story && external_launch.result().is_none();
+        let capture = external_launch.story.enabled() && external_launch.result().is_none();
         external_launch.record_result(|| {
             // A watcher has no result: the followed player's is not its own.
             if crate::app::match_runtime::watching::active(match_state) {
@@ -1133,14 +1140,8 @@ impl App {
             && matches!(external_launch.result(), Some(ExternalMatchResult::Won))
             && let Some(rt) = match_state.sim_runtime.runtime()
             && let Some(view) = rt.simulation.ext_modules().gameplay_view()
-            && !view.fields(-1).any(|(key, _)| key.ends_with(":disabled"))
-            && view.faults().next().is_none()
         {
-            external_launch.studio_story = view
-                .fields(0)
-                .filter(|(key, _)| key.contains(":story."))
-                .map(|(key, value)| (key.to_owned(), value))
-                .collect();
+            external_launch.story.record(view);
         }
     }
 

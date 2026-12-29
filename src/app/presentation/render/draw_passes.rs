@@ -493,8 +493,8 @@ pub(super) fn dispatch_draw_passes(
             "worldCamera":camera.camera_pos, "zoom":camera.zoom
         });
         let director = &match_state.match_presentation.story;
-        if let Some(s) = director.shot.as_ref() {
-            let sample = director.look.unwrap_or_default();
+        if let Some(s) = director.shot() {
+            let sample = director.look().unwrap_or_default();
             probe.geometry["story"] = serde_json::json!({
                 "movie":director.movie(), "elapsed":s.elapsed,
                 "filter":s.spec.filter, "snow":sample.snow, "ambient":sample.ambient,

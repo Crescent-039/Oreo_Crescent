@@ -170,6 +170,107 @@ fn apply_screen_shake(
         .apply_offset_px(device, encoder, target, central_rect, offset_px);
 }
 
+/// Bind the offline workshop protocol to completed frames only. The usual
+/// game save/load commands retain ownership of serialization and restoration.
+#[cfg(not(target_arch = "wasm32"))]
+struct RehearsalFrame<'a> {
+    ms: &'a mut MatchState,
+    platform: &'a mut PlatformState,
+    diag: &'a mut super::diagnostics::state::DiagnosticsState,
+    persistence: &'a mut super::persistence::PersistenceState,
+    renderer: &'a RendererState,
+    screen: &'a GameScreen,
+    settings: &'a RetailOptionsProfile,
+    audio: &'a super::audio_runtime::AppAudioRuntime,
+    assets: &'a super::process_assets::ProcessAssets,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl super::external_launch::rehearsal::Host for RehearsalFrame<'_> {
+    fn world(&self) -> Option<(u32, &vera20k_wasm_ext::GameplayView)> {
+        let sim = &self.ms.sim_runtime.runtime()?.simulation;
+        if sim.session().execution_topology().is_lockstep() {
+            return None;
+        }
+        Some((
+            sim.session().binary_frame(),
+            sim.ext_modules().gameplay_view()?,
+        ))
+    }
+
+    fn modal(&self) -> bool {
+        self.ms.local_modal_paused()
+    }
+
+    fn paused(&self) -> bool {
+        self.ms.debug_pause
+    }
+
+    fn pause(&mut self, enabled: bool) {
+        self.ms.debug_pause = enabled;
+        self.diag.frame_step.consume();
+        if !enabled {
+            self.platform.frame_pacer.reset_for_immediate_frame();
+        }
+        self.platform.window.request_redraw();
+    }
+
+    fn step(&mut self) {
+        self.diag.frame_step.request();
+    }
+
+    fn save(
+        &mut self,
+        slot: i32,
+        previous: Option<&std::path::Path>,
+    ) -> std::result::Result<std::path::PathBuf, String> {
+        super::persistence::commands::save_game(
+            self.platform,
+            self.renderer,
+            self.screen,
+            self.ms,
+            self.persistence,
+            self.settings,
+            self.audio,
+            self.diag,
+            self.assets,
+            &format!("StoryLab-{slot}"),
+            previous,
+        )
+        .map_err(|e| format!("检查点保存失败 · {e}"))
+    }
+
+    fn restore(&mut self, file: std::path::PathBuf) {
+        super::persistence::commands::request_saved_game_load(
+            self.platform,
+            self.persistence,
+            file,
+        );
+    }
+
+    fn reload(&mut self, logic: bool) -> std::result::Result<(&'static str, bool), String> {
+        let ui = self.ms.ui_modules.as_mut().ok_or("没有可重载的界面")?;
+        let result = ui.rehearsal_reload(&mut self.ms.sim_runtime, self.assets.manager(), logic)?;
+        self.platform.window.request_redraw();
+        Ok(result)
+    }
+
+    fn send(&mut self, slot: u8, name: &str, arg: i32) -> std::result::Result<(), String> {
+        self.ms
+            .ui_modules
+            .as_mut()
+            .ok_or("本关没有工坊界面")?
+            .rehearsal_send(slot, name, arg)
+    }
+
+    fn snapshot(&self) -> serde_json::Value {
+        super::ui_modules::UiModules::rehearsal_snapshot(
+            self.ms.ui_modules.as_ref(),
+            &self.ms.match_presentation.story,
+        )
+    }
+}
+
 impl App {
     /// Move the simulation's pending radar marks into the minimap's backlog
     /// before a draw. While a tick runs on the simulation thread the
@@ -473,8 +574,22 @@ impl App {
         // Observe only a complete offline tick. Outside a private workshop
         // rehearsal this incurs neither filesystem access nor input polling.
         #[cfg(not(target_arch = "wasm32"))]
-        if state.external_launch.rehearsal.is_some() {
-            if crate::app::ui_modules::Rehearsal::service(state) {
+        if let Some(session) = state.external_launch.rehearsal.as_mut() {
+            if state.match_state.live_network.is_none()
+                && !state.match_state.match_diagnostics.is_replay_playback()
+                && state.frontend.screen == GameScreen::InGame
+                && session.pump(&mut RehearsalFrame {
+                    ms: &mut state.match_state,
+                    platform: &mut state.platform,
+                    diag: &mut state.diag,
+                    persistence: &mut state.persistence,
+                    renderer: &state.renderer,
+                    screen: &state.frontend.screen,
+                    settings: &state.settings,
+                    audio: &state.audio,
+                    assets: &state.process_assets,
+                })
+            {
                 run.exit();
                 return RuntimeServiceResult {
                     quit_requested: true,
