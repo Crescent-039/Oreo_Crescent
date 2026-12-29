@@ -762,6 +762,13 @@ pub(crate) fn unit_visitor<'a>(
         Option<&mut super::shp::ShpVisit<'_>>,
     ) + 'a,
 > {
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    let mesh_enabled = renderer
+        .reshade
+        .as_ref()
+        .is_some_and(|e| e.tuning().vxl_mesh);
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    let mesh_enabled = false;
     let runtime = match_state.sim_runtime.presentation()?;
     let sim = &runtime.simulation;
     let atlas = match_state.match_presentation.unit_atlas.as_ref()?;
@@ -839,6 +846,9 @@ pub(crate) fn unit_visitor<'a>(
               entity: &crate::app::presentation::frame::ObjectRecord,
               member_band: EntityDrawBand,
               shp_cargo: Option<&mut super::shp::ShpVisit<'_>>| {
+            // A carried vehicle is combined into its carrier's retained frame.
+            // Neither side may point at a transient GPU page during that capture.
+            let parent_id = entity.stable_id();
             // One object's pieces: the visited member, or the cargo a Carryall
             // draws inside its own Draw_It (`carried`).
             let mut draw = |entity: &crate::app::presentation::frame::ObjectRecord,
@@ -1260,26 +1270,32 @@ pub(crate) fn unit_visitor<'a>(
                 // SHP, explicit 3D models and HD picture replacements keep their own paths.
                 // Translucent hulls need the classic silhouette cutout. An
                 // opaque mesh can cover the untouched stencil directly.
-                let needs_capture = match_state
-                    .ui_modules
-                    .as_ref()
-                    .is_some_and(|ui| ui.captures.needs_retained(entity.stable_id()));
-                let mesh = if declared_model.is_none()
+                let needs_capture = match_state.ui_modules.as_ref().is_some_and(|ui| {
+                    ui.captures.needs_retained(parent_id)
+                        || (carried.is_some() && ui.captures.needs_retained(entity.stable_id()))
+                });
+                let mesh = if mesh_enabled
+                    && declared_model.is_none()
                     && body_picture.is_none()
-                    && !needs_capture
-                    && (no_shadow || draw_state.fx_params[0] == 1.0)
-                {
-                    rules.zip(process_assets.manager()).and_then(|(rules, assets)| {
-                        renderer.unit_frame.poses().borrow_mut().vehicles.request(
-                            rules,
-                            assets,
-                            type_str,
-                            mesh_gun,
-                            [anim_frame, turret_frame, anim_frame],
-                            match_state.input.zoom_level * renderer.frame_scale(&frontend.screen),
-                            |half| super::model_units::pose_matrices(half, &pose),
-                        )
-                    })
+                    && crate::render::vehicle_mesh::opaque_frame(
+                        draw_state.fx_params[0],
+                        entity.local_look().model_frame.map(|frame| frame.alpha),
+                        needs_capture,
+                    ) {
+                    rules
+                        .zip(process_assets.manager())
+                        .and_then(|(rules, assets)| {
+                            renderer.unit_frame.poses().borrow_mut().vehicles.request(
+                                rules,
+                                assets,
+                                type_str,
+                                mesh_gun,
+                                [anim_frame, turret_frame, anim_frame],
+                                match_state.input.zoom_level
+                                    * renderer.frame_scale(&frontend.screen),
+                                |half| super::model_units::pose_matrices(half, &pose),
+                            )
+                        })
                 } else {
                     None
                 };

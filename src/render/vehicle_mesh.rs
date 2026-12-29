@@ -12,12 +12,46 @@ use std::{collections::HashMap, ops::Range, sync::Arc};
 use wgpu::util::DeviceExt;
 
 const SIZE: u32 = 2048;
+const PAGE_LIMIT: usize = 4;
+const MAX_PARTS: usize = 4096;
+const MAX_INSTANCES: usize = 65536;
+// Bound both geometry levels before allocating a dense grid or GPU buffer.
+// One isolated voxel emits at most six quads, four 8-byte vertices and
+// six u32 indices each, on each of two levels. Page textures are separate.
+const CACHE_BYTES: usize = 384 * 1024 * 1024;
+const VOXEL_BYTES: usize =
+    2 * 6 * (4 * std::mem::size_of::<Vertex>() + 6 * std::mem::size_of::<u32>());
+#[derive(Default)]
+struct Cost {
+    parts: usize,
+    voxels: usize,
+    volume: usize,
+}
+impl Cost {
+    fn reserve(&mut self, dims: [u8; 3], occupied: usize) -> Option<()> {
+        if occupied == 0 || dims.contains(&0) {
+            return Some(());
+        }
+        self.parts = self.parts.checked_add(1)?;
+        self.voxels = self.voxels.checked_add(occupied)?;
+        self.volume = self
+            .volume
+            .checked_add(dims.map(usize::from).into_iter().product())?;
+        (self.parts <= 256 && self.voxels <= 262144 && self.volume <= 4194304).then_some(())
+    }
+    fn total(&self, used: usize, parts: usize) -> Option<usize> {
+        let bytes = used.checked_add(self.voxels.checked_mul(VOXEL_BYTES)?)?;
+        (bytes <= CACHE_BYTES && parts.checked_add(self.parts)? <= MAX_PARTS).then_some(bytes)
+    }
+}
 // Mesh pages count down from the high end; ordinary pose pages count up.
 pub(super) const FIRST_MESH_PAGE: usize = 1 << (usize::BITS - 1);
 
 #[derive(Default)]
 pub(crate) struct VehicleMeshes {
     lod: usize,
+    reserved: usize,
+    frame_instances: usize,
     models: HashMap<String, Option<Model>>,
     parts: Vec<Part>,
     palettes: Vec<Arc<VplFile>>,
@@ -25,6 +59,10 @@ pub(crate) struct VehicleMeshes {
     slots: Option<ShelfCursor>,
     page: usize,
     gpu: Option<Gpu>,
+}
+
+pub(crate) fn opaque_frame(opacity: f32, alpha: Option<i32>, retained: bool) -> bool {
+    opacity == 1. && alpha.is_none_or(|v| v == 100) && !retained
 }
 
 struct Model {
@@ -80,6 +118,7 @@ fn normal_table_len(normals_mode: u8) -> usize {
 impl VehicleMeshes {
     pub fn begin_frame(&mut self) {
         self.slots = None;
+        self.frame_instances = 0;
         self.page = 0;
         for part in &mut self.parts {
             part.instances.clear();
@@ -91,6 +130,20 @@ impl VehicleMeshes {
         let model = UnitModel::load(assets, id, Some(rules))?;
         let hull = model.body.as_ref()?;
         let half_sizes = voxel_tilt_half_sizes(hull.vxl())?;
+        let mut cost = Cost::default();
+        let guns = (0..model.gun_count()).flat_map(|i| {
+            let (turret, barrel) = model.gun_parts(i as i32);
+            [turret, barrel].into_iter().flatten()
+        });
+        for part in std::iter::once(hull).chain(guns) {
+            for l in &part.vxl().limbs {
+                cost.reserve([l.size_x, l.size_y, l.size_z], l.voxels.len())?;
+            }
+        }
+        let reserved = cost.total(self.reserved, self.parts.len())?;
+        if self.palettes.len() >= 256 && model.custom_vpl.is_some() {
+            return None;
+        }
         if self.palettes.is_empty() {
             let vpl = VplFile::from_bytes(assets.get_ref("VOXELS.VPL")?).ok()?;
             if vpl.pages_slice().is_empty() {
@@ -156,7 +209,12 @@ impl VehicleMeshes {
                 [add(turret), add(barrel)]
             })
             .collect();
-        Some(Model { hull, guns, half_sizes })
+        self.reserved = reserved;
+        Some(Model {
+            hull,
+            guns,
+            half_sizes,
+        })
     }
 
     pub fn request(
@@ -227,8 +285,17 @@ impl VehicleMeshes {
         if width == 0 || height == 0 || width > SIZE || height > SIZE {
             return None;
         }
-        let slots = self.slots.get_or_insert_with(|| ShelfCursor::new(SIZE, SIZE));
+        let instances = self.frame_instances.checked_add(self.pending.len())?;
+        if instances > MAX_INSTANCES {
+            return None;
+        }
+        let slots = self
+            .slots
+            .get_or_insert_with(|| ShelfCursor::new(SIZE, SIZE));
         let [x, y] = slots.place(width, height).or_else(|| {
+            if self.page + 1 >= PAGE_LIMIT {
+                return None;
+            }
             let mut next = ShelfCursor::new(SIZE, SIZE);
             let placed = next.place(width, height)?;
             self.page += 1;
@@ -248,6 +315,7 @@ impl VehicleMeshes {
                 anchor: [anchor.x, -anchor.y, scale * to_clip, 0.49 / depth],
             });
         }
+        self.frame_instances = instances;
         self.lod = lod;
         Some(UnitSpriteEntry {
             uv_origin: (corner / SIZE as f32).to_array(),
@@ -273,7 +341,14 @@ impl VehicleMeshes {
         if self.slots.is_none() {
             return;
         }
-        let gpu = self.gpu.get_or_insert_with(|| Gpu::new(device));
+        let gpu = self.gpu.get_or_insert_with(|| {
+            log::info!(
+                "VXL GPU mesh active: {} limbs, {} reserved bytes",
+                self.parts.len(),
+                self.reserved
+            );
+            Gpu::new(device)
+        });
         while gpu.pages.len() <= self.page {
             gpu.pages.push(batch.create_unit_page_texture(device, SIZE, SIZE));
         }
@@ -370,9 +445,8 @@ impl Mesh {
         let stride = [1, dims[0], dims[0] * dims[1]];
         let mut cells = vec![None; stride[2] * dims[2]];
         for v in &limb.voxels {
-            if v.color_index == 0 {
-                continue;
-            }
+            // An encoded voxel with palette index zero still participates
+            // in depth. A custom VPL may map that index to visible color.
             let (vx, vy, vz) = (usize::from(v.x), usize::from(v.y), usize::from(v.z));
             if vx >= size[0] || vy >= size[1] || vz >= size[2] {
                 continue;
@@ -594,7 +668,42 @@ mod tests {
     }
 
     #[test]
-    fn mesh_build_skips_oob_transparent_and_handles_normal_gaps() {
+    fn transient_pages_require_an_opaque_unretained_frame() {
+        assert!(opaque_frame(1., None, false));
+        assert!(opaque_frame(1., Some(100), false));
+        assert!(!opaque_frame(1., Some(99), false));
+        assert!(!opaque_frame(0.4, None, false));
+        assert!(!opaque_frame(1., None, true));
+    }
+    #[test]
+    fn mesh_cost_bounds_models_and_retained_buffers_before_emission() {
+        assert!(Cost::default().reserve([144; 3], 1492992).is_none());
+        assert!(Cost::default().reserve([255; 3], 1).is_none());
+        let mut cost = Cost::default();
+        cost.reserve([48; 3], 7700).unwrap();
+        assert!(cost.total(0, 0).is_some());
+        assert!(cost.total(CACHE_BYTES, 1).is_none());
+        assert!(cost.total(0, MAX_PARTS).is_none());
+        assert!(cost.total(usize::MAX, 0).is_none());
+    }
+    #[test]
+    fn palette_zero_remains_a_solid_vpl_input() {
+        let limb = test_limb(
+            [1; 3],
+            vec![VxlVoxel {
+                x: 0,
+                y: 0,
+                z: 0,
+                color_index: 0,
+                normal_index: 10,
+            }],
+        );
+        let mesh = Mesh::build(&limb, 1);
+        assert_eq!(mesh.vertices.len(), 24);
+        assert!(mesh.vertices.iter().all(|v| v.point[3] == 0));
+    }
+    #[test]
+    fn mesh_build_skips_oob_and_handles_normal_gaps() {
         let limb = test_limb(
             [2, 2, 2],
             vec![

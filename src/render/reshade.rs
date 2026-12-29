@@ -70,6 +70,7 @@ pub(crate) struct Tuning {
     pub(crate) laser: f32,
     pub(crate) bloom: f32,
     pub(crate) vxl_surface: bool,
+    pub(crate) vxl_mesh: bool,
 }
 
 const PRESET_NAME: &str = "oreo-render-preset.json";
@@ -89,6 +90,16 @@ fn default_snow_fade_seconds() -> f32 {
 }
 
 impl Tuning {
+    pub(crate) fn cycle_vxl(&mut self) {
+        // Keep the two existing modes intact. A mesh has its own geometry
+        // LOD, distinct from the four-sample Surface 2x filter.
+        (self.vxl_surface, self.vxl_mesh) = match (self.vxl_surface, self.vxl_mesh) {
+            (false, false) => (true, false),
+            (true, _) => (false, true),
+            (false, true) => (false, false),
+        };
+    }
+
     pub(super) fn snow_visible(self) -> bool {
         self.snow_density > 0.0 && self.snow_transparency < 1.0
     }
@@ -98,6 +109,8 @@ impl Tuning {
 struct RenderPreset {
     #[serde(default)]
     vxl_surface: bool,
+    #[serde(default)]
+    vxl_mesh: bool,
     #[serde(default = "default_bloom")]
     bloom: f32,
     water: f32,
@@ -198,6 +211,7 @@ impl RenderPreset {
 
     fn apply(self, tuning: &mut Tuning) {
         tuning.vxl_surface = self.vxl_surface;
+        tuning.vxl_mesh = self.vxl_mesh && !self.vxl_surface;
         tuning.bloom = self.bloom.clamp(0.0, 2.0);
         tuning.water = self.water.clamp(0.0, 2.0);
         tuning.water_speed = self.water_speed.clamp(0.0, 3.0);
@@ -434,6 +448,7 @@ impl Effects {
         };
         let preset = RenderPreset {
             vxl_surface: tuning.vxl_surface,
+            vxl_mesh: tuning.vxl_mesh,
             bloom: tuning.bloom,
             water: tuning.water,
             water_speed: tuning.water_speed,
@@ -589,6 +604,7 @@ impl Effects {
         });
         let tuning = Tuning {
             vxl_surface: false,
+            vxl_mesh: false,
             water: if preset && water.is_some() { 1.0 } else { 0.0 },
             water_speed: 1.0,
             water_threshold: default_water_threshold(),
@@ -1214,7 +1230,7 @@ mod tests {
         assert_eq!(preset.snow_fade_seconds, 0.5);
         assert_eq!(preset.snow_color.lanes(), [1.0, 0.0, 1.0]);
         assert_eq!(preset.water_threshold, 0.35);
-        assert!(!preset.vxl_surface);
+        assert!(!preset.vxl_surface && !preset.vxl_mesh);
         assert_eq!(preset.wgsl_filter, None);
         assert!(preset.wgsl_values.is_empty());
     }
