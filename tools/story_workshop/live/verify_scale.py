@@ -28,12 +28,17 @@ def run(kit, out, count):
     print(totals, flush=True)
     check(report["ok"] and totals["actors"] > 12 and totals["nodes"] > 512, report["issues"][:2])
     builds = []
+    forge = kit / "StudioOutput" / "Forge"
+    original = set(forge.glob("StoryBuild*"))
+    sources = set((kit / "Mods").glob("StoryBuild*"))
 
     def build(contents):
         start = time.monotonic()
         result = publish(kit, Path("LongWinter" + str(count)), contents, print, points=points_for, testing=True)
         result["seconds"] = round(time.monotonic() - start, 2)
         print(result["sha"], result["reused"], result["seconds"], flush=True)
+        check(set(forge.glob("StoryBuild*")) == original, "unclaimed intermediate Forge artifacts")
+        check(set((kit / "Mods").glob("StoryBuild*")) == sources, "temporary source directory left behind")
         catalog_data, _ = catalog(Path(result["file"]), V2)
         check(len(catalog_data["stages"]) == count, "stage count")
         for stage in catalog_data["stages"]:

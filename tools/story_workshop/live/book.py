@@ -73,12 +73,9 @@ def compile_part(kit, cache, files, sid, compiler, check_points=None):
     if not trusted or row.get("diagnostic") != diagnostic:
         checked(kit, dev)
         if not trusted:
-            result = checked(kit, published, True)
-            archive = Path(result["path"])
-            need(sha(archive) == result["id"], f"{sid} · 构建内容发生变化")
             with tempfile.TemporaryDirectory(dir=cache) as folder:
                 staged = Path(folder) / "checked.oreopak"
-                shutil.copyfile(archive, staged)
+                result = checked(kit, published, True, destination=staged)
                 need(sha(staged) == result["id"], f"{sid} · 原生包复制校验失败")
                 os.replace(staged, target)
             row = dict(id=result["id"], key=key)

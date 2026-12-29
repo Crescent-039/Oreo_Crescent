@@ -1,6 +1,5 @@
 """Local-only preview tools. Author files are inputs; each run owns a private copy."""
 from __future__ import annotations
-import contextlib
 import json
 import os
 from pathlib import Path
@@ -56,13 +55,21 @@ def tool(kit, project):
     return [str(kit / "OreoStudio.exe"), "--mod", str(project), "--game", str(kit / "Oreo.exe")]
 
 
-def checked(kit, draft, export=False):
+def checked(kit, draft, export=False, *, destination=None):
     normal_file(kit / "Mods", True)
     need(not export or "Plugins/Rehearsal/logic.lua" not in draft.files, "不能导出调试插件")
     with tempfile.TemporaryDirectory(dir=kit / "Mods", prefix="StoryBuild") as folder:
-        project = Path(folder)
+        # When the caller owns a destination we can use a standalone Forge project.
+        # Its output (including the native chunk cache) then lives beside Source
+        # inside this temporary directory rather than in the player's StudioOutput.
+        project = Path(folder) if destination is None else Path(folder) / "Source"
         materialize(project, draft.files)
-        check = subprocess.run(tool(kit, project) + ["--story-check", "--json"], cwd=kit, env=env(), timeout=75,
+        if destination is None:
+            command = tool(kit, project)
+        else:
+            need(export, "临时导出目标只能在构建时指定")
+            command = [str(kit / "OreoStudio.exe"), "--mod", str(project)]
+        check = subprocess.run(command + ["--story-check", "--json"], cwd=kit, env=env(), timeout=75,
                                capture_output=True, creationflags=HIDDEN)
         try:
             doc = json.loads(check.stdout)
@@ -77,7 +84,7 @@ def checked(kit, draft, export=False):
         def rpc(i, name, params=None):
             return encode(dict(jsonrpc="2.0", id=i, method=name, params=params or {}))
         # Revision is read from the same isolated snapshot used for validation.
-        with subprocess.Popen(tool(kit, project) + ["--serve"], cwd=kit, env=env(), stdin=subprocess.PIPE,
+        with subprocess.Popen(command + ["--serve"], cwd=kit, env=env(), stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=HIDDEN) as p:
             def call(i, name, params=None):
                 p.stdin.write(rpc(i, name, params))
@@ -99,6 +106,13 @@ def checked(kit, draft, export=False):
                     p.wait(timeout=12)
                 except subprocess.TimeoutExpired:
                     p.kill()
+        if destination is not None:
+            source = Path(pkg["path"])
+            normal_file(source)
+            need(source.resolve().is_relative_to((Path(folder) / OUTPUT).resolve()), "导出结果不在本次原生构建目录中")
+            with source.open("rb") as reader, destination.open("xb") as writer:
+                shutil.copyfileobj(reader, writer, length=1 << 20)
+            pkg["path"] = str(destination)
         return pkg
 
 
