@@ -4,6 +4,7 @@ use super::*;
 use vera20k_core::map::lat::{LatConfig, SlopeFixupConfig, apply_load_recalc_sweeps};
 
 mod landform;
+mod mesa;
 mod relief;
 pub(super) use landform::Landform;
 
@@ -410,6 +411,16 @@ impl Canvas<'_> {
                 i += if single { 1 } else { 2 };
             }
         }
+        self.gates([l, t, r, b], sides)
+    }
+
+    fn gates(
+        &mut self,
+        [l, t, r, b]: [i32; 4],
+        sides: impl IntoIterator<Item = Side>,
+    ) -> Result<()> {
+        let cx = (l + r + 1) / 2;
+        let cy = (t + b + 1) / 2;
         for side in sides {
             let base = self.ids.slope_set_pieces;
             ensure!(base >= 0, "theater lacks ramp caps");

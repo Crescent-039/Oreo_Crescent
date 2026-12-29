@@ -381,6 +381,7 @@ fn surfaces_are_optional_bounded_and_round_trip() -> Result<()> {
     let valid = describe()["examples"]["watershed"].clone();
     for bad in [
         json!({"river":{"width":1}}),
+        json!({"shape":"temple"}),
         json!({"height":21}),
         json!({"wavelength":0}),
         json!({"trees":1500}),
@@ -427,6 +428,38 @@ fn physical_landscape_roundtrips_and_connects() -> Result<()> {
         let (_, next) =
             generate_with_data(&s, Some(&path)).with_context(|| format!("seed {seed}"))?;
         assert_ne!(next["sha256"], report["sha256"]);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs stock digital game data via OREO_FORGE_TEST_DATA"]
+fn shaped_maps_round_trip_and_keep_routes() -> Result<()> {
+    let path = std::path::PathBuf::from(std::env::var("OREO_FORGE_TEST_DATA")?);
+    let mut s = describe()["examples"]["watershed"].clone();
+    let (legacy, _) = generate_with_data(&s, Some(&path))?;
+    s["landform"]["shape"] = json!("rolling");
+    assert_eq!(legacy, generate_with_data(&s, Some(&path))?.0);
+    s["size"] = json!([140, 142]);
+    s["landform"]["rocks"] = json!(0);
+    for (shape, theater) in [
+        ("ridges", "TEMPERATE"),
+        ("mesas", "DESERT"),
+        ("caldera", "TEMPERATE"),
+        ("dunes", "DESERT"),
+        ("fjord", "SNOW"),
+    ] {
+        s["theater"] = json!(theater);
+        s["landform"]["shape"] = json!(shape);
+        s["surface"]["geology"] = json!(88);
+        s["surface"]["rockStyle"] = json!("granite");
+        let (bytes, report) = generate_with_data(&s, Some(&path)).with_context(|| shape)?;
+        let check = analyze_with_data(&bytes, Some(&path))?;
+        assert_eq!(check["terrain"], report["terrain"]);
+        assert_eq!(check["surface"], report["surface"]);
+        assert_eq!(check["surface"]["geology"], 88);
+        assert!(check["terrain"]["slopes"].as_u64().unwrap_or(0) > 100);
+        assert!(check["terrain"]["maxLevel"].as_u64().unwrap_or(0) >= 4);
     }
     Ok(())
 }

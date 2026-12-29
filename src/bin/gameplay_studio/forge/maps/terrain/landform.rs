@@ -3,9 +3,22 @@
 use super::*;
 use rmg::phases::{shore, water_finalize};
 
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Shape {
+    #[default]
+    Rolling,
+    Ridges,
+    Mesas,
+    Dunes,
+    Caldera,
+    Fjord,
+}
+
 #[derive(Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Landform {
+    pub(super) shape: Shape,
     pub height: u8,
     pub wavelength: u8,
     pub erosion: u8,
@@ -20,6 +33,7 @@ pub struct Landform {
 impl Default for Landform {
     fn default() -> Self {
         Self {
+            shape: Shape::Rolling,
             height: 4,
             wavelength: 28,
             erosion: 8,
@@ -203,7 +217,7 @@ impl Canvas<'_> {
                 }
             }
         }
-        self.scarps(&mut open, w, form.cliffs)?;
+        self.scarps(&mut open, w, form)?;
         let heights = relief::field(w, &open, form, self.seed);
         self.op += 1;
         let candidates = [self.ids.rough, self.ids.green, self.ids.sand].map(|id| {
@@ -251,7 +265,9 @@ impl Canvas<'_> {
         Ok(())
     }
 
-    fn scarps(&mut self, open: &mut [bool], w: usize, count: u8) -> Result<()> {
+    fn scarps(&mut self, open: &mut [bool], w: usize, form: &Landform) -> Result<()> {
+        let count = form.cliffs;
+        let shaped = form.shape != Shape::Rolling;
         if count == 0 {
             return Ok(());
         }
@@ -267,15 +283,28 @@ impl Canvas<'_> {
                     continue;
                 }
                 let q = relief::key(x as i32, y as i32, self.seed ^ 0x50cc);
-                let a = 20 + (q % 6) as usize;
-                let b = 20 + (q / 6 % 6) as usize;
+                let (a, b) = if shaped {
+                    (24 + (q % 12) as usize, 24 + (q / 12 % 12) as usize)
+                } else {
+                    (20 + (q % 6) as usize, 20 + (q / 6 % 6) as usize)
+                };
                 if x <= a || y <= b {
                     continue;
                 }
                 let n = prefix[i] + prefix[i - a - w * b] - prefix[i - a] - prefix[i - w * b];
                 if n == 0 {
                     let elevation = relief::noise(x as i32, y as i32, 27, self.seed);
-                    choices.push((std::cmp::Reverse(elevation), q, x + 1 - a, y + 1 - b, x, y));
+                    // Prefer a generous footprint, but let compact rock spurs
+                    // fit through the gaps left by roads, starts and rivers.
+                    let size_bias = if shaped { (a + b) as i32 * 24 } else { 0 };
+                    choices.push((
+                        std::cmp::Reverse(elevation + size_bias),
+                        q,
+                        x + 1 - a,
+                        y + 1 - b,
+                        x,
+                        y,
+                    ));
                 }
             }
         }
@@ -291,10 +320,12 @@ impl Canvas<'_> {
             } else {
                 [Side::N, Side::S]
             };
-            self.plateau(
-                [l as i32 + 4, t as i32 + 4, r as i32 - 4, b as i32 - 4],
-                &ramps,
-            )?;
+            let bounds = [l as i32 + 4, t as i32 + 4, r as i32 - 4, b as i32 - 4];
+            if shaped {
+                self.mesa(bounds, ramps, (q >> 16) as u16)?;
+            } else {
+                self.plateau(bounds, &ramps)?;
+            }
             for y in t..=b {
                 open[y * w + l..=y * w + r].fill(false);
             }

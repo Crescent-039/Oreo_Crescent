@@ -1,6 +1,6 @@
 //! Integer height field used only by the map compiler. The template compiler
 //! consumes shared corner heights, not independent centre samples.
-use super::landform::Landform;
+use super::landform::{Landform, Shape};
 const UNIT: i32 = 1024;
 
 pub(super) fn key(x: i32, y: i32, seed: u16) -> u32 {
@@ -27,7 +27,7 @@ pub(super) fn noise(x: i32, y: i32, span: i32, seed: u16) -> i32 {
     lerp(band(b), band(b + 1), ty)
 }
 
-fn sample(x: i32, y: i32, w: i32, seed: u16) -> i32 {
+fn sample(x: i32, y: i32, w: i32, seed: u16, shape: Shape, center: i32) -> i32 {
     let u = x + noise(x, y, w, seed ^ 0x1bd5) * w / 3000;
     let v = y + noise(x, y, w, seed ^ 0xba21) * w / 3000;
     // Three octaves and a broad valley floor.
@@ -35,7 +35,47 @@ fn sample(x: i32, y: i32, w: i32, seed: u16) -> i32 {
         + 3 * noise(u, v, w / 2, seed ^ 0x93c1)
         + noise(u, v, w / 4, seed ^ 0x2365))
         / 10;
-    (roll + 345).clamp(0, UNIT)
+    let shaped = match shape {
+        Shape::Rolling => roll + 345,
+        // Two scales of folded strata. The wide warp keeps the crest
+        // continuous as the smaller spurs branch off into the valleys.
+        Shape::Ridges => {
+            let a = noise(u + v / 3, v / 2, w, seed ^ 0xe884).abs();
+            let b = noise(u * 2 - v / 3, v, w, seed ^ 0x237e).abs();
+            970 - a * 5 / 4 - b / 2 + roll / 2
+        }
+        Shape::Mesas => {
+            // Broad flat benches with a steeper cap rock lip.
+            let mass = roll + noise(u, v, w * 2, seed ^ 0x01a3) / 3;
+            (mass + 360).clamp(0, 310) + (mass - 45).clamp(0, 145) * 4 + (mass - 290).max(0) / 3
+        }
+        Shape::Dunes => {
+            // One steep slip face and a long windward side, broken up by
+            // unevenly spaced crests. No trigonometry or platform RNG.
+            let phase = (x * UNIT + y * 394) / w + noise(x, y, w * 2, seed ^ 0x704b) / 2 + roll / 3;
+            let p = phase.rem_euclid(UNIT);
+            let ridge = (p * 4 / 3).min((UNIT - p) * 4);
+            ridge * (840 + roll / 3) / UNIT + roll / 5
+        }
+        Shape::Caldera => {
+            let a = x - center;
+            let b = y - center + 1;
+            let radius = ((a * a + b * b) * 256).isqrt();
+            let d = radius * 64 / w + noise(u, v, w / 2, seed ^ 0x1e5c) / 7;
+            // A steep inner rim and a broad broken outer skirt.
+            let rim = (d - 600).max(0) * 3;
+            rim.min(1024 - (d - 940).max(0)).max(0) + roll / 3
+        }
+        Shape::Fjord => {
+            // Preserve a flat glacial trough beside the channel. Tributary
+            // cuts get shallower as they approach the valley floor.
+            let offset = noise(0, y, 25, seed ^ 0x5c67) * 8 / UNIT;
+            let wall = ((x - center - offset).abs() * UNIT / w - 164).clamp(0, 490);
+            let notch = noise(u / 2, v * 2, w, seed ^ 0x34bf).abs();
+            (wall * (2270 - notch) / UNIT) + roll / 2
+        }
+    };
+    shaped.clamp(0, UNIT)
 }
 
 fn neighbors(i: usize, w: usize) -> [usize; 8] {
@@ -139,6 +179,8 @@ pub(super) fn field(w: usize, open: &[bool], plan: &Landform, seed: u16) -> Vec<
                 (i / w) as i32,
                 i32::from(plan.wavelength),
                 seed,
+                plan.shape,
+                w as i32 / 2 - 1,
             ) * i32::from(plan.height)
         })
         .collect();
@@ -168,6 +210,50 @@ pub(super) fn cell(field: &[u8], w: usize, i: usize) -> (u8, u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn profiles_are_distinct_repeatable_and_respect_bridge_exclusions() {
+        let w = 132;
+        let allowed = (0..w * w)
+            .map(|i| i % w > 1 && i % w < w - 2 && i / w > 1 && i / w < w - 2 && i / w != 75)
+            .collect::<Vec<_>>();
+        let mut results = std::collections::BTreeSet::new();
+        for shape in [
+            Shape::Rolling,
+            Shape::Ridges,
+            Shape::Mesas,
+            Shape::Dunes,
+            Shape::Caldera,
+            Shape::Fjord,
+        ] {
+            let cfg = Landform {
+                height: 8,
+                shape,
+                ..Landform::default()
+            };
+            let heights = field(w, &allowed, &cfg, 3050);
+            assert_eq!(heights, field(w, &allowed, &cfg, 3050));
+            assert_ne!(heights, field(w, &allowed, &cfg, 3085));
+            assert!(heights.iter().any(|v| *v >= 5), "{shape:?}");
+            for i in w + 1..w * (w - 2) - 1 {
+                if i % w == 0 || i % w == w - 1 {
+                    continue;
+                }
+                assert!(
+                    neighbors(i, w)
+                        .iter()
+                        .all(|&j| heights[i].abs_diff(heights[j]) <= 1)
+                );
+                if !allowed[i] {
+                    assert_eq!(cell(&heights, w, i), (0, 0));
+                }
+            }
+            if shape == Shape::Caldera {
+                assert_eq!(heights[65 * w + 65], 0);
+            }
+            assert!(results.insert(heights));
+        }
+    }
+
     #[test]
     fn corner_continuity_survives_erosion_and_exclusions() {
         let w = 103usize;
