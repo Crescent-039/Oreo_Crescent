@@ -367,14 +367,9 @@ impl Desk {
                 "安全落点不足会拒绝整次修改。",
             );
         }
-        if a["assumedCampaign"] == true {
-            p.body("地图缺少 MultiplayerOnly，已按单人任务跳过出生点检查。多人地图请在 [Basic] 中设置 MultiplayerOnly=yes 后重新检查。");
-        }
-        if a["approximateFootprints"] == true {
-            p.body("地图覆盖了建筑图像或地基。通路检查使用目录中的占地，请在试玩时确认建筑周围能否通过。");
-        }
-        if a["ok"] != true {
-            p.body(&problem(a));
+        let notes = terrain_notes(a);
+        if !notes.is_empty() {
+            p.body(&notes);
         }
         if !preview {
             if cases.iter().any(|c| c["map"] == id) {
@@ -413,4 +408,36 @@ impl Desk {
         }
         pending(self, p, v);
     }
+}
+
+fn terrain_notes(a: &Value) -> String {
+    let mut notes = Vec::new();
+    if a["assumedCampaign"] == true {
+        notes.push("地图缺少 MultiplayerOnly，已按单人任务跳过出生点检查。多人地图请在 [Basic] 中设置 MultiplayerOnly=yes 后重新检查。".to_owned());
+    }
+    if a["approximateFootprints"] == true {
+        notes.push(
+            "地图覆盖了建筑图像或地基。通路检查使用目录中的占地，请在试玩时确认建筑周围能否通过。"
+                .to_owned(),
+        );
+    }
+    if a["ok"] != true {
+        notes.push(problem(a));
+    }
+
+    notes.join("\n")
+}
+
+#[cfg(test)]
+#[test]
+fn terrain_notes_keep_both_warnings_when_validation_fails() {
+    let mut report =
+        serde_json::json!({"ok":true,"assumedCampaign":true,"approximateFootprints":true});
+    let notes = terrain_notes(&report);
+    assert!(notes.contains("MultiplayerOnly=yes") && notes.contains("地基"));
+    report["ok"] = serde_json::json!(false);
+    report["issues"] = serde_json::json!(["map issue"]);
+    let text = terrain_notes(&report);
+    assert!(text.contains(&notes) && text.contains(&problem(&report)));
+    assert!(terrain_notes(&serde_json::json!({"ok":true})).is_empty());
 }
