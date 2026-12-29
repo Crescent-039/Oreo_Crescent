@@ -1,5 +1,6 @@
 //! Let the theater's own cliff assembler dress a weathered silhouette.
 //! The sandbox grid is local to one hill. Its RNG never affects a scenario.
+use super::landform::Shape;
 use super::*;
 
 fn inside(u: i32, v: i32, across: i32, length: i32, seed: u16) -> bool {
@@ -10,7 +11,8 @@ fn inside(u: i32, v: i32, across: i32, length: i32, seed: u16) -> bool {
         return true;
     }
     let side = if 2 * u < across { seed } else { seed ^ 0xc04e };
-    let end = (2 * v - length).abs();
+    let skew = i32::from((side >> 4) % 7) - 3;
+    let end = (2 * v - length + skew).abs();
     let taper = (end - length / 3).max(0);
     let flute = (relief::noise(0, v, 6, side) + 1024) * (across - 10) / 5700;
     let setback = (taper * (across - 10) / length + flute).min(across - 12);
@@ -23,6 +25,7 @@ impl Canvas<'_> {
         [l, t, r, b]: [i32; 4],
         ramps: [Side; 2],
         seed: u16,
+        form: &Landform,
     ) -> Result<()> {
         let base = i32::from(self.ids.cliffs.cliff_set.context("theater lacks cliffs")?);
         let ns = ramps.contains(&Side::N);
@@ -100,6 +103,46 @@ impl Canvas<'_> {
                     self.set(x, y, base + one - 1, part, datum)?;
                 } else {
                     self.set(x, y, c.tile, k, datum)?;
+                }
+            }
+        }
+        // Raised spurs on glacial and folded ranges. Use the same shared
+        // corner convention as the valley floor. A two-cell inset stops a
+        // sloping corner meeting a fixed-height cliff or gate piece.
+        if form.height > 4 && matches!(form.shape, Shape::Fjord | Shape::Ridges) {
+            let mut crown = vec![0; ((r - l + 2) * (b - t + 2)) as usize];
+            let stride = (r - l + 2) as usize;
+            let idx = |x: i32, y: i32| ((y - t) as usize) * stride + (x - l) as usize;
+            let u = cx + i32::from(seed % 7) - 3;
+            let v = cy + i32::from((seed >> 6) % 7) - 3;
+            for y in t + 2..b {
+                for x in l + 2..r {
+                    let safe = (y - 2..=y + 1).all(|j| {
+                        (x - 2..=x + 1).all(|i| {
+                            grid.get(i + dx, j + dy)
+                                .is_some_and(|c| self.ids.is_clear(c.tile) && c.level == 4)
+                        })
+                    });
+                    if safe {
+                        let d = (x - u).pow(2) + (y - v).pow(2);
+                        let ripple = relief::noise(x, y, 6, seed) / 58;
+                        crown[idx(x, y)] = if d + ripple < 6 {
+                            (form.height - 4).min(2)
+                        } else if d + ripple < 25 {
+                            1
+                        } else {
+                            0
+                        };
+                    }
+                }
+            }
+            relief::limit(&mut crown, stride);
+            for y in t + 1..b {
+                for x in l + 1..r {
+                    let (z, slope) = relief::cell(&crown, stride, idx(x, y));
+                    if z + slope > 0 {
+                        self.slope(x, y, slope, z + 4)?;
+                    }
                 }
             }
         }

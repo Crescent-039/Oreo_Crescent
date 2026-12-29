@@ -451,9 +451,14 @@ fn shaped_maps_round_trip_and_keep_routes() -> Result<()> {
     ] {
         s["theater"] = json!(theater);
         s["landform"]["shape"] = json!(shape);
+        s["landform"]["height"] = if shape == "fjord" { json!(5) } else { json!(2) };
         s["surface"]["geology"] = json!(88);
         s["surface"]["rockStyle"] = json!("granite");
         let (bytes, report) = generate_with_data(&s, Some(&path)).with_context(|| shape)?;
+        assert!(
+            report["terrain"]["maxLevel"].as_u64().unwrap()
+                <= s["landform"]["height"].as_u64().unwrap().max(4)
+        );
         let check = analyze_with_data(&bytes, Some(&path))?;
         assert_eq!(check["terrain"], report["terrain"]);
         assert_eq!(check["surface"], report["surface"]);

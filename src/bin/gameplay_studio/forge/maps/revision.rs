@@ -287,6 +287,7 @@ pub(super) fn populate_scenery(
     let paths =
         survey::Grid::from_map(map, Some(stock))?.preserve_paths(&starts, &s.constraints)?;
     let mut fixed = reserved(map, &starts)?;
+    form.protect_gates(&mut fixed,map,stock);
     let r = u16::from(form.base_radius);
     for &[x, y] in &starts {
         fixed.extend(layout::rect(

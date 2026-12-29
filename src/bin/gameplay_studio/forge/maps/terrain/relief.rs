@@ -146,7 +146,7 @@ fn erode(height: &mut [i32], w: usize, n: u8) {
 
 /// Distance transform in the max norm. Diagonals also rise at most one
 /// level, so all sixteen corner patterns have an actual theater template.
-fn limit(field: &mut [u8], w: usize) {
+pub(super) fn limit(field: &mut [u8], w: usize) {
     for _ in 0..2 {
         for i in w + 1..field.len() - w - 1 {
             if i % w == 0 || i % w == w - 1 {

@@ -66,6 +66,40 @@ impl Default for Channel {
 }
 
 impl Landform {
+    // New contour profiles allow scenery right up to a cliff. Both lanes
+    // must keep their landings clear even for dense, unconnected groves.
+    // Read the gate cap placed by Canvas::gates; never use a theater ID.
+    pub(in super::super) fn protect_gates(
+        &self,
+        fixed: &mut BTreeSet<Point>,
+        map: &MapFile,
+        stock: &Catalog,
+    ) {
+        let base = stock.input.ids.slope_set_pieces;
+        if self.shape == Shape::Rolling || self.cliffs == 0 || base < 0 {
+            return;
+        }
+        for c in &map.cells {
+            if c.sub_tile != 0 {
+                continue;
+            }
+            let ns = match c.tile_index.checked_sub(base) {
+                Some(1 | 5) => true,
+                Some(2 | 8) => false,
+                _ => continue,
+            };
+            for i in -2..=5 {
+                for j in -3..=0 {
+                    let (dx, dy) = if ns { (j, i) } else { (i, j) };
+                    fixed.insert([
+                        c.rx.saturating_add_signed(dx),
+                        c.ry.saturating_add_signed(dy),
+                    ]);
+                }
+            }
+        }
+    }
+
     pub(in super::super) fn validate(&self, s: &Recipe) -> Result<()> {
         ensure!(s.random.is_none(), "choose landform or random");
         let [w, h] = s.size.context("landform requires size")?;
@@ -136,8 +170,14 @@ impl Canvas<'_> {
             let drift =
                 relief::noise(0, y, 25, s.seed ^ 0x5c67) * i32::from(r.bend) * fade / (12 * 1024);
             let extra = relief::noise(0, y, 14, s.seed ^ 0x38b1) * 3 * fade / (12 * 1024);
-            let left = cx - width / 2 + drift;
-            cell.tile = if (left..left + (width + extra).max(5)).contains(&x) {
+            let inlet = if form.shape == Shape::Fjord {
+                let arms = relief::noise(7, y, 23, s.seed ^ 0xe510);
+                (arms + 725).max(0) * width * fade / (1024 * 16)
+            } else {
+                0
+            };
+            let left = cx - width / 2 + drift - inlet / 2;
+            cell.tile = if (left..left + (width + extra + inlet).max(5)).contains(&x) {
                 self.ids.water_base
             } else {
                 self.ids.clear
@@ -297,8 +337,17 @@ impl Canvas<'_> {
                     // Prefer a generous footprint, but let compact rock spurs
                     // fit through the gaps left by roads, starts and rivers.
                     let size_bias = if shaped { (a + b) as i32 * 24 } else { 0 };
+                    // A summit planted in the centre would erase the crater.
+                    let rim_penalty = if form.shape == Shape::Caldera {
+                        let dx = (x - a / 2).abs_diff(w / 2);
+                        let dy = (y - b / 2).abs_diff(w / 2);
+                        let margin = usize::from(form.wavelength) + a.max(b) / 2;
+                        70 * margin.saturating_sub((dx * dx + dy * dy).isqrt()) as i32
+                    } else {
+                        0
+                    };
                     choices.push((
-                        std::cmp::Reverse(elevation + size_bias),
+                        std::cmp::Reverse(elevation + size_bias - rim_penalty),
                         q,
                         x + 1 - a,
                         y + 1 - b,
@@ -310,6 +359,7 @@ impl Canvas<'_> {
         }
         choices.sort_unstable();
         let mut left = count;
+        let mut shoulders = Vec::new();
         for (_, q, l, t, r, b) in choices {
             if (t..=b).any(|y| open[y * w + l..=y * w + r].contains(&false)) {
                 continue;
@@ -322,7 +372,24 @@ impl Canvas<'_> {
             };
             let bounds = [l as i32 + 4, t as i32 + 4, r as i32 - 4, b as i32 - 4];
             if shaped {
-                self.mesa(bounds, ramps, (q >> 16) as u16)?;
+                self.mesa(bounds, ramps, (q >> 16) as u16, form)?;
+                // Exclude the whole box from later stamping. Release its
+                // unused corners for the erosion pass only after all cliffs
+                // have been placed, retaining a flat buffer for the toes.
+                for y in t..=b {
+                    for x in l..=r {
+                        let free = (y - 1..=y + 1).all(|v| {
+                            (x - 1..=x + 1).all(|u| {
+                                self.cells
+                                    .get(&(u as i32, v as i32))
+                                    .is_some_and(|&k| self.used[k] == 0)
+                            })
+                        });
+                        if free {
+                            shoulders.push(y * w + x);
+                        }
+                    }
+                }
             } else {
                 self.plateau(bounds, &ramps)?;
             }
@@ -331,6 +398,9 @@ impl Canvas<'_> {
             }
             left -= 1;
             if left == 0 {
+                for i in shoulders {
+                    open[i] = true;
+                }
                 return Ok(());
             }
         }
