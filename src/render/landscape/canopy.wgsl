@@ -26,8 +26,12 @@ fn planted(idx:u32,instance:Instance,shadow:bool,raised:bool)->VertexOutput{
     let fringe=habitat==3u || habitat==1u;
     let wet=habitat==1u;
     let forest=smoothstep(0.14,0.86,mask.r);
-    let adult=geo.plants.x>0. && n.x<forest*0.74 && !wet && slope==0u;
-    let bush=!adult && !wet && k.x<(0.15+forest*0.32)*geo.plants.y;
+    let community=geo.finish.y;
+    let inland=habitat==4u && mask.r>0.;
+    let windward=select(0.5,mask.a,inland);
+    let edge=4.*forest*(1.-forest);
+    let adult=geo.plants.x>0. && n.x<forest*(0.74+community*(0.055*forest-0.12*edge)) && !wet && slope==0u;
+    let bush=!adult && !wet && k.x<(0.15+forest*0.32+community*(0.26*edge-0.083))*geo.plants.y;
     let weed=!adult && !bush;
     if (shadow || raised) && weed {return v;}
     let lod=smoothstep(0.30,0.70,camera.zoom);
@@ -43,11 +47,14 @@ fn planted(idx:u32,instance:Instance,shadow:bool,raised:bool)->VertexOutput{
         if k.y>opening {return v;}
     }
     let elevation=f32((instance.fx_flags>>16u)&255u)-128.;
-    let conifer=select(0.30,0.06,fringe)+clamp(elevation*0.113,0.,0.44)+select(0.,0.50,geo.climate.z==1.);
-    // A stand shares species more often than its neighbours. Tumble
-    // individual crowns inside the stand, and keep willow beds near water.
-    let cohort=geo_grain(floor(p/7.+seed*11.)).y;
-    let habit=select(k.y,fract(cohort+0.13*(k.x-0.5)),n.z<0.54);
+    let pine=select(0.30,0.06,fringe)+clamp(elevation*0.113,0.,0.44);
+    let conifer=mix(pine,select(pine,mask.b,inland),community)+select(0.,0.50,geo.climate.z==1.);
+    // Cohorts follow curved bands in soil and wind, with a few pioneers
+    // at their boundaries. Wind never moves the species boundary.
+    let stand=sin((p.x-p.y)*0.19+5.*mask.b+seed.y*8.)*0.23+
+        cos((p.y+p.x)*0.14+mask.r*2.4+seed.x*7.)*0.19;
+    let cohort=select(0.50+stand,0.50,fringe);
+    let habit=select(k.y,clamp(cohort+0.24*(k.x-0.5),0.001,0.999),n.z<0.62);
     let riverside=fringe && habit<0.74;
     let pioneer=habit>0.74 || (!fringe && n.z<0.13);
     var stamp=select(floor(k.y*8.),12.+floor(k.y*4.),pioneer);
@@ -56,11 +63,15 @@ fn planted(idx:u32,instance:Instance,shadow:bool,raised:bool)->VertexOutput{
         let family=select(habit,fract(habit+0.25),mask.r<0.38);
         stamp=16.+floor(family*4.)*4.+floor(k.y*4.);
     }
-    let juvenile=n.z<0.18;
-    var width=(select(53.,61.,stamp>=16.)+k.x*24.)*select(1.,0.55+0.23*n.y,juvenile);
+    let juvenile=n.z<0.18+community*(0.19*edge-0.085*forest);
+    let mature=1.+community*(0.082*forest-0.125*edge-0.21*(windward-0.5));
+    var width=(select(53.,61.,stamp>=16.)+k.x*24.)*mature*select(1.,0.55+0.23*n.y,juvenile);
     if bush {stamp=32.+min(7.,floor(n.z*8.));width=22.+k.y*23.;}
     if weed {
+        let fern=n.x<community*(0.09+0.73*edge+0.44*forest);
         stamp=select(40.,56.,n.y>0.71)+floor(k.y*8.);
+        if fern {stamp=44.+floor(k.y*4.);}
+        else if stamp>=44. && stamp<48. {stamp-=4.;}
         if fringe {stamp=48.+floor(k.y*8.);}
         width=select(9.,14.,fringe)+n.y*select(10.,16.,wet);
     }
@@ -85,7 +96,8 @@ fn planted(idx:u32,instance:Instance,shadow:bool,raised:bool)->VertexOutput{
     // leaves. Each screen draw is still just the visible tile stream.
     if !shadow && raised!=(!weed && age<0.67) {return v;}
     let shade=select(0.,1.,shadow);
-    let breeze=gale(p)*(0.71+0.45*k.z)*select(1.,0.83,stamp>=16. && stamp<32.);
+    let shelter=mix(1.,(0.60+windward*0.92)*(1.-forest*0.19),community);
+    let breeze=gale(p)*shelter*(0.71+0.45*k.z)*select(1.,0.83,stamp>=16. && stamp<32.);
     var gust=0.;
     if !down && geo.motion.x>0. {gust=pressure_at(p);}
     let motion=clamp(breeze+gust,-0.298,0.298)*(1.-smoothstep(0.,0.42,age));
@@ -147,7 +159,8 @@ fn planted(idx:u32,instance:Instance,shadow:bool,raised:bool)->VertexOutput{
     v.map_cell=vec2f(width/128.,upright);
     v.z_adjust=stamp;
     v.canvas_top=max(0.,log2(124./max(0.5,camera.zoom*width))-0.32);
-    v.shore_corners=vec4f(motion,n.y,select(1.,lod,weed)*opacity,shade+age*0.25);
+    let maturity=select(n.y,min(1.,n.y*(1.+community*(0.10*(windward-0.48)-0.16*edge))),adult && !juvenile);
+    v.shore_corners=vec4f(motion,maturity,select(1.,lod,weed)*opacity,shade+age*0.25);
     return v;
 }
 
@@ -275,6 +288,7 @@ fn plant_pixel(input:VertexOutput,solid:bool)->PlantHit{
     }
     if tuft {
         green=mix(vec3f(0.323,0.396,0.147),vec3f(0.537,0.531,0.257),phase);
+        if id>=44. && id<48. {green=mix(vec3f(0.14,0.245,0.113),vec3f(0.391,0.491,0.166),phase);}
         green=mix(green,vec3f(0.53,0.394,0.21),autumn*0.71);
     }
     let exposed=smoothstep(0.31,0.84,lum);

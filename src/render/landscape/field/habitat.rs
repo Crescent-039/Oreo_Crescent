@@ -1,6 +1,7 @@
 //! A physical, non-projected plane for roots and water. Do not interpolate
 //! categorical land data across a cliff; only the direction vector is linear.
 mod eddies;
+mod stands;
 use super::*;
 use crate::map::landscape::Surface;
 use std::collections::VecDeque;
@@ -102,12 +103,12 @@ pub(super) fn extend(
         .map(|f| eddies::bend(cells, w, f, style));
     let n = cells.len();
     let greenery = style.forest != 0 || style.understory != 0;
-    let mut strength = vec![0u8; n];
+    let mut sites_map = vec![stands::Site::default(); n];
     let mut histogram = [0usize; 256];
     let mut sites = 0usize;
     if greenery {
         let seed = u32::from(style.seed);
-        let noise = super::super::materials::noise;
+        let ecology = f32::from(style.ecology) / 100.;
         for (i, c) in cells.iter().enumerate() {
             if c.blocked
                 || c.kind != GROUND
@@ -118,20 +119,9 @@ pub(super) fn extend(
             {
                 continue;
             }
-            let x = (i % w) as u32;
-            let y = (i / w) as u32;
-            // Rain shadows, moisture, elevation, and openings at several scales.
-            let damp = 1.0 - (coast[i] - 128) as f32 / 127.;
-            let v = 0.53 * noise(x, y, 32, seed ^ 5931)
-                + 0.35 * noise(x, y, 8, seed ^ 0x3ad1)
-                + 0.21 * noise(x, y, 4, seed ^ 0x12a7)
-                + 0.14 * noise(x, y, 2, seed ^ 2241)
-                + 0.18 * damp
-                + (f32::from(c.vegetation) / 255. - 0.5) * 0.38
-                + 0.021 * f32::from(c.height)
-                - if c.slope != 0 { 0.08 } else { 0. };
-            let rank = (124. + 125. * v).clamp(1., 255.) as u8;
-            strength[i] = rank;
+            let site = stands::classify(cells, w, i, coast[i], seed, ecology);
+            let rank = site.rank;
+            sites_map[i] = site;
             sites += 1;
             histogram[rank as usize] += 1;
         }
@@ -152,7 +142,7 @@ pub(super) fn extend(
     let mut count = 0;
     data.reserve(n * 4);
     for (i, c) in cells.iter().enumerate() {
-        let rank = strength[i];
+        let rank = sites_map[i].rank;
         let wooded = if rank > 0 && style.forest > 0 {
             let offset = i32::from(rank) - boundary as i32;
             if offset >= 0 {
@@ -183,7 +173,13 @@ pub(super) fn extend(
         } else {
             wooded
         };
-        let [dx, dy] = flow.as_ref().map_or([128, 128], |v| v[i]);
+        // Flow is only sampled on water. Keep the coastal band neutral
+        // so bilinear filtering at the shore never carries forest data.
+        let [dx, dy] = if habitat == 4 && rank > 0 && greenery {
+            [sites_map[i].needles, sites_map[i].exposure]
+        } else {
+            flow.as_ref().map_or([128, 128], |v| v[i])
+        };
         let intensity = if c.kind == SEA {
             eddies.as_ref().map_or(0, |v| v[i])
         } else {

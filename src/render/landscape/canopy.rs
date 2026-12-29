@@ -208,6 +208,7 @@ impl Seedling {
         match index / 8 {
             0 | 1 | 4 => v.deciduous(index),
             2 | 3 => v.conifer(index),
+            5 if index >= 44 => v.fern(),
             5 => v.tuft(false),
             6 => v.tuft(true),
             _ => v.tuft(false),

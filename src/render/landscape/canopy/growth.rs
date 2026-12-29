@@ -4,6 +4,37 @@
 use super::{AREA, BranchPoint as Pt, SIDE, Seedling, TAU};
 
 impl Seedling {
+    // Pairs of pinnae along arching fronds. The central rachis and buds share
+    // the low-plant layer (no raised depth or interaction with movement).
+    pub(super) fn fern(&mut self) {
+        for shoot in 0..13 {
+            let yaw = shoot as f32 * 2.39996 + self.random.range(-0.23, 0.23);
+            let reach = self.random.range(19., 48.);
+            let height = self.random.range(18., 44.);
+            let base = Pt(0., 0., 3.);
+            let mut a = base;
+            let tint = self.random.range(0.47, 0.84);
+            for pair in 1..=10 {
+                let t = pair as f32 * 0.1;
+                let b = base.step(yaw, reach * t * t, height * t * (2.62 - 1.90 * t));
+                self.limb(a, b, 1.54 - t, 1.45 - t, true, [tint, 0.72, 0.46]);
+                for side in [-1., 1.] {
+                    let angle = yaw + side * (1.21 - t * 0.29);
+                    let l = 2. + 8.7 * (t * 3.1).sin();
+                    let c = b.step(angle, l * 0.75, l * 0.23);
+                    self.leaflet(
+                        c,
+                        [angle.cos(), angle.sin()],
+                        l * 0.72,
+                        1.25 + (1. - t) * 0.88,
+                        [tint * (0.81 + t * 0.38), 0.75, 0.48],
+                    );
+                }
+                a = b;
+            }
+        }
+    }
+
     pub(super) fn trunk(&mut self, height: f32, radius: f32, pale: bool) -> Pt {
         let origin = Pt(0., 0., 0.);
         let yaw = self.random.range(0., TAU);
