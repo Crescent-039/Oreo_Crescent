@@ -27,6 +27,53 @@ pub(super) fn noise(x: i32, y: i32, span: i32, seed: u16) -> i32 {
     lerp(band(b), band(b + 1), ty)
 }
 
+/// Two warped contours, offset from one another to open up deep and
+/// shallow channels. Leave a rock island on maps large enough for a second
+/// complete set of shore templates. The normal water pass resolves the edge.
+pub(super) fn lagoon(x: i32, y: i32, r: i32, seed: u16) -> bool {
+    if x.abs().max(y.abs()) > 2 * r {
+        return false;
+    }
+    let n = |div: i32, id: u16| noise(x, y, (r / div).max(6), seed ^ id);
+    let skew = if seed & 1 != 0 { 1 } else { -1 };
+    let u = x + y * skew / 5 + (n(1, 0x3c2a) + n(2, 0x41e1) / 3) * r / 3800;
+    let v = y - x * skew / 6 + (n(1, 0xde3b) + n(2, 0x1739) / 3) * r / 3600;
+    let b = r + (n(1, 0x8e43) + n(3, 0x54fa) / 3) * r / 3950;
+    let outer = u * u * 3 / 4 + v * v * 5 / 4 < b * b;
+    // A sheltered backwater on the far side of a recurved spit.
+    let cove = (u + r * 3 / 4).pow(2) + (v - r * skew / 2).pow(2) < (r / 2).pow(2);
+    let headland = (u - r * 7 / 8).pow(2) + (v + r * skew * 3 / 5).pow(2) < (r * 7 / 16).pow(2);
+    let island = r >= 28
+        && (u - r / 9).pow(2) + (v + r * skew / 10).pow(2)
+            < (r * 33 / 100 + n(2, 0x3dd0) * r / 9600).pow(2);
+    (outer || cove) && !headland && !island
+}
+
+/// Feather the outside of a protected base, never raising a buildable
+/// corner. Square exclusions alone create conspicuous, perfectly straight
+/// ramps. Use the distance to the square, with broad spurs on its approach.
+pub(super) fn foothills(field: &mut [u8], w: usize, center: [u16; 2], radius: u8, seed: u16) {
+    let [cx, cy] = center.map(i32::from);
+    let edge = i32::from(radius) * 2 + 1;
+    let reach = i32::from(radius) + 20;
+    for y in (cy - reach).max(0)..=(cy + reach).min(w as i32 - 1) {
+        for x in (cx - reach).max(0)..=(cx + reach).min(w as i32 - 1) {
+            let h = &mut field[y as usize * w + x as usize];
+            if *h == 0 {
+                continue;
+            }
+            let dx = ((2 * (x - cx) - 1).abs() - edge).max(0);
+            let dy = ((2 * (y - cy) - 1).abs() - edge).max(0);
+            let d = (dx * dx + dy * dy).isqrt();
+            let apron =
+                22 + noise(x, y, 15, seed ^ 0x9714) / 110 + noise(x, y, 7, seed ^ 0x3915) / 250;
+            let k = (d * UNIT / apron).clamp(0, UNIT);
+            let smooth = k * k / UNIT * (3 * UNIT - 2 * k) / UNIT;
+            *h = ((i32::from(*h) * smooth + UNIT / 2) / UNIT) as u8;
+        }
+    }
+}
+
 fn sample(x: i32, y: i32, w: i32, seed: u16, shape: Shape, center: i32) -> i32 {
     let u = x + noise(x, y, w, seed ^ 0x1bd5) * w / 3000;
     let v = y + noise(x, y, w, seed ^ 0xba21) * w / 3000;
@@ -37,6 +84,12 @@ fn sample(x: i32, y: i32, w: i32, seed: u16, shape: Shape, center: i32) -> i32 {
         / 10;
     let shaped = match shape {
         Shape::Rolling => roll + 345,
+        Shape::Lagoon => {
+            // Low benches divided by ridges running along the coast.
+            let shelf = noise(u, v, w + 9, seed ^ 0x614a);
+            let spine = noise(u + v / 3, v, w / 2 + 2, seed ^ 0x441c).abs();
+            252 + shelf * 2 / 3 + roll / 2 + (394 - spine).max(0)
+        }
         // Two scales of folded strata. The wide warp keeps the crest
         // continuous as the smaller spurs branch off into the valleys.
         Shape::Ridges => {
@@ -211,6 +264,21 @@ pub(super) fn cell(field: &[u8], w: usize, i: usize) -> (u8, u8) {
 mod tests {
     use super::*;
     #[test]
+    fn gradual_aprons_leave_the_whole_base_flat() {
+        let w = 96;
+        let mut grid = vec![8u8; w * w];
+        foothills(&mut grid, w, [44, 46], 13, 579);
+        limit(&mut grid, w);
+        for x in 31..=57 {
+            for y in 33..=59 {
+                assert_eq!(cell(&grid, w, y * w + x), (0, 0));
+            }
+        }
+        assert!(grid[46 * w + 60] < 3);
+        assert_eq!(grid[46 * w + 80], 8);
+    }
+
+    #[test]
     fn profiles_are_distinct_repeatable_and_respect_bridge_exclusions() {
         let w = 132;
         let allowed = (0..w * w)
@@ -224,6 +292,7 @@ mod tests {
             Shape::Dunes,
             Shape::Caldera,
             Shape::Fjord,
+            Shape::Lagoon,
         ] {
             let cfg = Landform {
                 height: 8,

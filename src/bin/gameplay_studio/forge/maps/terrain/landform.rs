@@ -13,6 +13,7 @@ pub(super) enum Shape {
     Dunes,
     Caldera,
     Fjord,
+    Lagoon,
 }
 
 #[derive(Deserialize)]
@@ -66,6 +67,10 @@ impl Default for Channel {
 }
 
 impl Landform {
+    pub(in super::super) fn shaped(&self) -> bool {
+        self.shape != Shape::Rolling
+    }
+
     // New contour profiles allow scenery right up to a cliff. Both lanes
     // must keep their landings clear even for dense, unconnected groves.
     // Read the gate cap placed by Canvas::gates; never use a theater ID.
@@ -138,7 +143,12 @@ impl Landform {
 
 impl Canvas<'_> {
     pub(super) fn channel(&mut self, s: &Recipe, form: &Landform) -> Result<()> {
-        let Some(r) = &form.river else { return Ok(()) };
+        let lagoon = form.shape == Shape::Lagoon;
+        if form.river.is_none() && !lagoon {
+            return Ok(());
+        }
+        let defaults = Channel::default();
+        let r = form.river.as_ref().unwrap_or(&defaults);
         ensure!(
             self.ids.water_base >= 0 && self.ids.shore >= 0,
             "theater lacks water or shoreline"
@@ -149,51 +159,87 @@ impl Canvas<'_> {
         let (w, h) = geometry.map_size();
         let cx = (w + h) / 2;
         let cy = cx - 1;
-        let span = i32::from(size[0].min(size[1])) / 5;
-        let count = i32::from(r.bridges);
+        let across = i32::from(size[0].min(size[1]));
+        // In a lagoon, put the outer bridges at the inlet and outlet.
+        // River-only maps retain the original crossing locations.
+        let span = if lagoon {
+            across * 36 / 100
+        } else {
+            across / 5
+        };
+        let count = if form.river.is_some() {
+            i32::from(r.bridges)
+        } else {
+            0
+        };
         let rows = (0..count)
             .map(|i| cy + (2 * i + 1 - count) * span / (count - 1).max(1))
             .collect::<Vec<_>>();
-        let mut grid = rmg::RmgGrid::from_geometry(geometry);
-        let mut scratch = rmg::RmgScratch::from_geometry(geometry);
-        scratch.enable_all_shores();
-        let mut rng = rmg::RmgRng::new(s.seed ^ 0x2606);
         let width = i32::from(r.width);
-        // Anchor a straight, wide, level reach around each bridge. Outside
-        // the reach, warp both banks together and vary the width separately.
-        for ((x, y), cell) in grid.cells_in_native_order_mut() {
-            // The RMG grid defaults to level four. Studio's empty map,
-            // bridge approaches and sea level share the zero datum.
-            cell.level = 0;
-            let d = rows.iter().map(|v| (y - v).abs()).min().unwrap_or(0);
-            let fade = (d - 6).clamp(0, 12);
-            let drift =
-                relief::noise(0, y, 25, s.seed ^ 0x5c67) * i32::from(r.bend) * fade / (12 * 1024);
-            let extra = relief::noise(0, y, 14, s.seed ^ 0x38b1) * 3 * fade / (12 * 1024);
-            let inlet = if form.shape == Shape::Fjord {
-                let arms = relief::noise(7, y, 23, s.seed ^ 0xe510);
-                (arms + 725).max(0) * width * fade / (1024 * 16)
-            } else {
-                0
+        let radius = (across * 29 / 100).clamp(14, 116);
+        let exclusion = i32::from(form.base_radius) + 4;
+        // A thin neck or a river bisecting the island can leave no suitable
+        // native corner piece. Re-carve only the bay, in a fixed order, with
+        // fresh scratch and RNG. Never commit a half-tiled shore, move a
+        // bridge, or change how an existing river recipe resolves.
+        let banks = |salt: u16| {
+            let mut grid = rmg::RmgGrid::from_geometry(geometry);
+            let mut scratch = rmg::RmgScratch::from_geometry(geometry);
+            scratch.enable_all_shores();
+            let mut rng = rmg::RmgRng::new(s.seed ^ 0x2606);
+            // Anchor a straight, wide, level reach around each bridge. Outside
+            // the reach, warp both banks together and vary the width separately.
+            for ((x, y), cell) in grid.cells_in_native_order_mut() {
+                // The RMG grid defaults to level four. Studio's empty map,
+                // bridge approaches and sea level share the zero datum.
+                cell.level = 0;
+                let d = rows.iter().map(|v| (y - v).abs()).min().unwrap_or(0);
+                let fade = (d - 6).clamp(0, 12);
+                let drift = relief::noise(0, y, 25, s.seed ^ 0x5c67) * i32::from(r.bend) * fade
+                    / (12 * 1024);
+                let extra = relief::noise(0, y, 14, s.seed ^ 0x38b1) * 3 * fade / (12 * 1024);
+                let inlet = if form.shape == Shape::Fjord {
+                    let arms = relief::noise(7, y, 23, s.seed ^ 0xe510);
+                    (arms + 725).max(0) * width * fade / (1024 * 16)
+                } else {
+                    0
+                };
+                let left = cx - width / 2 + drift - inlet / 2;
+                let river = count > 0 && (left..left + (width + extra + inlet).max(5)).contains(&x);
+                // Smoothly join a straight bridge reach to the wind-carved rim.
+                // Linear widening would cut two long triangles out of the lake.
+                let gap = (d - 6).clamp(0, 18);
+                let mouth =
+                    width / 2 + 3 * radius * gap * gap * (54 - 2 * gap) / (2 * 18 * 18 * 18);
+                let bay = lagoon
+                    && (count == 0 || (d > 6 && (x - cx - drift).abs() < mouth))
+                    && relief::lagoon(x - cx, y - cy, radius, s.seed ^ salt)
+                    && self.map.waypoints.values().all(|p| {
+                        let u = (x - i32::from(p.rx)).abs();
+                        let v = (y - i32::from(p.ry)).abs();
+                        u.max(v) > exclusion
+                    });
+                cell.tile = if river || bay {
+                    self.ids.water_base
+                } else {
+                    self.ids.clear
+                };
+            }
+            let mut context = shore::ShoreCtx {
+                grid: &mut grid,
+                scratch: &mut scratch,
+                ids: &self.ids,
+                blocks: &self.stock.templates,
+                rng: &mut rng,
             };
-            let left = cx - width / 2 + drift - inlet / 2;
-            cell.tile = if (left..left + (width + extra + inlet).max(5)).contains(&x) {
-                self.ids.water_base
-            } else {
-                self.ids.clear
-            };
-        }
-        let mut context = shore::ShoreCtx {
-            grid: &mut grid,
-            scratch: &mut scratch,
-            ids: &self.ids,
-            blocks: &self.stock.templates,
-            rng: &mut rng,
+            shore::run(&mut context, 0, true).then_some((grid, scratch, rng))
         };
-        ensure!(
-            shore::run(&mut context, 0, true),
-            "cannot tile both banks. Try a different seed or smaller bend"
-        );
+        let salts = [0, 0x713a, 0x399f, 0x9d31, 0x57a2];
+        let (mut grid, mut scratch, mut rng) = salts
+            .into_iter()
+            .take(if lagoon { salts.len() } else { 1 })
+            .find_map(banks)
+            .context("cannot tile both banks. Try a different seed or smaller bend")?;
         water_finalize::run(
             &mut grid,
             &mut scratch,
@@ -258,7 +304,13 @@ impl Canvas<'_> {
             }
         }
         self.scarps(&mut open, w, form)?;
-        let heights = relief::field(w, &open, form, self.seed);
+        let mut heights = relief::field(w, &open, form, self.seed);
+        if form.shaped() && form.height != 0 {
+            for p in self.map.waypoints.values() {
+                relief::foothills(&mut heights, w, [p.rx, p.ry], form.base_radius, self.seed);
+            }
+            relief::limit(&mut heights, w);
+        }
         self.op += 1;
         let candidates = [self.ids.rough, self.ids.green, self.ids.sand].map(|id| {
             if id < 0
@@ -307,7 +359,7 @@ impl Canvas<'_> {
 
     fn scarps(&mut self, open: &mut [bool], w: usize, form: &Landform) -> Result<()> {
         let count = form.cliffs;
-        let shaped = form.shape != Shape::Rolling;
+        let shaped = form.shaped();
         if count == 0 {
             return Ok(());
         }

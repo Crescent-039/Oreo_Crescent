@@ -7,7 +7,7 @@ use vera20k_core::{
     map::{
         entities::{EntityCategory, MapEntity},
         landscape::Surface,
-        map_export::{ExportPreview, multiplayer_map_text},
+        map_export::{ExportPreview, PreviewEncoding, multiplayer_map_text_with_preview},
         map_file::{MapCell, MapFile},
         overlay::{OverlayEntry, TerrainObject},
         playfield::{PlayfieldBounds, size_diamond_contains},
@@ -276,17 +276,29 @@ fn compile_with_stock(s: Recipe, stock: Option<&Catalog>) -> Result<(Vec<u8>, Va
 
     let base = survey::Grid::from_map(&map, stock)?;
     let starts = start_list(&map, s.players)?;
-    let (preview, header) = base.preview(&starts, false)?;
-    let text = multiplayer_map_text(
+    // Legacy recipes retain their exact exported bytes. New profiles
+    // also carry a climate-aware lobby preview inside the standalone map.
+    let shaped = s.landform.as_ref().is_some_and(terrain::Landform::shaped);
+    let style = s.surface.as_ref().filter(|v| v.geology.is_some() || shaped);
+    let (preview, header) = base.preview(&starts, false, style)?;
+    let encoding = if style.is_some() || shaped {
+        PreviewEncoding::Lobby
+    } else {
+        PreviewEncoding::Original
+    };
+    let text = multiplayer_map_text_with_preview(
         &map,
         &s.name,
         2,
         s.players.into(),
-        Some(ExportPreview {
-            width: preview.width,
-            height: preview.height,
-            rgba: &preview.rgba,
-        }),
+        Some((
+            ExportPreview {
+                width: preview.width,
+                height: preview.height,
+                rgba: &preview.rgba,
+            },
+            encoding,
+        )),
         Some(&header),
     );
     let mut bytes = layout::link_transfers(&map, text)?;
@@ -385,7 +397,8 @@ fn inspect(map: &MapFile, stock: Option<&Catalog>, limits: &Limits, bytes: &[u8]
         Vec::new()
     };
     let grid = survey::Grid::from_map(map, stock)?;
-    let mut report = grid.report(&starts, limits)?;
+    let style = Surface::parse(&map.ini).map_err(|e| anyhow!("surface: {e}"))?;
+    let mut report = grid.report(&starts, limits, style.as_ref())?;
     if !multiplayer
         && !map.ini.section_or_empty("Basic").is_present("MultiplayerOnly")
         && multiplayer_start_waypoints_for_capacity(&map.waypoints, skirmish_player_capacity(&map.ini))
@@ -411,7 +424,7 @@ fn inspect(map: &MapFile, stock: Option<&Catalog>, limits: &Limits, bytes: &[u8]
         report["approximateFootprints"] = json!(true);
     }
     report["theater"] = json!(map.header.theater);
-    if let Some(style) = Surface::parse(&map.ini).map_err(|e| anyhow!("surface: {e}"))? {
+    if let Some(style) = style {
         report["surface"] = json!(style);
     } else if let Ok(Some(paused)) = Surface::configured(&map.ini) {
         report["pausedSurface"] = json!(paused);
@@ -485,7 +498,7 @@ pub(super) fn describe() -> Value {
         "size":"[32..504,32..504] interior dimensions",
         "random":{"mapType":"0..4","size":"0..3","hills":"0..100","water":"0..100","vegetation":"0..100","resources":"0..3","fair":"bool, optional","limits":"2..8 players. Requires --data. Excludes size, terrain, roads, starts and homeOre."},
         "landform":{"requires":"--data, 2..8 players, size 64..504, excludes random",
-            "shape":["rolling","ridges","mesas","dunes","caldera","fjord"],
+            "shape":["rolling","ridges","mesas","dunes","caldera","fjord","lagoon"],
             "height":"0..8","erosion":"0..24 passes","wavelength":"12..80 cells","baseRadius":"8..16",
             "river":{"size":"96..504 on both axes","width":"5..16","bend":"0..12","bridges":"1..3"},
             "cliffs":"0..8 plateaus with opposite ramps","trees":"0..512","rocks":"0..256 TEMPERATE","spacing":"1..8"},

@@ -178,8 +178,8 @@ fn wheel_route_and_disjoint_route_require_actual_clearance() -> Result<()> {
         ..Default::default()
     };
     let starts = [[40, 55], [68, 55]];
-    assert_eq!(grid.report(&starts, &two)?["ok"], true);
-    assert_eq!(grid.report(&[starts[0]; 2], &two)?["ok"], false);
+    assert_eq!(grid.report(&starts, &two, None)?["ok"], true);
+    assert_eq!(grid.report(&[starts[0]; 2], &two, None)?["ok"], false);
     for c in map.cells.iter().filter(|c| c.rx == 55) {
         map.terrain_objects.push(TerrainObject {
             name: "TREE01".into(),
@@ -188,14 +188,17 @@ fn wheel_route_and_disjoint_route_require_actual_clearance() -> Result<()> {
         });
     }
     let wall = survey::Grid::from_map(&map, None)?;
-    assert_eq!(wall.report(&starts, &Limits::default())?["ok"], false);
+    assert_eq!(wall.report(&starts, &Limits::default(), None)?["ok"], false);
     map.terrain_objects.retain(|c| c.ry != 55);
     let narrow = survey::Grid::from_map(&map, None)?;
-    assert_eq!(narrow.report(&starts, &Limits::default())?["ok"], true);
-    assert_eq!(narrow.report(&starts, &two)?["ok"], false);
+    assert_eq!(
+        narrow.report(&starts, &Limits::default(), None)?["ok"],
+        true
+    );
+    assert_eq!(narrow.report(&starts, &two, None)?["ok"], false);
     map.terrain_objects.retain(|c| c.ry != 56);
     let open = survey::Grid::from_map(&map, None)?;
-    assert_eq!(open.report(&starts, &two)?["ok"], true);
+    assert_eq!(open.report(&starts, &two, None)?["ok"], true);
     Ok(())
 }
 
@@ -448,6 +451,7 @@ fn shaped_maps_round_trip_and_keep_routes() -> Result<()> {
         ("caldera", "TEMPERATE"),
         ("dunes", "DESERT"),
         ("fjord", "SNOW"),
+        ("lagoon", "TEMPERATE"),
     ] {
         s["theater"] = json!(theater);
         s["landform"]["shape"] = json!(shape);
@@ -463,6 +467,34 @@ fn shaped_maps_round_trip_and_keep_routes() -> Result<()> {
         assert_eq!(check["terrain"], report["terrain"]);
         assert_eq!(check["surface"], report["surface"]);
         assert_eq!(check["surface"]["geology"], 88);
+        assert_eq!(check["preview"], report["preview"]);
+        if shape == "lagoon" {
+            // A second seed whose island can be cut into thin untileable
+            // strips by the river. Repeated exports must produce the
+            // same completed banks, including the embedded preview.
+            let mut estuary = s.clone();
+            estuary["seed"] = json!(14836);
+            estuary["size"] = json!([154, 151]);
+            estuary["theater"] = json!("DESERT");
+            estuary["players"] = json!(4);
+            estuary["landform"]["river"]["bend"] = json!(7);
+            estuary["landform"]["height"] = json!(1);
+            let (a, report) = generate_with_data(&estuary, Some(&path))?;
+            assert_eq!(report["ok"], true);
+            assert!(report["terrain"]["bridgeCells"].as_u64().unwrap_or(0) > 0);
+            assert_eq!(a, generate_with_data(&estuary, Some(&path))?.0);
+            let mut island = s.clone();
+            island["landform"]["river"] = Value::Null;
+            island["surface"]["biome"] = json!("coast");
+            let (_, bay) = generate_with_data(&island, Some(&path))?;
+            assert_eq!(bay["ok"], true);
+            assert_ne!(bay["preview"], check["preview"]);
+            island["surface"]["biome"] = json!("volcanic");
+            let (_, fire) = generate_with_data(&island, Some(&path))?;
+            assert_eq!(bay["terrain"], fire["terrain"]);
+            assert_eq!(bay["routes"], fire["routes"]);
+            assert_ne!(bay["preview"], fire["preview"]);
+        }
         assert!(check["terrain"]["slopes"].as_u64().unwrap_or(0) > 100);
         assert!(check["terrain"]["maxLevel"].as_u64().unwrap_or(0) >= 4);
     }

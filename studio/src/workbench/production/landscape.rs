@@ -16,13 +16,14 @@ const WEATHER: [(&str, &str); 4] = [
     ("seasons", "四季循环"),
 ];
 
-const SHAPES: [(&str, &str); 6] = [
+const SHAPES: [(&str, &str); 7] = [
     ("rolling", "丘陵"),
     ("ridges", "山脊"),
     ("mesas", "台地"),
     ("dunes", "沙丘"),
     ("caldera", "火山口"),
     ("fjord", "峡湾"),
+    ("lagoon", "潟湖"),
 ];
 const ROCKS: [(&str, &str); 5] = [
     ("", "随地表"),
@@ -202,7 +203,7 @@ impl Composer {
                 SHAPES[option_index(&SHAPES, &spec["landform"]["shape"])]
                     .1
                     .into(),
-                "点击切换丘陵、山脊、台地、沙丘、火山口和峡湾。会改变实际高度和通路。",
+                "切换丘陵、山脊、台地、沙丘、火山口、峡湾和潟湖。桥梁设为 0 时潟湖保留湖盆。",
                 None,
             );
             add(
@@ -256,14 +257,14 @@ impl Composer {
             for (k, label, min, max, tip) in [
                 (
                     "/landform/height",
-                    "丘陵高度",
+                    "地貌高度",
                     0,
                     8,
                     "最高自然起伏。设为 0 保留平原和独立高台。",
                 ),
                 (
                     "/landform/wavelength",
-                    "丘陵间距",
+                    "地貌尺度",
                     12,
                     80,
                     "数值越大，山脊越宽，开阔地越多。",

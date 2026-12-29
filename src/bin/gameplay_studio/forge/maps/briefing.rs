@@ -62,7 +62,8 @@ pub(in super::super) fn briefing(s: &Service, raw: &[u8]) -> Result<Value> {
             let catalog = Catalog::open(&data, &header.theater)?;
             survey::Grid::from_map(&map, Some(&catalog))
         })?;
-        let (img, _) = grid.preview(&[], false)?;
+        let surface = Surface::parse(&map.ini).ok().flatten();
+        let (img, _) = grid.preview(&[], false, surface.as_ref())?;
         (img.width, img.height, img.rgba, true)
     };
     ensure!(

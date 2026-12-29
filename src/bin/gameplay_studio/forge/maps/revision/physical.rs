@@ -4,6 +4,7 @@
 use super::*;
 use delta::Delta;
 use std::ops::Range;
+use vera20k_core::map::map_export::multiplayer_map_text;
 use vera20k_core::util::{lcw, lzo};
 
 const KNOWN: &[&str] = &[
@@ -653,7 +654,17 @@ pub(super) fn write(
     terrain(&source, a, b, delta, &mut updates)?;
     let planes = overlays(&source, a, delta, &mut updates)?;
     entities(&source, a, b, stock, &mut updates)?;
-    let (old_preview, old_bounds) = grids.0.preview(starts, false)?;
+    // Recognize both Studio palettes by matching every embedded pixel.
+    // A manually painted map preview must survive a regional edit.
+    let (mut old_preview, old_bounds) = grids.0.preview(starts, false, None)?;
+    let mut style = None;
+    if a.preview.decoded.as_ref().is_some_and(|img| img.rgba != old_preview.rgba)
+        && let Ok(Some(s)) = Surface::configured(&a.ini)
+        && s.geology_strength() > 0
+    {
+        old_preview = grids.0.preview(starts, false, Some(&s))?.0;
+        style = Some(s);
+    }
     let standard = a.preview.decoded.as_ref().is_some_and(|img| {
         img.width == old_preview.width
             && img.height == old_preview.height
@@ -667,7 +678,7 @@ pub(super) fn write(
     };
     let mut new_rgba = None;
     if standard {
-        let (after, header) = grids.1.preview(starts, false)?;
+        let (after, header) = grids.1.preview(starts, false, style.as_ref())?;
         ensure!(header == old_bounds, "preview projection changed");
         preview = "unchanged";
         if old_preview.rgba != after.rgba {
@@ -676,10 +687,12 @@ pub(super) fn write(
                 .chunks_exact(4)
                 .flat_map(|rgba| rgba[..3].iter().copied())
                 .collect::<Vec<_>>();
-            updates.insert(
-                "PreviewPack",
-                source.pack("PreviewPack", &lzo::compress_chunks(&rgb, 8192))?,
-            );
+            let pack = if style.is_some() {
+                lzo::compress_lobby_preview(&rgb)
+            } else {
+                lzo::compress_chunks(&rgb, 8192)
+            };
+            updates.insert("PreviewPack", source.pack("PreviewPack", &pack)?);
             new_rgba = Some(after.rgba);
             preview = "updated";
         }
