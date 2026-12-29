@@ -176,6 +176,7 @@ pub mod unit_atlas;
 pub mod unit_pose_cache;
 pub(crate) mod unit_shadow;
 pub mod upscale_pass;
+pub(crate) mod vehicle_mesh;
 pub(crate) mod voxel_gpu;
 pub mod voxel_image_cache;
 #[cfg(all(test, tests_render_s_z))]

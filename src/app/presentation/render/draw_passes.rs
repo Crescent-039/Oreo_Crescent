@@ -1285,7 +1285,7 @@ pub(super) fn dispatch_draw_passes(
                         "libraryName":effects.active_wgsl(),"parameters":parameters,
                         "liveLighting":effects.live_lighting(),"usesElevation":effects.custom_uses_elevation(),
                         "usesWater":effects.custom_uses_water(),"indexedBloom":effects.indexed_bloom_enabled(),
-                        "bloom":tuning.bloom,"laser":tuning.laser,"vxlSurface":tuning.vxl_surface}
+                        "bloom":tuning.bloom,"laser":tuning.laser,"vxlSurface":tuning.vxl_surface,"vxlMesh":tuning.vxl_mesh}
                 });
                 if effects.needs_model_surfaces(emitting) {
                     probe.sample(device, encoder, "surface", effects.visual_normals());

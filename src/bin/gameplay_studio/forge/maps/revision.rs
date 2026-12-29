@@ -382,10 +382,7 @@ fn produce(
         "conflict: source map changed"
     );
     let original = MapFile::from_bytes(&bytes).context("read map")?;
-    physical::admit(&bytes, &original)?;
-    let cap = skirmish_player_capacity(&original.ini);
-    ensure!((2..=30).contains(&cap), "expected 2..30 starts");
-    let starts = start_list(&original, cap as u8)?;
+    physical::admit(&bytes, &original, mode == "surface")?;
     let theater = original.header.theater.to_ascii_uppercase();
     ensure!(
         matches!(
@@ -428,6 +425,9 @@ fn produce(
             source_sha,
         });
     };
+    let cap = skirmish_player_capacity(&original.ini);
+    ensure!((2..=30).contains(&cap), "expected 2..30 starts");
+    let starts = start_list(&original, cap as u8)?;
     let grid = survey::Grid::from_map(&original, stock)?;
     let protected = reserved(&original, &starts)?;
     let occupied = objects(&original, stock)?;
@@ -506,7 +506,7 @@ fn produce(
         &changes,
         stock,
     )?;
-    physical::admit(&output, &decoded)?;
+    physical::admit(&output, &decoded, false)?;
     revised.check_tiles(&decoded)?;
     layout::check_placements(&next, &decoded)?;
     ensure!(

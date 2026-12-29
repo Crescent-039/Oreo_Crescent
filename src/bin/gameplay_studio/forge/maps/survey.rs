@@ -610,7 +610,8 @@ impl Grid {
         let n = starts.len();
         let work = (limits.paths.len()
             + n
-            + n * (n - 1) / 2 * usize::from(requested.saturating_sub(1))) as u64
+            + n * n.saturating_sub(1) / 2 * usize::from(requested.saturating_sub(1)))
+            as u64
             * self.cells.len() as u64;
         ensure!(
             work <= 80_000_000,
@@ -738,13 +739,28 @@ impl Grid {
                 );
             }
         }
+        let (low, high, min_room, max_room) = if starts.is_empty() {
+            if limits.min_ore.is_some()
+                || limits.min_base_cells.is_some()
+                || limits.max_ore_spread.is_some()
+                || limits.min_routes.is_some()
+            {
+                issues.push(
+                    "start constraints require a multiplayer map with start waypoints".into(),
+                );
+            }
+            (0, 0, 0, 0)
+        } else {
+            (low, high, min_room, max_room)
+        };
         let shared = shared.unwrap_or_default();
         if limits.shared_sea && shared.is_empty() {
             issues.push("no shared water area with nearby 3x3 space".into())
         }
-        if limits
-            .max_ore_spread
-            .is_some_and(|limit| high - low > limit)
+        if !starts.is_empty()
+            && limits
+                .max_ore_spread
+                .is_some_and(|limit| high - low > limit)
         {
             issues.push(format!("ore spread {} exceeds maximum", high - low));
         }
@@ -778,7 +794,7 @@ impl Grid {
         Ok(
             json!({"ok":issues.is_empty(),"issues":issues,"warnings":self.warnings,
           "scope":"static wheel routes, four neighbors, intact low decks, occupied structures and trees blocked. No AI, simulation or mod validation.",
-          "starts":slots,"paths":paths,"routes":pairs,"routesCheckedTo":requested.max(1),
+          "starts":slots,"paths":paths,"routes":pairs,"routesCheckedTo":if starts.is_empty() { 0 } else { requested.max(1) },
           "economy":{"oreMin":low,"oreMax":high,"oreSpread":high-low,"buildableMin":min_room,"buildableMax":max_room},
           "terrain":{"cellsByLand":land,"maxLevel":level,"slopes":slopes,"bridgeCells":decks,
               "waterAreas":sizes.len()-1,"sharedSea":shared},

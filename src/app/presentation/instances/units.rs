@@ -762,6 +762,13 @@ pub(crate) fn unit_visitor<'a>(
         Option<&mut super::shp::ShpVisit<'_>>,
     ) + 'a,
 > {
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    let mesh_enabled = renderer
+        .reshade
+        .as_ref()
+        .is_some_and(|e| e.tuning().vxl_mesh);
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    let mesh_enabled = false;
     let runtime = match_state.sim_runtime.presentation()?;
     let sim = &runtime.simulation;
     let atlas = match_state.match_presentation.unit_atlas.as_ref()?;
@@ -839,6 +846,9 @@ pub(crate) fn unit_visitor<'a>(
               entity: &crate::app::presentation::frame::ObjectRecord,
               member_band: EntityDrawBand,
               shp_cargo: Option<&mut super::shp::ShpVisit<'_>>| {
+            // A carried vehicle is combined into its carrier's retained frame.
+            // Neither side may point at a transient GPU page during that capture.
+            let parent_id = entity.stable_id();
             // One object's pieces: the visited member, or the cargo a Carryall
             // draws inside its own Draw_It (`carried`).
             let mut draw = |entity: &crate::app::presentation::frame::ObjectRecord,
@@ -1232,11 +1242,64 @@ pub(crate) fn unit_visitor<'a>(
                 let body_pieces_start = pieces.len();
 
                 let mut picture_shadow_parts = LiftedShadowParts::default();
+                let (turret_facing, barrel_elevation) = match body {
+                    BodyDraw::Turret { .. } => (render_pose.turret, render_pose.barrel),
+                    _ => (render_pose.body, render_pose.barrel),
+                };
+                let pose = super::model_units::ModelUnitPose {
+                    tilt: match body {
+                        BodyDraw::Pose(tilt) => Some(tilt),
+                        _ => None,
+                    },
+                    ground: ground_pose,
+                    slope_type: stable_slope_for_key(slope_state),
+                    slope_blend: slope_blend_for_render_state(slope_state),
+                    body_facing,
+                    turret_facing: (turret_facing >> 8) as u8,
+                    barrel_pitch: crate::render::vxl_raster::voxel_facing_step_u16(
+                        barrel_elevation,
+                    ) as i8
+                        - 8,
+                    turret_offset: model.turret_offset,
+                    gun: u32::try_from(turret_index).ok(),
+                };
+                let mesh_gun = object_draws_turret_parts(model_object, turret_index)
+                    .then(|| usize::try_from(turret_index).ok())
+                    .flatten();
+                // Resolve the complete vehicle before choosing a classic VXL arm.
+                // SHP, explicit 3D models and HD picture replacements keep their own paths.
+                // Translucent hulls need the classic silhouette cutout. An
+                // opaque mesh can cover the untouched stencil directly.
+                let needs_capture = match_state.ui_modules.as_ref().is_some_and(|ui| {
+                    ui.captures.needs_retained(parent_id)
+                        || (carried.is_some() && ui.captures.needs_retained(entity.stable_id()))
+                });
+                let mesh = if mesh_enabled
+                    && declared_model.is_none()
+                    && body_picture.is_none()
+                    && crate::render::vehicle_mesh::opaque_frame(
+                        draw_state.fx_params[0],
+                        entity.local_look().model_frame.map(|frame| frame.alpha),
+                        needs_capture,
+                    ) {
+                    rules
+                        .zip(process_assets.manager())
+                        .and_then(|(rules, assets)| {
+                            renderer.unit_frame.poses().borrow_mut().vehicles.request(
+                                rules,
+                                assets,
+                                type_str,
+                                mesh_gun,
+                                [anim_frame, turret_frame, anim_frame],
+                                match_state.input.zoom_level
+                                    * renderer.frame_scale(&frontend.screen),
+                                |half| super::model_units::pose_matrices(half, &pose),
+                            )
+                        })
+                } else {
+                    None
+                };
                 if let Some(declared) = declared_model {
-                    let (turret_facing, barrel_elevation) = match body {
-                        BodyDraw::Turret { .. } => (render_pose.turret, render_pose.barrel),
-                        _ => (render_pose.body, render_pose.barrel),
-                    };
                     let shadow = model_shadow_draw(
                         match_state,
                         rules,
@@ -1260,23 +1323,7 @@ pub(crate) fn unit_visitor<'a>(
                             settings,
                         },
                         declared,
-                        super::model_units::ModelUnitPose {
-                            tilt: match body {
-                                BodyDraw::Pose(tilt) => Some(tilt),
-                                _ => None,
-                            },
-                            ground: ground_pose,
-                            slope_type: stable_slope_for_key(slope_state),
-                            slope_blend: slope_blend_for_render_state(slope_state),
-                            body_facing,
-                            turret_facing: (turret_facing >> 8) as u8,
-                            barrel_pitch: crate::render::vxl_raster::voxel_facing_step_u16(
-                                barrel_elevation,
-                            ) as i8
-                                - 8,
-                            turret_offset: model.turret_offset,
-                            gun: u32::try_from(turret_index).ok(),
-                        },
+                        pose,
                         super::model_units::ModelUnitDraw {
                             entity,
                             center: body_point,
@@ -1293,7 +1340,7 @@ pub(crate) fn unit_visitor<'a>(
                         pieces,
                         high_terrain,
                     );
-                } else if let BodyDraw::Pose(tilt) = body {
+                } else if let BodyDraw::Pose(tilt) = body && mesh.is_none() {
                     let key = UnitSpriteKey {
                         type_id: type_str.into(),
                         turret_index,
@@ -1350,14 +1397,9 @@ pub(crate) fn unit_visitor<'a>(
                         draw_state,
                         high_terrain,
                     );
-                } else if ground_pose.is_some() || matches!(body, BodyDraw::Turret { .. }) {
-                    let (turret_facing, barrel_elevation) = match body {
-                        BodyDraw::Turret {
-                            turret: _,
-                            barrel_elevation: _,
-                        } => (render_pose.turret, render_pose.barrel),
-                        _ => (render_pose.body, render_pose.barrel),
-                    };
+                } else if mesh.is_none()
+                    && (ground_pose.is_some() || matches!(body, BodyDraw::Turret { .. }))
+                {
                     // Turret unit: emit body, turret, and barrel as separate sprites.
                     let gun_step = crate::render::vxl_raster::voxel_facing_step_u16(turret_facing);
                     let pictures =
@@ -1423,21 +1465,28 @@ pub(crate) fn unit_visitor<'a>(
                         crate::render::voxel_image_cache::VoxelCache::Body,
                         key.clone(),
                     );
+                    let part = mesh.map(|entry| VoxelPartDraw {
+                        entry,
+                        source: UnitTextureSource::Pose(entry.page),
+                        bit_blit: entity.category() != EntityCategory::Aircraft,
+                    }).or_else(|| {
+                        voxel_part_entry(
+                            renderer.unit_frame.poses(),
+                            match_state,
+                            rules,
+                            process_assets,
+                            atlas,
+                            drawer,
+                            Some(image),
+                            &key,
+                            None,
+                        )
+                    });
                     if let Some(VoxelPartDraw {
                         entry,
                         source: texture_source,
                         bit_blit,
-                    }) = voxel_part_entry(
-                        renderer.unit_frame.poses(),
-                        match_state,
-                        rules,
-                        process_assets,
-                        atlas,
-                        drawer,
-                        Some(image),
-                        &key,
-                        None,
-                    ) {
+                    }) = part {
                         let depth_y: f32 =
                             center_y + entry.offset_y + entry.pixel_size[1] + dock_depth_y_offset;
                         let depth: f32 = body_sort_depth(
@@ -1454,30 +1503,34 @@ pub(crate) fn unit_visitor<'a>(
                             true,
                             Some(geometry.depth_xyz),
                         ) as f32;
-                        let ground_shadow = prepare_ground_unit_shadow(
-                            renderer.unit_frame.poses(),
-                            match_state.match_presentation.voxel_images.borrow().flushes(),
-                            atlas,
-                            entity,
-                            type_str,
-                            body_facing,
-                            shadow_slope,
-                            no_shadow,
-                            slope_state,
-                            band,
-                            [(
-                                entry,
-                                texture_source,
-                                [body_point[0] - center_x, body_point[1] - center_y],
-                            )],
-                        );
-                        if matches!(ground_shadow, Some(GroundUnitShadow::UnmaskedFallback)) {
+                        let ground_shadow = if mesh.is_some() {
+                            Some(GroundUnitShadow::MeshUnderlay)
+                        } else {
+                            prepare_ground_unit_shadow(
+                                renderer.unit_frame.poses(),
+                                match_state.match_presentation.voxel_images.borrow().flushes(),
+                                atlas,
+                                entity,
+                                type_str,
+                                body_facing,
+                                shadow_slope,
+                                no_shadow,
+                                slope_state,
+                                band,
+                                [(
+                                    entry,
+                                    texture_source,
+                                    [body_point[0] - center_x, body_point[1] - center_y],
+                                )],
+                            )
+                        };
+                        if let Some(shadow @ (GroundUnitShadow::MeshUnderlay | GroundUnitShadow::UnmaskedFallback)) = ground_shadow {
                             emit_unit_shadow_sprite(
                                 &match_state.match_presentation,
                                 drawer,
-                                false,
+                                ground_pose.is_some(),
                                 locomotor_shadow_uncached(entity, slope_state, render_pose.angles),
-                                GroundUnitShadow::UnmaskedFallback,
+                                shadow,
                                 no_shadow,
                                 voxel_adjust,
                                 atlas,
@@ -1592,6 +1645,7 @@ pub(crate) fn unit_visitor<'a>(
 
                 // A declared model draws its own shadow (`model_units`).
                 if declared_model.is_none() && pieces.len() > body_pieces_start {
+                    let before_lifted = pieces.len();
                     emit_lifted_unit_shadow(
                         renderer.unit_frame.poses(),
                         match_state,
@@ -1609,7 +1663,13 @@ pub(crate) fn unit_visitor<'a>(
                         pieces,
                         high_terrain,
                         picture_shadow_parts,
+                        mesh.is_some(),
                     );
+                    if mesh.is_some() && pieces.len() > before_lifted {
+                        // Lifted shadows cannot CPU-mask a GPU-only mesh. Paint underneath.
+                        let lifted_count = pieces.len() - before_lifted;
+                        pieces[body_pieces_start..].rotate_right(lifted_count);
+                    }
                 }
 
                 // Keep only recently visible poses. A death event may arrive
@@ -2648,7 +2708,20 @@ fn voxel_part_entry(
 enum GroundUnitShadow {
     Retained,
     PoseMasked(UnitSpriteEntry),
+    /// Frame zero is the native ShadowIndex/slope stencil before a CPU
+    /// silhouette is punched into the separate retained entry.
+    MeshUnderlay,
     UnmaskedFallback,
+}
+
+impl GroundUnitShadow {
+    fn lookup_key(self, key: UnitSpriteKey) -> UnitSpriteKey {
+        match self {
+            Self::MeshUnderlay | Self::PoseMasked(_) => key,
+            Self::Retained => shadow_lookup_key(key, true),
+            Self::UnmaskedFallback => shadow_lookup_key(key, false),
+        }
+    }
 }
 
 /// Prepare the body-masked ground-unit shadow for `entity` from its emitted
@@ -2875,10 +2948,10 @@ fn emit_unit_shadow_sprite(
         slope_type: shadow_slope,
         barrel_pitch: 0,
     };
-    let lookup_key = shadow_lookup_key(key.clone(), matches!(shadow, GroundUnitShadow::Retained));
+    let lookup_key = shadow.lookup_key(key.clone());
     let (drawn, entry, source) = match shadow {
         GroundUnitShadow::PoseMasked(entry) => (&key, entry, UnitTextureSource::Pose(entry.page)),
-        GroundUnitShadow::Retained | GroundUnitShadow::UnmaskedFallback => {
+        GroundUnitShadow::Retained | GroundUnitShadow::MeshUnderlay | GroundUnitShadow::UnmaskedFallback => {
             let Some((drawn, entry)) = [&lookup_key, &key]
                 .into_iter()
                 .find_map(|drawn| atlas.get(drawn).map(|entry| (drawn, entry)))
@@ -3133,6 +3206,7 @@ fn emit_lifted_unit_shadow(
     pieces: &mut Vec<ObjectPieceInstance>,
     high_terrain: crate::render::locomotor_visual::HighTerrainLift,
     picture_shadow_parts: LiftedShadowParts,
+    mesh: bool,
 ) {
     use crate::render::unit_shadow::UnitShadowMask;
     if !has_lifted_unit_shadow(entity)
@@ -3153,7 +3227,11 @@ fn emit_lifted_unit_shadow(
     else {
         return;
     };
-    let key = pose.key(type_id);
+    let mut key = pose.key(type_id);
+    if mesh {
+        // A retained mask can contain a cutout from a different turret pose.
+        key.frame = 0;
+    }
     // `0x0073C21E..0x0073C287`, `0x0073C43F..0x0073C472`: a BalloonHover or
     // Track/Wheel type keys its grounded mask apart and its low flight -1;
     // any other type (stock SCHP, SHAD, HIND, the Hover types) keeps its
@@ -3195,7 +3273,7 @@ fn emit_lifted_unit_shadow(
     let Some(entry) = atlas.get(&key).filter(|e| e.native_draw_bounds.is_some()) else {
         return;
     };
-    let (entry, source) = if pose.mask == UnitShadowMask::None {
+    let (entry, source) = if mesh || pose.mask == UnitShadowMask::None {
         (entry, UnitTextureSource::Stable(entry.page))
     } else {
         let parts = lifted_shadow_mask_parts(pieces, picture_shadow_parts, body_anchor);
@@ -4684,6 +4762,19 @@ mod tests {
         let tunnel = make(LocomotorKind::Tunnel);
         assert!(!locomotor_shadow_uncached(&tunnel, stable, level));
         assert!(!locomotor_shadow_uncached(&tunnel, transition, rocking));
+    }
+
+    #[test]
+    fn mesh_underlay_uses_native_unmasked_shadow_on_flat_and_sloped_ground() {
+        for slope_type in [0, 2, 16] {
+            let key = UnitSpriteKey {
+                type_id: "MTNK".into(), turret_index: 0, facing: 64,
+                layer: VxlLayer::Shadow, frame: 0, slope_type, barrel_pitch: 0,
+            };
+            assert_eq!(GroundUnitShadow::MeshUnderlay.lookup_key(key.clone()), key);
+            assert_ne!(GroundUnitShadow::Retained.lookup_key(key.clone()), key);
+            assert_ne!(GroundUnitShadow::UnmaskedFallback.lookup_key(key.clone()), key);
+        }
     }
 
     #[test]

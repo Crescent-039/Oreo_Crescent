@@ -27,6 +27,7 @@ pub(super) fn observe(
         .context("aircraft runtime absent")?
         .simulation;
     let mut objects = PlannedObjects::default();
+    renderer.unit_frame.poses().borrow_mut().begin_frame();
     build_unit_instances(
         platform,
         renderer,
@@ -167,6 +168,12 @@ fn raster(
     });
     let view = texture.create_view(&Default::default());
     let mut encoder = gpu.device().create_command_encoder(&Default::default());
+    renderer.unit_frame.poses().borrow_mut().encode(
+        gpu.device(),
+        gpu.queue(),
+        &renderer.batch_renderer,
+        &mut encoder,
+    );
     let pose = renderer.unit_frame.poses().borrow();
     let palette = match_presentation
         .palette_set

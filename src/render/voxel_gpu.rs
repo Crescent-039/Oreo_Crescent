@@ -620,7 +620,7 @@ fn vpl_row_count(vpl: &VplFile) -> u32 {
     vpl.num_sections.min(256)
 }
 
-fn vpl_texture(
+pub(super) fn vpl_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     vpl: Option<&VplFile>,
@@ -1027,7 +1027,7 @@ fn draw_group(
     })
 }
 
-fn depth_view(device: &wgpu::Device, [width, height]: [u32; 2]) -> wgpu::TextureView {
+pub(super) fn depth_view(device: &wgpu::Device, [width, height]: [u32; 2]) -> wgpu::TextureView {
     device
         .create_texture(&wgpu::TextureDescriptor {
             label: Some("Voxel raster store order"),

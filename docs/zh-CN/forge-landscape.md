@@ -173,7 +173,7 @@ Scars=yes
 - `map.surface` 指定 `map` 或 `spec` 之一，另传完整 `surface` 对象。`surface: null` 仅关闭材质。`map.analyze` 用 `pausedSurface` 返回暂停的有效参数。原地重复套用相同配置时，`ok` 为 `false`，`report.unchanged` 为 `true` 且 `edit` 为空，请跳过提交。源为配方、子目录或非 `.map` 文件时还需给新的 `name`。原地换肤建议同时绑定 `base` 和地图 `expected` 摘要。可用 `includeBase64: true` 获取实际地图字节。只重写地表设置段，原始正文、地块包、单位和触发器保留。
 - 使用 `project.plan` 绑定返回的 `base` 和 `edit`，用 `project.probe` 在候选上执行 `map.playability`。检查每条命令的 `ok`、`replayVerified` 和地图摘要。通过后再 `project.apply`，保留 `transaction.undo` 供 `project.undo` 使用。地图或工程变化后需重做预览。
 
-换肤和区域编辑复用严格的文本检查。带签名段、外部包含、重复受控段、未知地表标签、带 BOM、未以换行结尾或无法安全改写的地图会返回错误。读写范围和实际通行验证见[局部改图与实测](forge-cartography.md)。
+换肤和区域编辑复用严格的文本检查。带签名段、外部包含、重复受控段、未知地表标签、带 BOM、未以换行结尾或无法安全改写的地图会返回错误。`[Basic]` 中的常见空值元数据键（如 `NextScenario=`、`AltNextScenario=`）会按原字节保留。单人任务图（`MultiplayerOnly=0`/`no` 或缺省，不要求多人出生点）支持 `map.analyze` 和 `map.surface` 换肤，但区域改图与自动装饰仍限多人地图；遭遇战地图需设置 `MultiplayerOnly=1`/`yes` 以启用出生点与路线检查。读写范围和实际通行验证见[局部改图与实测](forge-cartography.md)。
 
 ### 《翡翠河谷》全流程
 
