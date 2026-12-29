@@ -5,6 +5,7 @@ use vera20k_core::map::lat::{LatConfig, SlopeFixupConfig, apply_load_recalc_swee
 
 mod features;
 mod landform;
+mod massif;
 mod relief;
 pub(super) use landform::Landform;
 
@@ -28,6 +29,14 @@ pub(super) enum Patch {
     Pave { rect: [u16; 4] },
     Hill { rect: [u16; 4], levels: u8 },
     Plateau { rect: [u16; 4], ramps: Vec<Side> },
+    Massif {
+        rect: [u16; 4],
+        #[serde(default = "massif::one")]
+        tiers: u8,
+        #[serde(default = "massif::cuts")]
+        cuts: u8,
+        passes: Vec<massif::Pass>,
+    },
     Template { at: Point, tile: u16, level: u8 },
 }
 
@@ -229,6 +238,12 @@ impl Canvas<'_> {
             Patch::Water { rect } => self.water(bounds(rect)?),
             Patch::Hill { rect, levels } => self.hill(bounds(rect)?, levels),
             Patch::Plateau { rect, ref ramps } => self.plateau(bounds(rect)?, ramps),
+            Patch::Massif {
+                rect,
+                tiers,
+                cuts,
+                ref passes,
+            } => self.massif(bounds(rect)?, tiers, cuts, passes),
             Patch::Pave { rect }
             | Patch::Green { rect }
             | Patch::Rough { rect }
@@ -417,51 +432,68 @@ impl Canvas<'_> {
             }
         }
         for side in sides {
-            let base = self.ids.slope_set_pieces;
-            ensure!(base >= 0, "theater lacks ramp caps");
-            let (x, y, slope, offsets) = match side {
-                Side::S => (
-                    cx - 1,
-                    b - 1,
-                    4,
-                    &[(cx - 4, b - 1, 0), (cx + 1, b - 1, 1)][..],
-                ),
-                Side::E => (
-                    r - 1,
-                    cy - 1,
-                    3,
-                    &[(r - 1, cy - 4, 3), (r - 1, cy + 1, 2)][..],
-                ),
-                Side::N => (
-                    cx - 1,
-                    t - 2,
-                    2,
-                    &[(cx - 4, t - 2, 4), (cx + 1, t - 2, 5), (cx + 2, t, 6)][..],
-                ),
-                Side::W => (
-                    l - 2,
-                    cy - 1,
-                    1,
-                    &[(l - 2, cy - 4, 7), (l - 2, cy + 1, 8), (l, cy + 2, 9)][..],
-                ),
+            let center = if matches!(side, Side::N | Side::S) {
+                cx
+            } else {
+                cy
             };
-            for &(u, v, offset) in offsets {
-                self.stamp(u, v, base + offset, 0)?;
-            }
-            for step in 0..4 {
-                for lane in 0..2 {
-                    let (dx, dy) = if matches!(side, Side::N | Side::S) {
-                        (lane, step)
-                    } else {
-                        (step, lane)
-                    };
-                    let z = if matches!(side, Side::S | Side::E) {
-                        3 - step
-                    } else {
-                        step
-                    };
-                    self.slope(x + dx, y + dy, slope, z as u8)?;
-                }
+            self.open_pass([l, t, r, b], side, center - 1, center + 1, 0)?;
+        }
+        Ok(())
+    }
+
+    fn open_pass(
+        &mut self,
+        [l, t, r, b]: [i32; 4],
+        side: Side,
+        first: i32,
+        end: i32,
+        level: u8,
+    ) -> Result<()> {
+        let base = self.ids.slope_set_pieces;
+        ensure!(base >= 0, "theater lacks ramp caps");
+        let (x, y, slope, offsets) = match side {
+            Side::S => (
+                first,
+                b - 1,
+                4,
+                &[(first - 3, b - 1, 0), (end, b - 1, 1)][..],
+            ),
+            Side::E => (
+                r - 1,
+                first,
+                3,
+                &[(r - 1, first - 3, 3), (r - 1, end, 2)][..],
+            ),
+            Side::N => (
+                first,
+                t - 2,
+                2,
+                &[(first - 3, t - 2, 4), (end, t - 2, 5), (end + 1, t, 6)][..],
+            ),
+            Side::W => (
+                l - 2,
+                first,
+                1,
+                &[(l - 2, first - 3, 7), (l - 2, end, 8), (l, end + 1, 9)][..],
+            ),
+        };
+        for &(u, v, offset) in offsets {
+            self.stamp(u, v, base + offset, level)?;
+        }
+        for step in 0..4 {
+            for lane in 0..end - first {
+                let (dx, dy) = if matches!(side, Side::N | Side::S) {
+                    (lane, step)
+                } else {
+                    (step, lane)
+                };
+                let z = if matches!(side, Side::S | Side::E) {
+                    3 - step
+                } else {
+                    step
+                };
+                self.slope(x + dx, y + dy, slope, level + z as u8)?;
             }
         }
         Ok(())

@@ -11,6 +11,7 @@ pub struct Landform {
     pub erosion: u8,
     pub base_radius: u8,
     pub cliffs: u8,
+    pub cuts: u8,
     pub river: Option<Channel>,
     pub(super) features: Vec<features::Feature>,
     pub trees: u16,
@@ -26,6 +27,7 @@ impl Default for Landform {
             erosion: 8,
             base_radius: 13,
             cliffs: 1,
+            cuts: 0,
             river: None,
             features: Vec::new(),
             trees: 96,
@@ -68,8 +70,8 @@ impl Landform {
             "landform height 0..8, wavelength 12..80, erosion 0..24"
         );
         ensure!(
-            (8..=16).contains(&self.base_radius) && self.cliffs <= 8,
-            "landform baseRadius 8..16, cliffs 0..8"
+            (8..=16).contains(&self.base_radius) && self.cliffs <= 8 && self.cuts <= 8,
+            "landform baseRadius 8..16, cliffs 0..8, cuts 0..8"
         );
         ensure!(
             self.trees <= 512 && self.rocks <= 256 && (1..=8).contains(&self.spacing),
@@ -253,7 +255,7 @@ impl Canvas<'_> {
                 }
             }
         }
-        self.scarps(&mut open, w, form.cliffs)?;
+        self.scarps(&mut open, w, form.cliffs, form.cuts)?;
         let heights = relief::sculpt(w, &open, form, self.seed, &features.data);
         self.op += 1;
         let candidates = [self.ids.rough, self.ids.green, self.ids.sand].map(|id| {
@@ -301,7 +303,7 @@ impl Canvas<'_> {
         Ok(())
     }
 
-    fn scarps(&mut self, open: &mut [bool], w: usize, count: u8) -> Result<()> {
+    fn scarps(&mut self, open: &mut [bool], w: usize, count: u8, cuts: u8) -> Result<()> {
         if count == 0 {
             return Ok(());
         }
@@ -317,8 +319,11 @@ impl Canvas<'_> {
                     continue;
                 }
                 let q = relief::key(x as i32, y as i32, self.seed ^ 0x50cc);
-                let a = 20 + (q % 6) as usize;
-                let b = 20 + (q / 6 % 6) as usize;
+                let (a, b) = if cuts == 0 {
+                    (20 + (q % 6) as usize, 20 + (q / 6 % 6) as usize)
+                } else {
+                    (28 + (q % 23) as usize, 27 + (q / 23 % 15) as usize)
+                };
                 if x <= a || y <= b {
                     continue;
                 }
@@ -341,10 +346,21 @@ impl Canvas<'_> {
             } else {
                 [Side::N, Side::S]
             };
-            self.plateau(
-                [l as i32 + 4, t as i32 + 4, r as i32 - 4, b as i32 - 4],
-                &ramps,
-            )?;
+            let rect = [l as i32 + 4, t as i32 + 4, r as i32 - 4, b as i32 - 4];
+            if cuts == 0 {
+                self.plateau(rect, &ramps)?;
+            } else {
+                let passes = ramps.map(|side| massif::Pass {
+                    side,
+                    lanes: if matches!(side, Side::N | Side::E) {
+                        2
+                    } else {
+                        3 + (q % 2) as u8
+                    },
+                    shift: 0,
+                });
+                self.massif(rect, 1, cuts, &passes)?;
+            }
             for y in t..=b {
                 open[y * w + l..=y * w + r].fill(false);
             }

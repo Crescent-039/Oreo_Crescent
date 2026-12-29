@@ -606,3 +606,52 @@ fn studio_accepts_interior_up_to_the_extended_diamond() {
         .map_size();
     assert_eq!(w + h, 1024);
 }
+
+#[test]
+#[ignore = "needs stock digital game data via OREO_FORGE_TEST_DATA"]
+fn massif_uses_real_cliff_subtiles_and_graded_openings() -> Result<()> {
+    let path =
+        PathBuf::from(std::env::var_os("OREO_FORGE_TEST_DATA").context("missing stock data")?);
+    let mut spec = json!({"version":1,"name":"Uplands","theater":"TEMPERATE","size":[144,144],"seed":433,
+        "players":2,"starts":[[86,152],[215,152]],"homeOre":false,
+        "terrain":[{"kind":"massif","rect":[112,112,80,80],"cuts":4,"tiers":3,
+        "passes":[{"side":"W","lanes":4},{"side":"S","lanes":1},{"side":"N","lanes":2},{"side":"E","lanes":5}]}]});
+    let (raw, report) = generate_with_data(&spec, Some(&path))?;
+    assert_eq!(report["ok"], true);
+    let map = MapFile::from_bytes(&raw)?;
+    let stock = Catalog::open(&path, "TEMPERATE")?;
+    let cells = map
+        .cells
+        .iter()
+        .map(|c| ((i32::from(c.rx), i32::from(c.ry)), c))
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(cells[&(152, 152)].z, 12);
+    for (x, y, dx, dy, n, tilt) in [
+        (110, 150, 1, 0, 4, 1),
+        (151, 110, 0, 1, 2, 2),
+        (193, 149, -1, 0, 5, 3),
+        (151, 193, 0, -1, 1, 4),
+    ] {
+        for lane in 0..n {
+            for step in 0..4 {
+                let pos = (
+                    x + dx * step + i32::from(dy != 0) * lane,
+                    y + dy * step + i32::from(dx != 0) * lane,
+                );
+                let c = cells[&pos];
+                assert_eq!(
+                    (i32::from(c.z), stock.terrain(c)?.1),
+                    (step, tilt),
+                    "{pos:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(generate_with_data(&spec, Some(&path))?.0, raw);
+    spec["terrain"][0]["passes"][0]["lanes"] = json!(7);
+    assert!(generate_with_data(&spec, Some(&path)).is_err());
+    spec["terrain"][0]["passes"][0]["lanes"] = json!(3);
+    spec["terrain"][0]["rect"] = json!([112, 112, 38, 38]);
+    assert!(generate_with_data(&spec, Some(&path)).is_err());
+    Ok(())
+}
