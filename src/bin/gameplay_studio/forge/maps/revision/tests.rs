@@ -320,15 +320,22 @@ fn single_player_campaign_maps_analyze_and_reskin_without_multiplayer_starts() -
     assert_eq!(absent_rep["ok"], true);
     assert_eq!(absent_rep["players"], 0);
     assert!(
-        absent_rep["warnings"]
-            .as_array()
-            .is_some_and(|w| w.iter().any(|v| v.as_str().is_some_and(|s| s.contains("MultiplayerOnly is absent"))))
+        absent_rep["assumedCampaign"] == true
+            && absent_rep["warnings"]
+                .as_array()
+                .is_some_and(|w| w.iter().any(|v| v
+                    .as_str()
+                    .is_some_and(|s| s.contains("MultiplayerOnly is absent"))))
     );
 
     // Structure footprint overrides are allowed for surface-only edits on multiplayer maps,
     // while regional edits still refuse them.
     let mut mp_override = base.clone();
     mp_override.push_str("\n[GAPOWR]\nImage=CUSTOMPWR\n");
+    assert_eq!(
+        analyze(mp_override.as_bytes())?["approximateFootprints"],
+        true
+    );
     let mp_override_img = image_with(mp_override.into_bytes())?;
     assert_eq!(
         existing(&mp_override_img, json!({"surface":{"biome":"meadow"}}), "surface")?.report["ok"],
@@ -412,5 +419,25 @@ fn empty_basic_metadata_entries_survive_surface_and_regional_edits() -> Result<(
     ] {
         assert!(physical::Source::parse(bad.as_bytes()).is_err(), "{bad}");
     }
+    Ok(())
+}
+
+#[test]
+fn surface_respects_full_skirmish_lobby_capacity() -> Result<()> {
+    let base = String::from_utf8(generate(&example())?.0)?;
+    let options = json!({"surface":{"biome":"meadow"}});
+    // A zero waypoint occupies a lobby slot but does not decode to a playable start.
+    for slot in ["2=0", "3=49050"] {
+        let map = base.replace("1=49074\n", &format!("1=49074\n{slot}\n"));
+        assert_ne!(map, base);
+        assert!(analyze(map.as_bytes()).is_err());
+        assert!(existing(&image_with(map.into_bytes())?, options.clone(), "surface").is_err());
+    }
+    let unused = base.replace("1=49074\n", "1=49074\n2=-1\n");
+    assert_eq!(analyze(unused.as_bytes())?["players"], 2);
+    assert_eq!(
+        existing(&image_with(unused.into_bytes())?, options, "surface")?.report["players"],
+        2
+    );
     Ok(())
 }

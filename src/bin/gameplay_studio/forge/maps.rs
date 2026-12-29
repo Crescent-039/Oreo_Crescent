@@ -371,12 +371,16 @@ fn inspect(map: &MapFile, stock: Option<&Catalog>, limits: &Limits, bytes: &[u8]
     let multiplayer = is_multiplayer_map(map);
     let starts = if multiplayer {
         let cap = skirmish_player_capacity(&map.ini);
-        let points = multiplayer_start_waypoints_for_capacity(&map.waypoints, cap);
+        // The lobby ignores -1 but counts zero. The waypoint decoder
+        // drops zero and wraps -1 to a coordinate. Validate the actual
+        // slots promised by the lobby before reading their positions.
+        let slots = map.ini.section_or_empty("Waypoints");
         ensure!(
-            (2..=30).contains(&points.len()),
-            "expected 2..30 start waypoints"
+            (2..=30).contains(&cap)
+                && (0..cap).all(|i| slots.read_int(&i.to_string(), 0) > 0),
+            "expected 2..30 consecutive start waypoints matching lobby capacity {cap}"
         );
-        start_list(map, points.len() as u8)?
+        start_list(map, cap as u8)?
     } else {
         Vec::new()
     };
@@ -392,6 +396,19 @@ fn inspect(map: &MapFile, stock: Option<&Catalog>, limits: &Limits, bytes: &[u8]
         warnings.push(json!(
             "MultiplayerOnly is absent; treating map as single-player and skipping start-waypoint checks."
         ));
+        report["assumedCampaign"] = json!(true);
+    }
+    if map.entities.iter().any(|entity| {
+        entity.category == EntityCategory::Structure
+            && map.ini.section(&entity.type_id).is_some_and(|section| {
+                section.is_present("Image") || section.is_present("Foundation")
+            })
+    }) && let Some(warnings) = report["warnings"].as_array_mut()
+    {
+        warnings.push(json!(
+            "Map overrides building art or foundations. Static routes use catalog footprints. Check clearance in play."
+        ));
+        report["approximateFootprints"] = json!(true);
     }
     report["theater"] = json!(map.header.theater);
     if let Some(style) = Surface::parse(&map.ini).map_err(|e| anyhow!("surface: {e}"))? {

@@ -367,6 +367,12 @@ impl Desk {
                 "安全落点不足会拒绝整次修改。",
             );
         }
+        if a["assumedCampaign"] == true {
+            p.body("地图缺少 MultiplayerOnly，已按单人任务跳过出生点检查。多人地图请在 [Basic] 中设置 MultiplayerOnly=yes 后重新检查。");
+        }
+        if a["approximateFootprints"] == true {
+            p.body("地图覆盖了建筑图像或地基。通路检查使用目录中的占地，请在试玩时确认建筑周围能否通过。");
+        }
         if a["ok"] != true {
             p.body(&problem(a));
         }
