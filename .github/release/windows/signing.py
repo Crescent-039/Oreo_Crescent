@@ -36,7 +36,9 @@ PACKAGE_RESOURCES = {
 PACKAGE_FOLDERS = {LANGUAGES, *PACKAGE_RESOURCES, "RenderAssets", "RenderFilters"}
 DEPTH_DIR = "RenderAssets/BuildingDepth"
 TEXTURE_DIR = "RenderAssets/reshade-shaders/Textures"
+WEATHER_DIR = "RenderAssets/Weather"
 CORE_DIR = "RenderFilters/Core"
+ASSET_SUBDIRECTORIES = (DEPTH_DIR, TEXTURE_DIR, WEATHER_DIR, CORE_DIR)
 LANGUAGE_FILE = re.compile(
     r"vera20k\.[A-Za-z0-9-]+\.(?:ini|subtitles\.txt|cameos)|NotoSans[A-Za-z]+-[A-Za-z]+\.(?:ttf|otf)")
 UNINSTALLER_NAME = re.compile(r"uninst-7\.1\.0-[0-9a-f]{10}\.e(?:32|64)", re.IGNORECASE)
@@ -73,11 +75,12 @@ def package_files(directory, expected):
     # Use the checked-out release recipe, never a manifest supplied by the payload.
     manifest = json.loads((SCRIPT.parents[3] / "RenderAssets.json").read_bytes())
     assets = manifest["runtime"]
-    regular_files(directory / "RenderAssets", {"DefaultPreset.ini"}, {"BuildingDepth", "reshade-shaders"})
+    regular_files(directory / "RenderAssets", {"DefaultPreset.ini"}, {"BuildingDepth", "reshade-shaders", "Weather"})
     regular_files(directory / "RenderAssets/reshade-shaders", set(), {"Textures"})
     for folder, pattern, subdirs in (
         (DEPTH_DIR, r"[A-Z0-9_-]+[.]png", set()),
         (TEXTURE_DIR, r"[\w-]+[.](?:jpg|png)", set()),
+        (WEATHER_DIR, r"(?:wind|rain|snow|dust|surf|thunder)[.]wav", set()),
         ("RenderFilters", r"[\w-]+[.]wgsl", {"Core"}),
         (CORE_DIR, r"[\w-]+[.]wgsl", set()),
     ):
@@ -204,7 +207,7 @@ def prepare(package, staging, version, build, name, iscc):
     staging.mkdir(parents=True, exist_ok=False)
     for folder in PACKAGE_FOLDERS:
         (staging / folder).mkdir()
-    for folder in (DEPTH_DIR, TEXTURE_DIR, CORE_DIR):
+    for folder in ASSET_SUBDIRECTORIES:
         (staging / folder).mkdir(parents=True)
     for filename in sorted(contents):
         shutil.copyfile(package / filename, staging / filename)
@@ -332,7 +335,7 @@ def package_signed(payload, original_payload, output, iscc, fingerprint):
         cache.mkdir()
         for folder in PACKAGE_FOLDERS:
             (package / folder).mkdir()
-        for folder in (DEPTH_DIR, TEXTURE_DIR, CORE_DIR):
+        for folder in ASSET_SUBDIRECTORIES:
             (package / folder).mkdir(parents=True)
         for filename in sorted(set(manifest["files"]) - {"uninstaller.exe"}):
             shutil.copyfile(payload / filename, package / filename)

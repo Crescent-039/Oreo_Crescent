@@ -34,3 +34,7 @@ cp "$source"/../RenderFilters/Core/*.wgsl "$1/RenderFilters/Core/"
 cp "$source"/../RenderAssets/DefaultPreset.ini "$1/RenderAssets/"
 cp "$source"/../RenderAssets/reshade-shaders/Textures/{4141-normal.jpg,cloud_map.jpg,sky.png} \
   "$1/RenderAssets/reshade-shaders/Textures/"
+
+# Only the runtime mix, never masters or user-provided audio.
+mkdir -p "$1/RenderAssets/Weather"
+cp "$source"/../RenderAssets/Weather/{wind,rain,snow,dust,surf,thunder}.wav "$1/RenderAssets/Weather/"
