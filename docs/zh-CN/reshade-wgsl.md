@@ -30,6 +30,8 @@ $env:VERA20K_RESHADE = '1'
 
 ## 自定义着色器
 
+可以在片元入口用 `vera_weather_at(input.position.xy)` 读取所在格子的风、降水、雾和地表积累。见[动态天气与 WGSL 接口](dynamic-weather.md)。天气独立绘制，仍可选择一个其他滤镜。
+
 Windows、Linux 和 macOS 桌面版在未暂停的对局中按 Ctrl+Shift+F7 打开渲染调节，选择“WGSL 滤镜”后进入“滤镜参数”。即使构建使用了 `--no-default-features`，也可以调节和保存滤镜，无需启用开发者叠加层。要调节昼夜，请从面板选择 `LiveBuildingLight.wgsl`。点击滑块右侧的数值可直接输入，百分比输入 `85` 即为 85%，角度可输入负数。按 Enter 或点击别处确认，Esc 取消，Tab 和 Shift+Tab 确认并切换到下一项或上一项。数值按参数范围和步长调整。
 
 确认输入、松开滑块或恢复默认值时，游戏自动记住该文件的参数，包括饱和度、色相和亮度。关闭、切换或重启后，再选同名文件即可恢复。不同滤镜的同名参数互相独立。

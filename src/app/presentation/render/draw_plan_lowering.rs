@@ -161,6 +161,8 @@ impl Extend<ObjectPieceInstance> for PieceSink<'_> {
 #[derive(Default)]
 pub(crate) struct PlannedObjects {
     pub(crate) collect_shatter_poses: bool,
+    pub(crate) collect_glb_poses: bool,
+    pub(crate) glb_poses: Vec<(u64,crate::app::presentation::instances::glb_shatter::Pose)>,
     pub(crate) collect_visual_owners: bool,
     /// Optional local lamp, admitted and sorted with its visible vehicle.
     pub(crate) headlight: Option<(u64, crate::render::combat_light::CombatLightDrawRecord)>,
@@ -216,6 +218,16 @@ impl PlannedObjects {
                     }
                 }
                 span.end = next;
+            }
+        }
+    }
+
+    /// Suppress a crashing hull only after its replacement pieces were admitted.
+    pub(crate) fn replace_crashing_body(&mut self, id: u64) {
+        for object in &mut self.objects {
+            if object.parent.id == id
+                && let ParentSprites::Object(span) = &mut object.sprites {
+                span.end = span.start;
             }
         }
     }

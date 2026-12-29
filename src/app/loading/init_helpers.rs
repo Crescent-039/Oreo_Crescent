@@ -733,6 +733,7 @@ pub(crate) fn finish_presentation_assets(
     lighting_config: &crate::map::lighting::LightingConfig,
     detail_level: u32,
     tile_atlas: Option<TileAtlas>,
+    weather: Option<crate::map::climate::Plan>,
     manifest: PresentationManifest,
     overlays: crate::app::frontend::skirmish::OverlayPresentationAssets,
     house_color_map: HouseColorMap,
@@ -876,6 +877,7 @@ pub(crate) fn finish_presentation_assets(
         detail_level,
     );
     Ok(crate::app::loading::init::PresentationLoadAssets {
+        weather,
         tile_atlas,
         building_zshape,
         unit_atlas: manifest.unit_atlas,

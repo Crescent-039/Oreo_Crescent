@@ -3,6 +3,7 @@
 
 pub(super) mod quality;
 mod story;
+mod weather;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -30,6 +31,13 @@ fn shader_source(body: &str) -> String {
     format!("{COMMON_SHADER}\n{body}")
 }
 
+fn custom_fragment(source: &str) -> String {
+    format!("{}\n{}\n{}\n{source}",
+        include_str!("reshade_filter.wgsl"),
+        include_str!("climate_field.wgsl"),
+        include_str!("reshade_environment.wgsl"))
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct Quad {
@@ -50,6 +58,7 @@ struct Frame {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct FilterUniforms {
+    custom: bool,
     speed: f32,
     extra_arg: f32,
     color: ColorAdjustment,
@@ -73,6 +82,7 @@ pub(crate) struct Tuning {
     pub(crate) bloom: f32,
     pub(crate) vxl_surface: bool,
     pub(crate) vxl_mesh: bool,
+    pub(crate) weather: super::climate::Controls,
 }
 
 const PRESET_NAME: &str = "oreo-render-preset.json";
@@ -113,6 +123,8 @@ struct RenderPreset {
     vxl_surface: bool,
     #[serde(default)]
     vxl_mesh: bool,
+    #[serde(default)]
+    weather: super::climate::Controls,
     #[serde(default = "default_bloom")]
     bloom: f32,
     water: f32,
@@ -214,6 +226,7 @@ impl RenderPreset {
     fn apply(self, tuning: &mut Tuning) {
         tuning.vxl_surface = self.vxl_surface;
         tuning.vxl_mesh = self.vxl_mesh && !self.vxl_surface;
+        tuning.weather = self.weather.checked();
         tuning.bloom = self.bloom.clamp(0.0, 2.0);
         tuning.water = self.water.clamp(0.0, 2.0);
         tuning.water_speed = self.water_speed.clamp(0.0, 3.0);
@@ -315,7 +328,7 @@ impl CustomFilter {
         let mut values = self.saved.clone();
         values.extend(self.options.values());
         let options = ShaderOptions::read(source, &values)?;
-        let fragment = format!("{}\n{source}", include_str!("reshade_filter.wgsl"));
+        let fragment = custom_fragment(source);
         let pipeline = create_pipeline(device, format, layout, vertex, &fragment, "main")
             .with_context(|| format!("Validate WGSL {}", path.display()))?;
         self.pipeline = Some(pipeline);
@@ -329,14 +342,10 @@ impl CustomFilter {
     }
 }
 
-fn pipeline_parts(device: &wgpu::Device) -> (
-    wgpu::BindGroupLayout,
-    wgpu::PipelineLayout,
-    wgpu::ShaderModule,
-) {
-    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("ReShade"),
-        entries: &[
+fn frame_layout(device: &wgpu::Device, custom: bool) -> wgpu::BindGroupLayout {
+    // Only external filters receive the climate buffer. All other pipelines
+    // keep their original layout including the native water and light passes.
+    let entries = [
             wgpu::BindGroupLayoutEntry {
                 binding: 0,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -363,8 +372,29 @@ fn pipeline_parts(device: &wgpu::Device) -> (
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             },
-        ],
-    });
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(size_of::<super::climate::Field>() as u64),
+                },
+                count: None,
+            },
+    ];
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("ReShade"),
+        entries: &entries[..if custom { 4 } else { 3 }],
+    })
+}
+
+fn pipeline_parts(device: &wgpu::Device) -> (
+    wgpu::BindGroupLayout,
+    wgpu::PipelineLayout,
+    wgpu::ShaderModule,
+) {
+    let layout = frame_layout(device, false);
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("ReShade"),
         bind_group_layouts: &[Some(&layout)],
@@ -380,6 +410,9 @@ fn pipeline_parts(device: &wgpu::Device) -> (
 pub(crate) struct Effects {
     quality: quality::Quality,
     story: story::StoryFx,
+    atmosphere: weather::Atmosphere,
+    filter_frame: wgpu::BindGroupLayout,
+    clear_field: wgpu::Buffer,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     scratch: RefCell<Option<wgpu::Texture>>,
@@ -409,6 +442,8 @@ pub(crate) enum Stage {
     Laser,
     Custom,
     Cloud,
+    Ground,
+    Atmosphere,
 }
 
 impl Effects {
@@ -454,6 +489,7 @@ impl Effects {
         let preset = RenderPreset {
             vxl_surface: tuning.vxl_surface,
             vxl_mesh: tuning.vxl_mesh,
+            weather: tuning.weather.checked(),
             bloom: tuning.bloom,
             water: tuning.water,
             water_speed: tuning.water_speed,
@@ -591,9 +627,10 @@ impl Effects {
         };
         let water_mask = WaterMask::new(gpu);
         let live = super::live_light::LivePlane::new(gpu, directory)?;
+        let filter_frame = frame_layout(device, true);
         let custom_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Oreo WGSL filters"),
-            bind_group_layouts: &[Some(&layout), Some(water_mask.layout()), Some(batch.camera_bind_group_layout()), Some(&live.layout)],
+            bind_group_layouts: &[Some(&filter_frame), Some(water_mask.layout()), Some(batch.camera_bind_group_layout()), Some(&live.layout)],
             immediate_size: 0,
         });
         let water = (preset || preview)
@@ -648,6 +685,7 @@ impl Effects {
         let tuning = Tuning {
             vxl_surface: false,
             vxl_mesh: false,
+            weather: Default::default(),
             water: if preset && water.is_some() { 1.0 } else { 0.0 },
             water_speed: 1.0,
             water_threshold: default_water_threshold(),
@@ -673,6 +711,13 @@ impl Effects {
             sampler,
             scratch: RefCell::new(None),
             story: Default::default(),
+            atmosphere: Default::default(),
+            filter_frame,
+            clear_field: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("No local weather"),
+                contents: bytemuck::bytes_of(&super::climate::Field::default()),
+                usage: wgpu::BufferUsages::UNIFORM,
+            }),
             water,
             water_mask,
             laser,
@@ -722,7 +767,7 @@ impl Effects {
     }
 
     pub(crate) fn custom_uses_elevation(&self) -> bool {
-        self.selected()
+        self.weather_active() || self.selected()
             .is_some_and(|filter| filter.pipeline.is_some() && filter.options.elevation)
     }
 
@@ -791,8 +836,9 @@ impl Effects {
     }
 
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-    pub(crate) fn reload_wgsl(&mut self, gpu: &GpuContext) -> Result<bool> {
-        let Some(filter) = &mut self.custom else { return Ok(false) };
+    pub(crate) fn reload_wgsl(&mut self, gpu: &GpuContext, batch: &BatchRenderer, dir: Option<&Path>) -> Result<bool> {
+        let reloaded = self.reload_weather(gpu, batch, dir)?;
+        let Some(filter) = &mut self.custom else { return Ok(reloaded) };
         filter.reload(gpu.device(), gpu.surface_format(), &self.custom_layout, &self.custom_vertex)?;
         Ok(true)
     }
@@ -867,6 +913,7 @@ impl Effects {
         }
         quad.params[2..].copy_from_slice(&times);
         let uniforms = FilterUniforms {
+            custom: true,
             speed,
             extra_arg: parameters.get(6).map_or(0.0, |parameter| parameter.value),
             color: filter.options.color_adjustment(),
@@ -910,9 +957,10 @@ impl Effects {
             );
             self.enabled(Stage::Custom)
         };
-        if self.cloud.is_some() && self.tuning.cloud > 0.0 {
+        let tuning = self.weather_tuning();
+        if self.cloud.is_some() && tuning.cloud > 0.0 {
             let mut quad = custom_quad(viewport);
-            quad.params = [self.tuning.cloud, self.tuning.cloud_speed, 0.0, 0.0];
+            quad.params = [tuning.cloud, tuning.cloud_speed, 0.0, 0.0];
             self.encode(Stage::Cloud, gpu, encoder, target, viewport, camera, seconds, &[quad], None);
         }
         if self.needs_model_surfaces(!emitters.is_empty()) {
@@ -935,7 +983,7 @@ impl Effects {
         let group = self.frame_group(device, &scratch, viewport, camera, seconds, false, FilterUniforms::default());
         let live = &self.live.data;
         qgr.encode(
-            gpu, encoder, target, &scratch, &group, viewport, atlas, emitters, self.tuning,
+            gpu, encoder, target, &scratch, &group, viewport, atlas, emitters, tuning,
             batch, &live.normals, &live.group, custom,
         );
     }
@@ -946,6 +994,7 @@ impl Effects {
             Stage::Grade => self.story.grade.as_ref(),
             Stage::Custom => self.selected()?.pipeline.as_ref(),
             Stage::Cloud => self.cloud.as_ref(),
+            Stage::Ground | Stage::Atmosphere => self.atmosphere.pipeline(stage),
         }
     }
 
@@ -959,6 +1008,10 @@ impl Effects {
         mask: Option<&wgpu::BindGroup>,
         seconds: f32,
     ) {
+        if self.weather_active() {
+            self.encode_weather(Stage::Atmosphere, gpu, encoder, target.texture(), viewport, batch, mask);
+            return;
+        }
         let tuning = self.effective_snow();
         if let Some(snow) = &mut self.snow {
             snow.encode(
@@ -1039,7 +1092,11 @@ impl Effects {
         if let Some((water, shroud, _, _)) = custom_groups {
             pass.set_bind_group(1, water, &[]);
             pass.set_bind_group(2, shroud, &[]);
-            pass.set_bind_group(3, &live.group, &[]);
+            let aux = match stage {
+                Stage::Ground | Stage::Atmosphere => self.atmosphere.group(),
+                _ => &live.group,
+            };
+            pass.set_bind_group(3, aux, &[]);
         }
         pass.set_vertex_buffer(0, instances.slice(..));
         pass.draw(0..6, 0..quads.len() as u32);
@@ -1090,10 +1147,7 @@ impl Effects {
             usage: wgpu::BufferUsages::UNIFORM,
         });
         let input = scratch.create_view(&Default::default());
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ReShade"),
-            layout: &self.layout,
-            entries: &[
+        let entries = [
                 wgpu::BindGroupEntry {
                     binding: 0,
                     resource: wgpu::BindingResource::TextureView(&input),
@@ -1106,7 +1160,15 @@ impl Effects {
                     binding: 2,
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
                 },
-            ],
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: self.atmosphere.current_field().unwrap_or(&self.clear_field).as_entire_binding(),
+                },
+        ];
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ReShade"),
+            layout: if uniforms.custom { &self.filter_frame } else { &self.layout },
+            entries: &entries[..if uniforms.custom { 4 } else { 3 }],
         })
     }
 }
@@ -1462,6 +1524,9 @@ mod tests {
 
     #[test]
     fn wgsl_battlefield_entries_validate() {
+        let embers = super::custom_fragment(include_str!("../../RenderFilters/battlefield-embers.wgsl"));
+        let petals = super::custom_fragment(include_str!("../../RenderFilters/cherry-blossoms.wgsl"));
+        let moon = super::custom_fragment(include_str!("../../RenderFilters/dappled-moonlight.wgsl"));
         let guide = include_str!("../../docs/zh-CN/reshade-wgsl.md");
         let (_, sample) = guide.split_once("~~~wgsl").expect("WGSL example");
         let (sample, _) = sample.split_once("~~~").expect("end of WGSL example");
@@ -1512,9 +1577,9 @@ mod tests {
             (sample, &["main"][..]),
             (concat!(include_str!("reshade_filter.wgsl"), "\n", include_str!("../../RenderFilters/rain.wgsl")), &["main"][..]),
             (concat!(include_str!("reshade_filter.wgsl"), "\n", include_str!("../../RenderFilters/LiveBuildingLight.wgsl")), &["main"][..]),
-            (concat!(include_str!("reshade_filter.wgsl"), "\n", include_str!("../../RenderFilters/battlefield-embers.wgsl")), &["main"][..]),
-            (concat!(include_str!("reshade_filter.wgsl"), "\n", include_str!("../../RenderFilters/cherry-blossoms.wgsl")), &["main"][..]),
-            (concat!(include_str!("reshade_filter.wgsl"), "\n", include_str!("../../RenderFilters/dappled-moonlight.wgsl")), &["main"][..]),
+            (embers.as_str(), &["main"][..]),
+            (petals.as_str(), &["main"][..]),
+            (moon.as_str(), &["main"][..]),
             (concat!(include_str!("reshade_filter.wgsl"), "\n", include_str!("../../RenderFilters/sandstorm.wgsl")), &["main"][..]),
             (
                 concat!(

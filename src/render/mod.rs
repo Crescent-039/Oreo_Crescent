@@ -121,6 +121,7 @@ pub(crate) mod scaled_copy;
 pub(crate) mod screen_presentation;
 pub mod screenshot;
 pub mod selection_overlay;
+pub(crate) mod wreck_particle;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod shore_depth;
 pub mod shell_paint;
@@ -167,6 +168,7 @@ mod terrain_light;
 pub(crate) mod text_audit;
 pub mod text_engine;
 pub(crate) mod landscape;
+pub(crate) mod climate;
 pub mod tile_atlas;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod water_material;

@@ -179,7 +179,7 @@ end)
 | `Story.say(node, interrupt)` | 从节点开始播放并等待通话结束。第二个参数为真时打断当前通话。 |
 | `Story.bubble(id, role, priority)` | 触发已有气泡。可以指定演员，优先级为 0 到 9。 |
 | `Story.camera(at, speed)` | 按路径点编号或地点名对准镜头，速度 0 为立即跳转，1 到 4 为移动。 |
-| `Story.shot(id)` / `Story.weather(id)` | 使用 `chapter.json` 的 `scenes` 预设。二者共用画面通道，需要同时改变镜头和天气时写进同一预设。指令发出后立即继续，需要等待时显式加帧数。 |
+| `Story.shot(id)` / `Story.weather(id)` | 使用 `chapter.json` 的 `scenes` 预设。二者共用画面通道，需要同时改变镜头和天气时写进同一预设。指令发出后立即继续，需要等待时显式加帧数。详见[天气关键帧](dynamic-weather.md)。 |
 | `Story.objective(id, op, value)` | 操作包括 `start`、`restart`、`hide`、`failed`、`done`、`set` 和 `add`。后两项使用整数进度值。 |
 | `Story.mark(id, show)` | 开关手动标记。目标关联标记跟随目标，纯触发区域不显示。 |
 | `Story.set(key, value)` / `Story.get(key)` | 写入或读取本关整数变量。希望在排练台监视的变量列入 `variables`。 |

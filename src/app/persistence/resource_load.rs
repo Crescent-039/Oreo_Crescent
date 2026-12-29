@@ -393,6 +393,7 @@ impl PreparedSavedGame {
             map.lighting(),
             detail_level,
             tile_atlas,
+            map.weather().cloned(),
             manifest,
             overlays,
             map.house_colors().clone(),

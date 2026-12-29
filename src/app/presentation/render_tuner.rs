@@ -17,6 +17,7 @@ pub(crate) struct Controls<'a> {
 }
 use crate::app::presentation::text_hud::{TextHud, rgb};
 use crate::render::batch::SpriteInstance;
+use crate::render::climate::{Controls as Weather, Mode};
 use crate::render::reshade::{Effects, MAX_SNOW_FADE_SECONDS, SNOW_SIZE_RANGE, Stage, Tuning, wgsl_files};
 use crate::render::reshade_wgsl::{COLOR_HUE_RANGE, COLOR_MULTIPLIER_RANGE, Parameter, Unit};
 use crate::ui::game_screen::GameScreen;
@@ -44,10 +45,22 @@ const SNOW: [Control; 9] = [
     ("Brightness", "亮度", COLOR_MULTIPLIER_RANGE, |t| &mut t.snow_color.brightness),
 ];
 
+const WEATHER: [Control; 8] = [
+    ("Intensity", "天气强度", Weather::RANGES[0], |t| &mut t.weather.strength),
+    ("Air temperature", "气温", Weather::RANGES[1], |t| &mut t.weather.temperature),
+    ("Wind direction", "风向", Weather::RANGES[2], |t| &mut t.weather.angle),
+    ("Wind speed", "风速", Weather::RANGES[3], |t| &mut t.weather.speed),
+    ("Cycle length", "轮换周期", Weather::RANGES[4], |t| &mut t.weather.period),
+    ("Surface response", "地面积累速度", Weather::RANGES[5], |t| &mut t.weather.deposits),
+    ("Weather volume", "环境音量", Weather::RANGES[6], |t| &mut t.weather.volume),
+    ("Lightning", "闪电亮度", Weather::RANGES[7], |t| &mut t.weather.flashes),
+];
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Page {
     #[default]
     Effects,
+    Weather,
     Snow,
     Wgsl,
     WgslSettings,
@@ -57,6 +70,7 @@ impl Page {
     fn controls(self) -> &'static [Control] {
         match self {
             Self::Effects => &EFFECTS,
+            Self::Weather => &WEATHER,
             Self::Snow => &SNOW,
             Self::Wgsl | Self::WgslSettings => &[],
         }
@@ -65,13 +79,18 @@ impl Page {
     fn available(self, effects: &Effects, row: usize) -> bool {
         match self {
             Self::Effects => effects.available()[row],
+            Self::Weather => match effects.tuning().weather.mode {
+                Mode::Off => false,
+                Mode::Map => row >= 5,
+                mode => row != 4 || mode == Mode::Cycle,
+            },
             Self::Snow => effects.snow_available(),
             Self::Wgsl | Self::WgslSettings => false,
         }
     }
 
     fn uses_degrees(self, row: usize) -> bool {
-        self == Self::Snow && matches!(row, 2 | 7)
+        self == Self::Snow && matches!(row, 2 | 7) || self == Self::Weather && row == 2
     }
 
     fn is_fade_duration(self, row: usize) -> bool {
@@ -79,6 +98,14 @@ impl Page {
     }
 
     fn unit(self, row: usize) -> Unit {
+        if self == Self::Weather {
+            return match row {
+                1 => Unit::Celsius,
+                2 => Unit::Degrees,
+                4 => Unit::Seconds,
+                _ => Unit::WholePercent,
+            };
+        }
         if self.uses_degrees(row) {
             Unit::Degrees
         } else if self.is_fade_duration(row) {
@@ -97,7 +124,7 @@ impl Page {
     }
 
     fn round_value(self, row: usize, value: f32) -> f32 {
-        if self.uses_degrees(row) {
+        if self == Self::Weather || self.uses_degrees(row) {
             value.round()
         } else if self.is_fade_duration(row) {
             (value * 10.0).round() / 10.0
@@ -119,6 +146,9 @@ enum Button {
     Close,
     Save,
     Vxl,
+    Weather,
+    Earlier,
+    Later,
     Snow,
     Wgsl,
     Settings,
@@ -206,6 +236,9 @@ impl Layout {
         let third = (self.width - 36) / 3;
         match button {
             Button::Close => Rect::new(self.x + self.width - 40, self.y + 8, 28, 22),
+            Button::Weather => Rect::new(self.x + self.width - 157, self.y + 6, 109, 23),
+            Button::Earlier => Rect::new(self.x + 18 + third, navigation_y, third, 24),
+            Button::Later => Rect::new(self.x + 24 + third * 2, navigation_y, third, 24),
             Button::Save => Rect::new(self.x + 140, self.reset().y, 96, 24),
             Button::Snow | Button::Back => Rect::new(self.x + 12, navigation_y, third, 24),
             Button::Wgsl | Button::Refresh => Rect::new(self.x + 18 + third, navigation_y, third, 24),
@@ -352,7 +385,7 @@ fn refresh_wgsl(state: &mut Controls<'_>, reload: bool) {
         tuner.wgsl_files = wgsl_files(directory)?;
         tuner.wgsl_offset = 0;
         if reload && let Some(effects) = &mut state.renderer.reshade {
-            return effects.reload_wgsl(&state.renderer.gpu);
+            return effects.reload_wgsl(&state.renderer.gpu, &state.renderer.batch_renderer, state.directory);
         }
         Ok(false)
     })() {
@@ -370,6 +403,18 @@ fn activate_button(state: &mut Controls<'_>, button: Button, rows: usize) {
     match button {
         Button::Close => tuner.close(),
         Button::Snow => tuner.navigate(Page::Snow),
+        Button::Weather => tuner.navigate(Page::Weather),
+        Button::Earlier | Button::Later => {
+            if let Some(effects) = &mut state.renderer.reshade {
+                effects.edit_tuning(|t| {
+                    let list = Mode::ALL;
+                    let i = list.iter().position(|m| *m == t.weather.mode).unwrap_or(0);
+                    let delta = if matches!(button, Button::Later) { 1 } else { list.len() - 1 };
+                    t.weather.choose(list[(i + delta) % list.len()]);
+                });
+                tuner.save_status = None;
+            }
+        }
         Button::Vxl => {
             if let Some(effects) = &mut state.renderer.reshade {
                 effects.edit_tuning(|t| t.cycle_vxl());
@@ -476,7 +521,8 @@ pub(crate) fn pointer(
             let contains = |&button: &Button| layout.button(button).contains(x, y);
             tuner.pressed = [Button::Close, Button::Save].into_iter().find(contains).or_else(|| {
                 match page {
-                    Page::Effects => [Button::Snow, Button::Wgsl, Button::Vxl].into_iter().find(contains),
+                    Page::Effects => [Button::Snow, Button::Wgsl, Button::Vxl, Button::Weather].into_iter().find(contains),
+                    Page::Weather => [Button::Back, Button::Earlier, Button::Later].into_iter().find(contains),
                     Page::Snow | Page::WgslSettings => Some(Button::Back).filter(contains),
                     Page::Wgsl => tuner.wgsl_buttons(layout.rows, parameter_count > 0).find(contains),
                 }
@@ -491,6 +537,9 @@ pub(crate) fn pointer(
                         tuner.save_status = None;
                         save_filter_edit(state);
                     } else if let Some(mut initial) = tuner.initial {
+                        if page == Page::Weather {
+                            effects.edit_tuning(|t| t.weather = initial.weather);
+                        }
                         if page == Page::Effects {
                             effects.edit_tuning(|t| {
                                 t.vxl_surface = initial.vxl_surface;
@@ -585,7 +634,8 @@ pub(crate) fn instances(
     let active_wgsl = options.and_then(Effects::active_wgsl);
     let wgsl_on = options.is_some_and(|effects| effects.enabled(Stage::Custom));
     let buttons = match page {
-        Page::Effects => vec![Button::Snow, Button::Wgsl, Button::Vxl],
+        Page::Effects => vec![Button::Snow, Button::Wgsl, Button::Vxl, Button::Weather],
+        Page::Weather => vec![Button::Back, Button::Earlier, Button::Later],
         Page::Snow | Page::WgslSettings => vec![Button::Back],
         Page::Wgsl => tuner.wgsl_buttons(layout.rows, !parameters.is_empty()).collect(),
     };
@@ -599,7 +649,7 @@ pub(crate) fn instances(
         let size = [rect.w as f32, rect.h as f32];
         hud.fill(rect, at, size, rgb(color), depth);
     };
-    let footer_height = if page == Page::Wgsl { 26 } else { 8 };
+    let footer_height = if matches!(page, Page::Wgsl | Page::Weather) { 26 } else { 8 };
     fill(Rect::new(x, y, layout.width, save.y + save.h + footer_height - y), [16, 24, 34], 0.00019);
     fill(Rect::new(x, y, layout.width, 34), [35, 55, 74], 0.00018);
     fill(close, [75, 49, 54], 0.00017);
@@ -608,6 +658,7 @@ pub(crate) fn instances(
     }
     for &button in &buttons {
         let selected = matches!(button, Button::Filter(row) if active_wgsl == Some(files[row].as_str()))
+            || (matches!(button, Button::Weather) && options.is_some_and(|e| !matches!(e.tuning().weather.mode, Mode::Map | Mode::Off)))
             || (matches!(button, Button::Vxl)
                 && options.is_some_and(|e| e.tuning().vxl_surface || e.tuning().vxl_mesh));
         fill(
@@ -642,7 +693,29 @@ pub(crate) fn instances(
         let position = [rect.x as f32 + camera[0], rect.y as f32 + camera[1]];
         hud.text_tinted(rect, label, position, rgb(color), 0.00014, None, None);
     };
+    let mode = options.map_or(Mode::Map, |e| e.tuning().weather.mode);
+    if page == Page::Weather {
+        let label = match options.and_then(Effects::camera_weather) {
+            Some(sample) => {
+                let [wet, snow, dust, temp] = sample.soil;
+                let [wet, snow, dust] = [wet, snow, dust].map(|v| (v * 100.).round() as u32);
+                if chinese {
+                    format!("镜头中心  {temp:.0}°C   湿度 {wet}%   积雪 {snow}%   积沙 {dust}%")
+                } else {
+                    format!("Center  {temp:.0}°C   Wet {wet}%   Snow {snow}%   Dust {dust}%")
+                }
+            }
+            None if mode == Mode::Off => if chinese { "动态天气已关闭" } else { "Weather disabled" }.into(),
+            None if mode == Mode::Map => if chinese { "当前地图未启用天气" } else { "No active map weather" }.into(),
+            None => if chinese { "天气未启用，请检查滤镜设置和日志" } else { "Inactive. Check filter settings and log." }.into(),
+        };
+        if font.text_width(&label) as i32 <= layout.width - 24 {
+            text([x + 12, save.y + save.h + 5], &label, [160, 210, 219]);
+        }
+    }
+    let weather_title = format!("{} · {}", if chinese { "动态天气" } else { "Weather" }, mode.label(chinese));
     let title = match (page, chinese) {
+        (Page::Weather, _) => weather_title.as_str(),
         (Page::Effects, true) => "渲染调节",
         (Page::Effects, false) => "Render controls",
         (Page::Snow, true) => "下雪滤镜",
@@ -653,7 +726,7 @@ pub(crate) fn instances(
         (Page::WgslSettings, false) => "Filter settings",
     };
     text([x + 12, y + 11], title, [231, 245, 254]);
-    if edit.is_some() {
+    if edit.is_some() && page != Page::Effects {
         let hint = if chinese { "Enter 确认   Esc 取消" } else { "Enter apply   Esc cancel" };
         let left = close.x - 12 - font.text_width(hint) as i32;
         if left > x + 20 + font.text_width(title) as i32 {
@@ -683,6 +756,12 @@ pub(crate) fn instances(
                 }
             }
             (Button::Snow, true) => "下雪滤镜 >",
+            (Button::Weather, true) => "动态天气 >",
+            (Button::Weather, false) => "Weather >",
+            (Button::Earlier, true) => "< 上一种",
+            (Button::Earlier, false) => "< Previous",
+            (Button::Later, true) => "下一种 >",
+            (Button::Later, false) => "Next >",
             (Button::Snow, false) => "Snow filter >",
             (Button::Wgsl, true) => "WGSL 滤镜 >",
             (Button::Wgsl, false) => "WGSL filters >",
@@ -721,6 +800,9 @@ pub(crate) fn instances(
     match save_status {
         Some(true) => text(feedback, if chinese { "已保存" } else { "Saved" }, [146, 222, 190]),
         Some(false) => text(feedback, if chinese { "保存失败" } else { "Save failed" }, [255, 168, 164]),
+        None if page == Page::Weather && mode == Mode::Map && layout.width >= 410 => {
+            text(feedback, if chinese { "切换天气可手动调节" } else { "Switch for manual" }, [166, 222, 234]);
+        }
         None if page == Page::Wgsl => {
             let (label, color) = match (wgsl_status, chinese) {
                 (Some(WgslStatus::Loaded), true) => ("滤镜已加载", [146, 222, 190]),
@@ -753,6 +835,12 @@ pub(crate) fn instances(
                 label.push_str(suffix);
             }
             label
+        } else if page == Page::Weather {
+            match (mode, chinese) {
+                (Mode::Map, true) => "地图控制",
+                (Mode::Map, false) => "Map",
+                _ => "—",
+            }.into()
         } else if chinese {
             "未加载".into()
         } else {
@@ -835,6 +923,25 @@ mod tests {
         for (row, expected) in [(0, 0.85), (1, 3.0), (2, -1.0), (5, 0.7)] {
             assert!((restored.wgsl_parameters()[row].value - expected).abs() < 0.00001);
         }
+    }
+
+    #[test]
+    fn weather_menu_has_independent_navigation_and_space_for_ground_readings() {
+        for size in [(640, 360), (800, 600), (1366, 768)] {
+            let home = Layout::new(size, Page::Effects, 0);
+            let entry = home.button(Button::Weather);
+            assert!(entry.x + entry.w < home.button(Button::Close).x);
+            let menu = Layout::new(size, Page::Weather, 0);
+            let prev = menu.button(Button::Earlier);
+            let next = menu.button(Button::Later);
+            assert!(menu.button(Button::Back).x + menu.button(Button::Back).w <= prev.x);
+            assert!(prev.x + prev.w <= next.x && next.y >= menu.track(7).y + menu.track(7).h);
+            let save = menu.button(Button::Save);
+            assert!(next.y + next.h <= save.y && save.y + save.h + 26 <= size.1 as i32);
+        }
+        assert_eq!(Page::Weather.value_at(1, 0.25), -30.);
+        assert_eq!(Page::Weather.value_at(2, 0.75), 90.);
+        assert_eq!(Page::Weather.value_at(4, 1.), 900.);
     }
 
     #[test]

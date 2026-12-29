@@ -35,8 +35,10 @@ fn vera_visibility(world: vec2f) -> f32 {
         || any(pixel < vec2i(0)) || any(pixel >= vec2i(textureDimensions(vera_shroud_plane))) {
         return 1.0;
     }
-    let native_a = textureLoad(vera_shroud_plane, pixel, 0).r * 255.0;
-    return smoothstep(2.0, 64.0, native_a);
+    // The opaque shroud's authored floor can be 5/127, not necessarily zero.
+    // Suppress that entire dark band before adding light to an sRGB target.
+    let native_a = round(textureLoad(vera_shroud_plane, pixel, 0).r * 255.0);
+    return smoothstep(8.0, 64.0, native_a);
 }
 // Engine-owned pose encoding and directional response. Day/night filters
 // supply the ambient colour and the shadowed incident sunlight.

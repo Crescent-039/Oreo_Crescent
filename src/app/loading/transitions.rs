@@ -81,6 +81,7 @@ pub(crate) fn fallback_map_load_result() -> init::MapLoadResult {
             ui_modules: Default::default(),
         },
         presentation: init::PresentationLoadAssets {
+            weather: None,
             tile_atlas: None,
             building_zshape: None,
             unit_atlas: None,
@@ -189,6 +190,7 @@ pub(crate) fn install_world_presentation(
     );
 
     match_state.match_presentation.shatters = Default::default();
+    match_state.match_presentation.glb_shatters = Default::default();
     match_state.match_presentation.unit_motion.clear();
     match_state.match_presentation.combat_lights.clear();
     renderer.performance_overlay.clear_simulation_rate();
@@ -220,6 +222,7 @@ pub(crate) fn install_world_presentation(
     match_state.match_presentation.super_timer_dock.reset();
     sync_in_game_options_speed_from_sim(match_state);
 
+    match_state.match_presentation.climate = crate::render::climate::Climate::new(assets.weather);
     match_state.match_presentation.landscape_style = assets
         .tile_atlas
         .as_ref()

@@ -47,7 +47,9 @@ fn main(input: VeraPixel) -> @location(0) vec4f {
         let surface = select(1.0, 0.38, vera_is_water(world));
         let moonlight = vera_filter_color(vec3f(0.41, 0.68, 1.0));
         // Light modulates the terrain detail and adds a small cool lift.
-        lit += (scene.rgb * 0.87 + vec3f(0.045)) * moonlight * (strength * patch_amount * surface);
+        let sky = vera_weather_at(pixel).sky;
+        let transmission = 1.0 - 0.77 * saturate(sky.z);
+        lit += (scene.rgb * 0.87 + vec3f(0.045)) * moonlight * (strength * patch_amount * surface * transmission);
     }
     let color = clamp(lit, vec3f(0.0), vec3f(1.0));
     return vec4f(mix(scene.rgb, color, visibility), scene.a);

@@ -30,6 +30,7 @@ pub(super) fn update(
     unrestricted: bool,
     objects: &mut super::draw_plan_lowering::PlannedObjects,
     queue: &wgpu::Queue,
+    field: &crate::render::climate::Field,
 ) {
     let (Some(rt), Some(frame)) = (host.presentation(), host.frame()) else {
         return;
@@ -114,7 +115,7 @@ pub(super) fn update(
         }
         touches_ground(z, floor).then_some(contact)
     });
-    surface.update(queue, sim.session().binary_frame(), contacts);
+    surface.update(queue, sim.session().binary_frame(), contacts, field);
     // Leave the animation in the simulation and replace only the stock
     // moving-ship rings where a visible churn trail is actually present.
     // Keep custom wakes, underwater effects and separate impact splashes.

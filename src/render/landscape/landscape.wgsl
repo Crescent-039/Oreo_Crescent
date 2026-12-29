@@ -3,6 +3,7 @@ struct SurfaceParams {
     detail: vec4f, // contribution, reciprocal scale, variation, gravel
     climate: vec4f, // snow, moisture, biome, contact samples/cell
     drift: vec4f,
+    weather: OreoClimate,
 };
 @group(2) @binding(1) var geo_field: texture_2d_array<f32>;
 @group(2) @binding(2) var geo_material: texture_2d_array<f32>;
@@ -52,7 +53,17 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     let slope=terrain.g*0.60;
     let signed=(edges.rg*255.0-128.0)/32.0;
     let substrate=terrain.b;
-    let climate=geo.climate.xy;
+    var climate=geo.climate.xy;
+    var dust=0.;
+    if geo.weather.clock.w>0.5 {
+        var soil=geo.weather.base.soil;
+        for (var i=0u; i<u32(geo.weather.clock.y); i+=1u) {
+            let area=geo.weather.zones[i];
+            soil=mix(soil,area.air.soil,oreo_zone_weight(p,area.bounds)*area.coverage);
+        }
+        climate=soil.yx;
+        dust=soil.z;
+    }
     let biome=u32(geo.climate.z);
     // Low-frequency, periodic displacement shared by all four layers.
     let warp=vec2f(textureSampleLevel(geo_material,geo_sampler,absolute/49.0+seed,0,0.0).a,
@@ -84,6 +95,8 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     let snow=smoothstep(0.28,0.73,drift)*saturate(climate.x*6.0);
     var albedo=mix(mix(grass.rgb,soil.rgb,soil_mask),stone.rgb,rock_mask);
     albedo*=1.0+cloud*0.21;
+    let sand=smoothstep(0.08,0.88,dust+cloud*0.31+speck*0.21-0.3*slope)*saturate(dust*4.);
+    albedo=mix(albedo,vec3f(0.58,0.40,0.23)*(0.88+0.25*soil.a)+0.08*soil.rgb,sand*0.64);
     // Damp earth darkens. Low pockets become cool, reflective puddles.
     let puddles=smoothstep(0.85,1.25,rain-0.56*slope+cloud*0.39+speck*0.29);
     albedo*=1.0-0.19*rain*rain;
