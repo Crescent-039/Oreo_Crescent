@@ -39,6 +39,14 @@ impl Captures {
         self.entries.retain(|_, entry| entry.active);
     }
 
+    /// Entities awaiting a retained-page capture must fall back to `UnitAtlas`
+    /// rather than a transient `UnitPosePage` that does not outlive this frame.
+    pub(crate) fn needs_retained(&self, id: u64) -> bool {
+        self.entries
+            .range((id, 0)..=(id, i32::MAX))
+            .any(|(_, entry)| entry.image.is_none())
+    }
+
     pub(crate) fn draw(&mut self, plan: &mut PlannedObjects) {
         if self.entries.is_empty() {
             return;

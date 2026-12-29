@@ -1823,6 +1823,18 @@ impl App {
             return Ok(FrameRenderOutcome::Unavailable);
         }
 
+        // WM_PAINT can reach a minimized window. Skip the acquire after
+        // servicing the match, and let a focused restore re-enter exclusive
+        // mode before drawing. A window restored without focus must still
+        // be able to paint (including completing its first loading frame).
+        #[cfg(windows)]
+        if state.platform.fullscreen.suspended()
+            && (state.platform.window.is_minimized() == Some(true)
+                || state.platform.window.has_focus())
+        {
+            return Ok(FrameRenderOutcome::Unavailable);
+        }
+
         // With VSync the acquire waits for a free picture, for most of a
         // refresh once two are queued: the draw's wait, not its work.
         let acquire_started = Instant::now();

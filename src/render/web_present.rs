@@ -108,12 +108,12 @@ impl WebPresent {
 
     pub fn present(&self, surface: &wgpu::SurfaceTexture) {
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        self.encode(&mut encoder, surface);
+        self.encode(&mut encoder, &surface.texture);
         self.queue.submit([encoder.finish()]);
     }
 
-    fn encode(&self, encoder: &mut wgpu::CommandEncoder, output: &wgpu::SurfaceTexture) {
-        let view = output.texture.create_view(&Default::default());
+    pub(super) fn encode(&self, encoder: &mut wgpu::CommandEncoder, output: &wgpu::Texture) {
+        let view = output.create_view(&Default::default());
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Browser canvas presentation"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {

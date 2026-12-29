@@ -332,10 +332,19 @@ impl Desk {
             &format!("{} × {}", int(&a["size"][0]), int(&a["size"][1])),
             "可用地图区域的宽和高。",
         );
+        let players = int(&a["players"]);
         p.fact(
             "玩家起点",
-            &int(&a["players"]).to_string(),
-            "从地图解析到的有效出生点。",
+            &if players == 0 {
+                "单人任务".to_owned()
+            } else {
+                players.to_string()
+            },
+            if players == 0 {
+                "非多人遭遇战地图，不按多人出生点校验。"
+            } else {
+                "从地图解析到的有效出生点。"
+            },
         );
         p.fact(
             "地景物件",
@@ -358,8 +367,9 @@ impl Desk {
                 "安全落点不足会拒绝整次修改。",
             );
         }
-        if a["ok"] != true {
-            p.body(&problem(a));
+        let notes = terrain_notes(a);
+        if !notes.is_empty() {
+            p.body(&notes);
         }
         if !preview {
             if cases.iter().any(|c| c["map"] == id) {
@@ -371,18 +381,22 @@ impl Desk {
                 );
             }
             if id.ends_with(".map") && !id.trim_start_matches("project/").contains('/') {
-                p.action(
-                    "land/style",
-                    "地表换肤",
-                    "map",
-                    "保留地图布局与触发器，只调整地表、天气和痕迹。可在预览后撤销。",
-                );
-                p.action(
-                    "prod/region",
-                    "局部装饰",
-                    "tree",
-                    "指定格子范围与种子，在安全位置散布树木。确认前可以预览。",
-                );
+                if !s(&a["theater"]).eq_ignore_ascii_case("LUNAR") {
+                    p.action(
+                        "land/style",
+                        "地表换肤",
+                        "map",
+                        "保留地图布局与触发器，只调整地表、天气和痕迹。可在预览后撤销。",
+                    );
+                }
+                if players >= 2 {
+                    p.action(
+                        "prod/region",
+                        "局部装饰",
+                        "tree",
+                        "指定格子范围与种子，在安全位置散布树木。确认前可以预览。",
+                    );
+                }
             }
         } else if a["ok"] != true {
             p.action(
@@ -394,4 +408,36 @@ impl Desk {
         }
         pending(self, p, v);
     }
+}
+
+fn terrain_notes(a: &Value) -> String {
+    let mut notes = Vec::new();
+    if a["assumedCampaign"] == true {
+        notes.push("地图缺少 MultiplayerOnly，已按单人任务跳过出生点检查。多人地图请在 [Basic] 中设置 MultiplayerOnly=yes 后重新检查。".to_owned());
+    }
+    if a["approximateFootprints"] == true {
+        notes.push(
+            "地图覆盖了建筑图像或地基。通路检查使用目录中的占地，请在试玩时确认建筑周围能否通过。"
+                .to_owned(),
+        );
+    }
+    if a["ok"] != true {
+        notes.push(problem(a));
+    }
+
+    notes.join("\n")
+}
+
+#[cfg(test)]
+#[test]
+fn terrain_notes_keep_both_warnings_when_validation_fails() {
+    let mut report =
+        serde_json::json!({"ok":true,"assumedCampaign":true,"approximateFootprints":true});
+    let notes = terrain_notes(&report);
+    assert!(notes.contains("MultiplayerOnly=yes") && notes.contains("地基"));
+    report["ok"] = serde_json::json!(false);
+    report["issues"] = serde_json::json!(["map issue"]);
+    let text = terrain_notes(&report);
+    assert!(text.contains(&notes) && text.contains(&problem(&report)));
+    assert!(terrain_notes(&serde_json::json!({"ok":true})).is_empty());
 }

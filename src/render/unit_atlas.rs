@@ -1407,7 +1407,7 @@ pub(crate) struct UnitModel {
     type_id: String,
     pub(super) custom_vpl: Option<Arc<VplFile>>,
     /// Buildings have an SHP hull and only fill their native gun slots.
-    body: Option<VoxelPart>,
+    pub(super) body: Option<VoxelPart>,
     /// One pair per native turret index; the body is parsed and stored once.
     guns: Vec<GunParts>,
     shadow: Option<ShadowModel>,
@@ -1558,10 +1558,14 @@ impl UnitModel {
         })
     }
 
+    pub(super) fn gun_count(&self) -> usize {
+        self.guns.len()
+    }
+
     /// Invalid mod indices have no gun parts. Native instead performs an
     /// unchecked array access (73B8D9..73B94F); no fallback to gun zero is
     /// claimed as parity. A valid model's hull remains drawable.
-    fn gun_parts(&self, index: i32) -> (Option<&VoxelPart>, Option<&VoxelPart>) {
+    pub(super) fn gun_parts(&self, index: i32) -> (Option<&VoxelPart>, Option<&VoxelPart>) {
         usize::try_from(index)
             .ok()
             .and_then(|index| self.guns.get(index))

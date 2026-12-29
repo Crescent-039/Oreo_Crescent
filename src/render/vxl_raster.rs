@@ -683,6 +683,15 @@ pub(crate) fn configure_game_vxl_light(config: &crate::util::config::GraphicsCon
     GAME_VXL_LIGHT.get_or_init(|| GameVxlLight::from_config(config));
 }
 
+pub(super) fn mesh_light() -> (VxlLightOverride, bool) {
+    let game = GAME_VXL_LIGHT.get().copied().unwrap_or_default();
+    let light = game.light.unwrap_or_else(|| VxlLightOverride {
+        direction: vxl_normals::world_light(),
+        intensity_percent: 100,
+    });
+    (light, game.ts_diffuse)
+}
+
 /// Configuration for rendering a single VXL model frame.
 #[derive(Debug, Clone)]
 pub struct VxlRenderParams {

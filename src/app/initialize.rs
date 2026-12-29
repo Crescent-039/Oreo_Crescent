@@ -145,6 +145,11 @@ impl InitializationJob {
     pub(super) fn window_id(&self) -> winit::window::WindowId {
         self.window.id()
     }
+
+    #[cfg(windows)]
+    pub(super) fn hide_for_exit(&self) {
+        self.window.hide_for_exit();
+    }
     pub(super) fn advance(self) -> Result<InitializationStep> {
         let step = (self.resume)()?;
         Ok(match step {

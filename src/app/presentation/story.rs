@@ -304,7 +304,7 @@ pub(crate) fn frame(ms: &mut MatchState, extent: (u32, u32)) {
     }
 }
 
-#[cfg(all(test, tests_app, not(target_arch = "wasm32")))]
+#[cfg(all(test, tests_app_presentation, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
     use std::time::Duration;

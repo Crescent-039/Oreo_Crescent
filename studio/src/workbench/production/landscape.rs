@@ -596,8 +596,14 @@ impl Desk {
             },
         );
         if preview {
+            let single_player = existing && int(&report["players"]) == 0;
             play::briefing(p, v, s(&v["map"]));
-            p.ui.image_title = "地形与起点示意    ·    点击放大".into();
+            p.ui.image_title = if single_player {
+                "地形示意    ·    点击放大"
+            } else {
+                "地形与起点示意    ·    点击放大"
+            }
+            .into();
             if existing {
                 p.fact(
                     "改动范围",
@@ -629,16 +635,18 @@ impl Desk {
                     "已避开起点、道路和重要通路。",
                 );
             }
-            p.fact(
-                "矿量差",
-                &int(&report["economy"]["oreSpread"]).to_string(),
-                "各起点附近可达矿量的最大差值。",
-            );
-            p.fact(
-                "可建面积下限",
-                &int(&report["economy"]["buildableMin"]).to_string(),
-                "各出生点周围可建造格数的最小值。",
-            );
+            if !existing || int(&report["players"]) > 0 {
+                p.fact(
+                    "矿量差",
+                    &int(&report["economy"]["oreSpread"]).to_string(),
+                    "各起点附近可达矿量的最大差值。",
+                );
+                p.fact(
+                    "可建面积下限",
+                    &int(&report["economy"]["buildableMin"]).to_string(),
+                    "各出生点周围可建造格数的最小值。",
+                );
+            }
             p.fact(
                 "高差 / 斜坡格",
                 &format!(
@@ -648,7 +656,11 @@ impl Desk {
                 ),
                 "查看最高地面等级和坡面数量。",
             );
-            p.body("示意图显示布局。保存后可在工坊试玩中查看实际材质、车辙和季节效果。");
+            p.body(if single_player {
+                "示意图显示布局。保存后可在游戏内查看实际材质、车辙和季节效果。"
+            } else {
+                "示意图显示布局。保存后可在工坊试玩中查看实际材质、车辙和季节效果。"
+            });
             pending(self, p, v);
             return;
         }
