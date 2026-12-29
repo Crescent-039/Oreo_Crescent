@@ -36,7 +36,9 @@ impl DesktopShortcut {
         use KeyCode::*;
         if down {
             self.win = match key {
-                SuperLeft | SuperRight if modifiers.is_empty() => Some(key),
+                SuperLeft | SuperRight if (modifiers - ModifiersState::SUPER).is_empty() => {
+                    Some(key)
+                }
                 _ => None,
             };
             self.alt = match key {
@@ -246,7 +248,8 @@ mod tests {
             assert!(!keys.key(key, true, ModifiersState::empty()));
             assert!(keys.key(key, false, ModifiersState::SUPER));
             assert!(!keys.lost_focus());
-            assert!(!keys.key(key, true, ModifiersState::empty()));
+            // Some input paths report the Win modifier before key-down.
+            assert!(!keys.key(key, true, ModifiersState::SUPER));
             assert!(keys.lost_focus());
             assert!(!keys.key(key, false, ModifiersState::empty()));
         }

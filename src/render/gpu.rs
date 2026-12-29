@@ -289,7 +289,7 @@ pub struct GpuContext {
     adapter_info: wgpu::AdapterInfo,
     capture_target: Option<CaptureTarget>,
     #[cfg(windows)]
-    dx12_present: Option<Arc<dx12_present::Presenter>>,
+    dx12_present: Mutex<Option<Arc<dx12_present::Presenter>>>,
     /// The GPU time of each frame, while the Performance Stats panel shows.
     timer: super::gpu_timer::GpuTimer,
     /// VERA's whole-viewport colour-vision filter. Every present path shares
@@ -423,7 +423,7 @@ impl GpuContext {
             adapter_info,
             capture_target: Some(capture_target),
             #[cfg(windows)]
-            dx12_present: None,
+            dx12_present: Mutex::new(None),
             timer: super::gpu_timer::GpuTimer::default(),
             color_vision: super::color_vision::ColorVisionFilter::new(),
             web_present: None,
@@ -702,20 +702,28 @@ impl GpuContext {
             config.format,
             config.present_mode
         );
-        // DXGI flip presentation would disconnect the window DC from the
-        // displayed frames. Use the surface for adapter selection only.
-        let window_dc =
-            cfg!(windows) && !hidden_capture && adapter_info.backend == wgpu::Backend::Dx12;
+        // Preserve the native flip model for ordinary play. Window DC
+        // presentation is only for legacy BitBlt capture applications.
         #[cfg(windows)]
-        let dx12_present = if window_dc {
-            Some(Arc::new(dx12_present::Presenter::new(
-                &device,
-                window.clone(),
-                &config,
-            )?))
+        let dx12_present = if dx12_present::requested(
+            adapter_info.backend,
+            hidden_capture,
+            std::env::var("OREO_DX12_WINDOW_CAPTURE").ok().as_deref(),
+        ) {
+            match dx12_present::Presenter::new(&device, window.clone(), &config) {
+                Ok(presenter) => Some(Arc::new(presenter)),
+                Err(err) => {
+                    log::warn!("Window DC unavailable, using DXGI: {err:#}");
+                    None
+                }
+            }
         } else {
             None
         };
+        #[cfg(windows)]
+        let window_dc = dx12_present.is_some();
+        #[cfg(not(windows))]
+        let window_dc = false;
         let surface = if window_dc {
             None
         } else {
@@ -787,7 +795,7 @@ impl GpuContext {
             adapter_info,
             capture_target,
             #[cfg(windows)]
-            dx12_present,
+            dx12_present: Mutex::new(dx12_present),
             timer,
             color_vision: super::color_vision::ColorVisionFilter::new(),
             web_present,
@@ -1038,8 +1046,13 @@ impl GpuContext {
             target.resize(&self.device, &self.config);
         }
         #[cfg(windows)]
-        if let Some(presenter) = &mut self.dx12_present {
-            *presenter = Arc::new(presenter.resized(&self.config));
+        if let Some(presenter) = self
+            .dx12_present
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            && let Some(replacement) = presenter.resized(&self.config)
+        {
+            *presenter = Arc::new(replacement);
         }
         if self.web_present.is_some() {
             self.web_present = Some(Arc::new(web_present::WebPresent::new(
@@ -1099,15 +1112,38 @@ impl GpuContext {
             return Ok(Some(target.frame()));
         }
         #[cfg(windows)]
-        if let Some(presenter) = &self.dx12_present {
-            let mut frame = presenter.target.frame();
+        {
+            let mut dc = self
+                .dx12_present
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(presenter) = dc.as_ref() {
+                if presenter.failed() {
+                    // No DXGI surface was configured when the DC presenter
+                    // started. A failed map or GDI copy must not freeze play.
+                    let window = self
+                        .window
+                        .as_ref()
+                        .context("missing DX12 recovery window")?;
+                    let fallback = self
+                        .instance
+                        .create_surface(window.clone())
+                        .context("restore DXGI after window capture failure")?;
+                    fallback.configure(&self.device, &self.config);
+                    *surface = Some(fallback);
+                    dc.take();
+                    log::warn!("Window DC disabled after a copy failure, restored DXGI");
+                } else {
+                    let mut frame = presenter.target.frame();
             let vsync = self.config.present_mode == wgpu::PresentMode::Fifo;
             frame.dx12_present = Some((presenter.clone(), vsync));
             if let Some(conversion) = &self.web_present {
                 frame.texture = conversion.texture.clone();
                 frame.web_present = Some(conversion.clone());
             }
-            return Ok(Some(frame));
+                    return Ok(Some(frame));
+                }
+            }
         }
         let Some(surface) = surface.as_mut() else {
             return Ok(None);

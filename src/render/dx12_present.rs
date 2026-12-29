@@ -9,7 +9,8 @@ use std::time::Duration;
 use anyhow::{Result, bail, ensure};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, GetDC, ReleaseDC, SetDIBitsToDevice,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, GetClipBox, GetDC, NULLREGION, ReleaseDC,
+    SetDIBitsToDevice,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::IsIconic;
 use winit::window::Window;
@@ -38,7 +39,17 @@ struct WindowPixels {
     failed: AtomicBool,
 }
 
+/// CPU readback is costly (about 1.85 GiB/s at 4K60, before GDI).
+/// Only opt in for a legacy capture tool that actually needs a window DC.
+pub(super) fn requested(backend: wgpu::Backend, hidden: bool, option: Option<&str>) -> bool {
+    backend == wgpu::Backend::Dx12 && !hidden && option == Some("1")
+}
+
 impl Presenter {
+    pub(super) fn failed(&self) -> bool {
+        self.pixels.failed.load(Ordering::Acquire)
+    }
+
     pub(super) fn new(
         device: &wgpu::Device,
         window: Arc<Window>,
@@ -59,10 +70,18 @@ impl Presenter {
         Ok(Self::allocate(device, window, handle.hwnd.get(), config))
     }
 
-    pub(super) fn resized(&self, config: &wgpu::SurfaceConfiguration) -> Self {
+    pub(super) fn resized(&self, config: &wgpu::SurfaceConfiguration) -> Option<Self> {
         self.worker.waiter().wait();
+        if self.failed() {
+            return None;
+        }
         let pixels = &self.pixels;
-        Self::allocate(&pixels.device, pixels.window.clone(), pixels.hwnd, config)
+        Some(Self::allocate(
+            &pixels.device,
+            pixels.window.clone(),
+            pixels.hwnd,
+            config,
+        ))
     }
 
     fn allocate(
@@ -104,6 +123,9 @@ impl Presenter {
         // One staging buffer bounds latency and keeps the last frame visible
         // even if no further draws are requested.
         self.worker.waiter().wait();
+        if self.failed() {
+            return;
+        }
         let pixels = self.pixels.clone();
         let texture = &self.target.texture;
         let mut encoder = pixels.device.create_command_encoder(&Default::default());
@@ -130,14 +152,12 @@ impl Presenter {
 impl WindowPixels {
     fn display(&self, submission: wgpu::SubmissionIndex, vsync: bool) {
         let result = self.blit(submission);
-        self.readback.unmap();
         if let Err(error) = result {
-            if !self.failed.swap(true, Ordering::Relaxed) {
+            if !self.failed.swap(true, Ordering::Release) {
                 log::warn!("DX12 window presentation failed: {error:#}");
             }
             return;
         }
-        self.failed.store(false, Ordering::Relaxed);
         if vsync {
             // SAFETY: waits for composition with no borrowed handles.
             unsafe {
@@ -158,6 +178,15 @@ impl WindowPixels {
             timeout: Some(TIMEOUT),
         })?;
         rx.recv_timeout(TIMEOUT)??;
+        // Only unmap a successful mapping. A failed or timed-out request
+        // retires this presenter, including its staging buffer.
+        struct Mapped<'a>(&'a wgpu::Buffer);
+        impl Drop for Mapped<'_> {
+            fn drop(&mut self) {
+                self.0.unmap();
+            }
+        }
+        let _mapping = Mapped(&self.readback);
         let bytes = slice.get_mapped_range()?;
         let size = self.size;
         let info = bitmap_info(self.pitch, size.height);
@@ -165,7 +194,7 @@ impl WindowPixels {
         // SAFETY: the pinned window owns the HWND. Acquire and release its DC
         // on this thread. The mapped buffer spans pitch * height bytes and
         // stays mapped for the entire synchronous copy.
-        let lines = unsafe {
+        let (lines, hidden) = unsafe {
             let dc = GetDC(hwnd);
             ensure!(!dc.is_null(), "GetDC failed");
             let lines = SetDIBitsToDevice(
@@ -182,10 +211,16 @@ impl WindowPixels {
                 &info,
                 DIB_RGB_COLORS,
             );
+            // A window can be covered, clipped or minimized during the GPU copy.
+            // A partial copy to the visible region is still a successful frame.
+            let hidden = lines == 0
+                && (IsIconic(hwnd) != 0
+                    || GetClipBox(dc, &mut windows_sys::Win32::Foundation::RECT::default())
+                        == NULLREGION);
             ReleaseDC(hwnd, dc);
-            lines
+            (lines, hidden)
         };
-        ensure!(lines > 0, "SetDIBitsToDevice returned {lines}");
+        ensure!(lines > 0 || hidden, "SetDIBitsToDevice returned {lines}");
         Ok(())
     }
 }
@@ -219,4 +254,86 @@ fn padded_bgra_bitmap_is_top_down() {
     assert_eq!(header.biWidth, 1408);
     assert_eq!(header.biHeight, -811);
     assert_eq!(header.biBitCount, 32);
+}
+
+#[cfg(all(test, tests_render_a_r))]
+#[test]
+fn dx12_window_dc_only_for_opted_in_visible_windows() {
+    use wgpu::Backend::*;
+    for opt in [None, Some("0"), Some("true"), Some("")] {
+        assert!(!requested(Dx12, false, opt));
+    }
+    assert!(requested(Dx12, false, Some("1")));
+    assert!(!requested(Dx12, true, Some("1")));
+    assert!(!requested(Vulkan, false, Some("1")));
+}
+
+// Run in an isolated test process (winit permits only one event loop).
+#[cfg(all(test, tests_render_a_r))]
+#[test]
+#[ignore = "requires a Windows DX12 desktop and OREO_DX12_WINDOW_CAPTURE=1"]
+#[allow(
+    deprecated,
+    reason = "create a non-activating test HWND before pumping events"
+)]
+fn dx12_window_stages_resizes_and_restores_dxgi() {
+    use winit::{
+        dpi::PhysicalSize, event_loop::EventLoop, platform::windows::EventLoopBuilderExtWindows,
+        window::Window,
+    };
+    if std::env::var("OREO_DX12_WINDOW_CAPTURE").as_deref() != Ok("1") {
+        return;
+    }
+    let events = EventLoop::builder().with_any_thread(true).build().unwrap();
+    // Exercise the normal presentation code without putting anything on
+    // the user's desktop. A hidden-capture context would skip this path.
+    let window = Arc::new(
+        events
+            .create_window(
+                Window::default_attributes()
+                    .with_visible(false)
+                    .with_active(false)
+                    .with_inner_size(PhysicalSize::new(531, 287)),
+            )
+            .unwrap(),
+    );
+    let mut gpu = super::GpuContext::new(
+        window,
+        events.owned_display_handle(),
+        false,
+        wgpu::Backends::DX12,
+        false,
+        |a| eprintln!("DX12 DC test on {}", a.name),
+    )
+    .unwrap();
+    for (w, h) in [(531, 287), (801, 451)] {
+        gpu.resize(w, h);
+        let frame = gpu.acquire_frame().unwrap().unwrap();
+        let (p, _) = frame.dx12_present.as_ref().expect("DC must be active");
+        let presenter = p.clone();
+        assert_eq!(
+            [presenter.pixels.size.width, presenter.pixels.size.height],
+            [w, h]
+        );
+        frame.present(gpu.queue());
+        presenter.worker.waiter().wait();
+        assert!(
+            !presenter.failed(),
+            "copy must survive a fully occluded client"
+        );
+        eprintln!("DC copy {w}x{h}, row pitch {}", presenter.pixels.pitch);
+    }
+    let failed = gpu.dx12_present.lock().unwrap().as_ref().unwrap().clone();
+    failed.pixels.failed.store(true, Ordering::Release);
+    gpu.resize(531, 287);
+    let recovered = gpu.acquire_frame().unwrap();
+    assert!(gpu.dx12_present.lock().unwrap().is_none());
+    assert!(gpu.surface.lock().unwrap().is_some());
+    // Hidden windows may return no swapchain frame.
+    if let Some(frame) = recovered {
+        assert!(frame.dx12_present.is_none());
+        assert!(frame.surface.is_some());
+        frame.present(gpu.queue());
+    }
+    eprintln!("DXGI restored after simulated presentation failure");
 }
