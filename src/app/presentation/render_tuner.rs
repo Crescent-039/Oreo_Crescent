@@ -372,7 +372,7 @@ fn activate_button(state: &mut Controls<'_>, button: Button, rows: usize) {
         Button::Snow => tuner.navigate(Page::Snow),
         Button::Vxl => {
             if let Some(effects) = &mut state.renderer.reshade {
-                effects.edit_tuning(|t| t.vxl_surface = !t.vxl_surface);
+                effects.edit_tuning(|t| t.cycle_vxl());
                 tuner.save_status = None;
             }
         }
@@ -492,7 +492,10 @@ pub(crate) fn pointer(
                         save_filter_edit(state);
                     } else if let Some(mut initial) = tuner.initial {
                         if page == Page::Effects {
-                            effects.edit_tuning(|t| t.vxl_surface = initial.vxl_surface);
+                            effects.edit_tuning(|t| {
+                                t.vxl_surface = initial.vxl_surface;
+                                t.vxl_mesh = initial.vxl_mesh;
+                            });
                         }
                         for &(_, _, _, field) in page.controls() {
                             effects.edit_tuning(|t| *field(t) = *field(&mut initial));
@@ -605,7 +608,8 @@ pub(crate) fn instances(
     }
     for &button in &buttons {
         let selected = matches!(button, Button::Filter(row) if active_wgsl == Some(files[row].as_str()))
-            || (matches!(button, Button::Vxl) && options.is_some_and(|e| e.tuning().vxl_surface));
+            || (matches!(button, Button::Vxl)
+                && options.is_some_and(|e| e.tuning().vxl_surface || e.tuning().vxl_mesh));
         fill(
             layout.button(button),
             if selected { [33, 104, 112] } else { [39, 64, 82] },
@@ -663,6 +667,8 @@ pub(crate) fn instances(
             (Button::Vxl, true) => {
                 if options.is_some_and(|e| e.tuning().vxl_surface) {
                     "VXL 精细 2x"
+                } else if options.is_some_and(|e| e.tuning().vxl_mesh) {
+                    "VXL GPU 网格"
                 } else {
                     "VXL 原版"
                 }
@@ -670,6 +676,8 @@ pub(crate) fn instances(
             (Button::Vxl, false) => {
                 if options.is_some_and(|e| e.tuning().vxl_surface) {
                     "VXL Surface 2x"
+                } else if options.is_some_and(|e| e.tuning().vxl_mesh) {
+                    "VXL GPU Mesh"
                 } else {
                     "VXL Native"
                 }

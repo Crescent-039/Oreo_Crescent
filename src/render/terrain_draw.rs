@@ -2067,6 +2067,7 @@ mod webgl_shader_tests {
                 crate::render::radar::compose::shader_source(),
             ),
             ("voxel raster", crate::render::voxel_gpu::shader_source()),
+            ("vehicle mesh", include_str!("vehicle_mesh.wgsl").to_string()),
         ]
     }
 
