@@ -3560,6 +3560,7 @@ fn finish_simulation_frame(
                         &resources.rules,
                     ),
                     resources.rules.general.chrono_delay,
+                    state.match_state.sandbox_full_visibility,
                 );
             }
             assert!(

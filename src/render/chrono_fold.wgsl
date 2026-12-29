@@ -230,17 +230,20 @@ fn ray(pixel: vec2f) -> vec4f {
         let src = (pos.xy - shot.endpoints.xy)/zoom;
         let dst = (pos.xy - shot.endpoints.zw)/zoom;
         let age = shot.clock.x;
-        if (shot.clock.w < 0.5) {
+        // Zero is a held selection. For committed casts each end is
+        // independently visible (bit 0 departure, bit 1 arrival).
+        let ends = u32(shot.clock.w);
+        if (ends == 0u) {
             result = sum(result,bubble(src,age+1.0,0.0));
         } else {
-            if (age <= 18.0 && abs(src.x)<208.0) {
+            if ((ends & 1u) != 0u && age <= 18.0 && abs(src.x)<208.0) {
                 if (age<5.0) {
                     result = sum(result,bubble(src,max(6.0,shot.clock.y+age),smoothstep(0.0,5.0,age)));
                 }
                 result = sum(result,column(src,(shot.endpoints.y-params.clip.y)/zoom,age,false));
                 result = sum(result,flash(src,age-1.0,false));
             }
-            if (abs(dst.x)<208.0) {
+            if ((ends & 2u) != 0u && abs(dst.x)<208.0) {
                 result = sum(result,column(dst,(shot.endpoints.w-params.clip.y)/zoom,age-3.0,true));
                 result = sum(result,flash(dst,age-5.5,true));
                 result = sum(result,reconstruction(dst,age-5.2,shot.clock.z));

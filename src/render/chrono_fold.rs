@@ -12,7 +12,7 @@ const SHADER: &str = include_str!("chrono_fold.wgsl");
 #[repr(C)]
 struct Pulse {
     endpoints: [f32; 4],
-    // Age, preselection age, arrival duration, committed flag.
+    // Age, preselection age, arrival duration, visible endpoint bits.
     clock: [f32; 4],
 }
 
@@ -73,12 +73,47 @@ impl FoldView {
         self.add(center, center, [age, 0.0, 0.0, 0.0]);
     }
 
-    pub(crate) fn pair(&mut self, src: [f32; 2], dst: [f32; 2], age: f32, pre: f32, span: f32) {
-        if age <= 19.0 {
-            self.include(src, age <= 11.0);
+    pub(crate) fn pair(
+        &mut self,
+        src: Option<[f32; 2]>,
+        dst: Option<[f32; 2]>,
+        age: f32,
+        pre: f32,
+        span: f32,
+    ) {
+        let mut ends = 0u32;
+        if let Some(pos) = src
+            && age <= 19.0
+        {
+            ends |= 1;
+            self.include(pos, age <= 11.0);
         }
-        self.include(dst, age <= 15.0);
-        self.add(src, dst, [age, pre, span, 1.0]);
+        if let Some(pos) = dst {
+            ends |= 2;
+            self.include(pos, age <= 15.0);
+        }
+        if ends != 0 {
+            self.add(
+                src.unwrap_or_default(),
+                dst.unwrap_or_default(),
+                [age, pre, span, ends as f32],
+            );
+        }
+    }
+
+    // A stationary field should not need a whole-screen copy on a 4K map.
+    // Leave space for each lens's displaced RGB taps, plus bilinear filtering.
+    // The shader clamps its reads to this same region, never stale pixels.
+    fn snapshot_bounds(&self) -> [u32; 4] {
+        let [x, y, right, bottom] = self.bounds;
+        let [left, top, limit_x, limit_y] = self.params.clip;
+        let pad = (80.0 * self.params.meta[0] * self.params.meta[1]).ceil() + 2.0;
+        [
+            (x - pad).max(left) as u32,
+            (y - pad).max(top) as u32,
+            (right + pad).min(limit_x) as u32,
+            (bottom + pad).min(limit_y) as u32,
+        ]
     }
 }
 
@@ -257,7 +292,8 @@ impl FoldRenderer {
         if x >= right || y >= bottom {
             return;
         }
-        let [left, top, max_x, max_y] = view.params.clip.map(|v| v as u32);
+        let [left, top, max_x, max_y] = view.snapshot_bounds();
+        view.params.clip = [left, top, max_x, max_y].map(|v| v as f32);
         let origin = wgpu::Origin3d {
             x: left,
             y: top,
@@ -312,6 +348,23 @@ impl FoldRenderer {
 mod tests {
     use super::*;
     #[test]
+    fn snapshot_tracks_lens_and_only_exposes_the_visible_flash() {
+        let mut view = FoldView::new([12, 28, 3600, 2100], 1.25);
+        view.hold([1200.0, 900.0], 13.0);
+        assert_eq!(view.snapshot_bounds(), [838, 538, 1562, 1262]);
+        let mut pair = FoldView::new([12, 28, 3600, 2100], 1.25);
+        pair.pair(None, Some([1900.0, 600.0]), 5.0, 30.0, 36.0);
+        assert_eq!(pair.params.pulses[0].clock[3], 2.0);
+        assert_eq!(pair.bounds, [1640.0, 28.0, 2160.0, 860.0]);
+        assert_eq!(pair.snapshot_bounds()[1], 28);
+        pair.pair(Some([90.0, 340.0]), None, 1.0, 30.0, 36.0);
+        assert_eq!(pair.params.pulses[1].clock[3], 1.0);
+        assert_eq!(pair.snapshot_bounds()[0], 12);
+        pair.pair(Some([0.0; 2]), None, 20.0, 0.0, 36.0);
+        assert_eq!(pair.params.meta[1], 2.0);
+    }
+
+    #[test]
     fn chrono_fold_shader_is_valid_and_the_effect_is_clipped() {
         let module = naga::front::wgsl::parse_str(&shader()).unwrap();
         naga::valid::Validator::new(
@@ -323,7 +376,7 @@ mod tests {
         let mut v = FoldView::new([0, 20, 1000, 650], 1.25);
         v.hold([-300.0, 330.0], 7.0);
         assert!(v.bounds[0] > v.bounds[2]);
-        v.pair([20.0, 400.0], [990.0, 410.0], 4.0, 30.0, 25.0);
+        v.pair(Some([20.0, 400.0]), Some([990.0, 410.0]), 4.0, 30.0, 25.0);
         assert_eq!(v.bounds, [0.0, 20.0, 1000.0, 670.0]);
         assert!(load_atlas(&[1, 2, 3]).is_none());
     }
