@@ -202,7 +202,7 @@ function keyEditor(n){
     }else if(s.filter||k.args){
       body+=gap(label('滤镜参数',input('shotArgs',JSON.stringify(k.args||{})),'JSON 对象，数值 0–100'));
     }
-    body+=gap(empty('留空会沿用预设或上一个关键帧的值。黑场为 −100，闪白为 100。'));
+    body+=gap(empty('留空会沿用预设或上一个关键帧的值。气温会把总降水量分配给雨和雪，−2°C 以下全雪，3°C 以上全雨。黑场为 −100，闪白为 100。'));
   }
   return block('分镜与环境',body);
 }
