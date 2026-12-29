@@ -34,18 +34,21 @@ fn code(line: &[u8]) -> &[u8] {
         .trim_ascii()
 }
 
-fn parts(line: &[u8]) -> Result<(&str, &[u8])> {
+fn key_value(line: &[u8]) -> Result<(&str, &[u8])> {
     let s = code(line);
     let i = s
         .iter()
         .position(|&v| v == b'=')
         .context("ambiguous map entry")?;
     let key = std::str::from_utf8(s[..i].trim_ascii()).context("non-ASCII entry key")?;
-    ensure!(
-        !key.is_empty() && key.is_ascii() && !s[i + 1..].trim_ascii().is_empty(),
-        "ambiguous map entry"
-    );
+    ensure!(!key.is_empty() && key.is_ascii(), "ambiguous map entry");
     Ok((key, s[i + 1..].trim_ascii()))
+}
+
+fn parts(line: &[u8]) -> Result<(&str, &[u8])> {
+    let (key, value) = key_value(line)?;
+    ensure!(!value.is_empty(), "ambiguous map entry");
+    Ok((key, value))
 }
 
 fn number_key(k: &str) -> Result<u32> {
@@ -127,8 +130,14 @@ impl<'a> Source<'a> {
             } else if let Some(name) = current
                 && !clean.is_empty()
             {
-                let (key, value) =
-                    parts(s).with_context(|| format!("[{name}] at byte {offset}"))?;
+                // [Basic] is never rewritten and standard editors (such as
+                // FinalAlert 2) emit empty metadata keys like `NextScenario=`.
+                let (key, value) = if name == "Basic" {
+                    key_value(s)
+                } else {
+                    parts(s)
+                }
+                .with_context(|| format!("[{name}] at byte {offset}"))?;
                 // A map can have only one controlled surface section.
                 // Avoid scanning all previous keys on malformed long sections.
                 let unique = if name == vera20k_core::map::landscape::SECTION {
@@ -432,12 +441,12 @@ fn encode_cells(map: &MapFile) -> Vec<u8> {
 pub(super) fn admit(bytes: &[u8], map: &MapFile, surface_only: bool) -> Result<()> {
     Source::parse(bytes)?;
     ensure!(
-        map.basic.new_ini_format == Some(4)
-            && map
-                .ini
-                .section_or_empty("Basic")
-                .read_bool("MultiplayerOnly", false),
-        "local edits require an unwrapped NewINIFormat=4 multiplayer map"
+        map.basic.new_ini_format == Some(4) && (surface_only || is_multiplayer_map(map)),
+        if surface_only {
+            "surface edits require an unwrapped NewINIFormat=4 map"
+        } else {
+            "local edits require an unwrapped NewINIFormat=4 multiplayer map"
+        }
     );
     // Surface edits never rewrite any radix-1000 object coordinates.
     let side = if surface_only {
@@ -457,18 +466,20 @@ pub(super) fn admit(bytes: &[u8], map: &MapFile, surface_only: bool) -> Result<(
             && map.entities.len() <= 32768,
         "map exceeds regional editing budget"
     );
-    for e in map
-        .entities
-        .iter()
-        .filter(|e| e.category == EntityCategory::Structure)
-    {
-        ensure!(
-            map.ini
-                .section(&e.type_id)
-                .is_none_or(|s| !s.is_present("Image") && !s.is_present("Foundation")),
-            "map overrides the footprint of {}",
-            e.type_id
-        );
+    if !surface_only {
+        for e in map
+            .entities
+            .iter()
+            .filter(|e| e.category == EntityCategory::Structure)
+        {
+            ensure!(
+                map.ini
+                    .section(&e.type_id)
+                    .is_none_or(|s| !s.is_present("Image") && !s.is_present("Foundation")),
+                "map overrides the footprint of {}",
+                e.type_id
+            );
+        }
     }
     Ok(())
 }

@@ -45,6 +45,7 @@ fn marker(img: &mut GrayImage, (x, y): (i32, i32)) {
 
 pub(in super::super) fn briefing(s: &Service, raw: &[u8]) -> Result<Value> {
     let map = MapFile::from_bytes(raw)?;
+    let multiplayer = is_multiplayer_map(&map);
     let header = &map.header;
     ensure!(
         header.width > 0 && header.height > 0 && header.width <= 1024 && header.height <= 1024,
@@ -97,7 +98,7 @@ pub(in super::super) fn briefing(s: &Service, raw: &[u8]) -> Result<Value> {
         }
     }
     let mut marked = false;
-    if projected && let Some(start) = map.waypoints.get(&0) {
+    if projected && multiplayer && let Some(start) = map.waypoints.get(&0) {
         let (rx, ry) = (i64::from(start.rx), i64::from(start.ry));
         let x = rx - ry + i64::from(header.width);
         let y = rx + ry - i64::from(header.width) - 1;
@@ -142,5 +143,12 @@ fn gameplay_studio_mission_preview_uses_embedded_terrain_without_installation() 
             size
         );
     }
+    let campaign = String::from_utf8(
+        include_bytes!("../../../../../examples/gameplay/SignalRun/Maps/ridge.map").to_vec(),
+    )
+    .unwrap()
+    .replace("MultiplayerOnly=1", "MultiplayerOnly=0");
+    let view = briefing(&s, campaign.as_bytes()).unwrap();
+    assert_eq!(view["start"], false);
     assert!(briefing(&s, b"not a map").is_err());
 }
