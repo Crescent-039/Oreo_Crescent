@@ -166,7 +166,7 @@ fn fs_hull_mirror(input:SkyVertex)->@location(0) vec4f{
 fn fs_reflection(input:VertexOutput)->FragOutput{
     let source=covered_color(input);
     if source.a<0.999 || tactical_a_raw_at(input.position.xy)<127u {discard;}
-    let kind=u32(round(textureLoad(geo_field,vec2i(input.map_cell),0,0).a*255.));
+    let kind=u32(round(textureLoad(geo_field,vec2i(input.map_cell),0,0).a*255.))&7u;
     let pos=ocean_position(input);
     let hard=!tidal_kind(kind);
     if hard && !connected_water(input) {discard;}

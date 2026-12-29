@@ -655,3 +655,30 @@ fn massif_uses_real_cliff_subtiles_and_graded_openings() -> Result<()> {
     assert!(generate_with_data(&spec, Some(&path)).is_err());
     Ok(())
 }
+
+#[test]
+#[ignore = "needs stock digital game data via OREO_FORGE_TEST_DATA"]
+fn districts_reserve_real_footprints_and_dry_roads_keep_the_shore() -> Result<()> {
+    let path =
+        PathBuf::from(std::env::var_os("OREO_FORGE_TEST_DATA").context("missing stock data")?);
+    let mut spec = json!({"version":1,"name":"Depot","theater":"TEMPERATE","size":[160,160],"seed":117,
+        "players":2,"starts":[[72,168],[262,168]],"homeOre":false,
+        "surface":{"cropRows":90},
+        "landform":{"height":3,"cliffs":0,"rocks":0,"trees":0,
+            "links":[{"surface":"dirt","through":[[110,155],[118,172],[154,182],[204,182]],"width":3}]},
+        "terrain":[{"kind":"water","rect":[135,155,13,22]}],
+        "districts":[{"kind":"farm","at":[93,118]},{"kind":"village","at":[167,125]},
+            {"kind":"freight","at":[190,192],"transpose":true}]});
+    let (bytes, report) = generate_with_data(&spec, Some(&path))?;
+    assert!(report["items"]["objects"].as_u64().unwrap() >= 40);
+    assert_eq!(report["surface"]["scenery"].as_array().unwrap().len(), 13);
+    let ini = String::from_utf8_lossy(&bytes);
+    assert!(ini.contains(",CAMSC01,") && ini.contains(",CAMISC05,"));
+    assert!(!ini.contains(",CALIT") && !ini.contains(",CASIN01W,"));
+    assert_eq!(generate_with_data(&spec, Some(&path))?.0, bytes);
+    spec["landform"]["links"][0]["through"] = json!([[110, 155], [140, 163]]);
+    assert!(generate_with_data(&spec, Some(&path)).is_err());
+    spec["landform"]["links"][0]["through"] = json!([[110, 155], [169, 129]]);
+    assert!(generate_with_data(&spec, Some(&path)).is_err());
+    Ok(())
+}

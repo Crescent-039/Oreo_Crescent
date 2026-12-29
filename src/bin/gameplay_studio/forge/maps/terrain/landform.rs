@@ -13,6 +13,7 @@ pub struct Landform {
     pub cliffs: u8,
     pub cuts: u8,
     pub river: Option<Channel>,
+    pub(super) links: Vec<links::Link>,
     pub(super) features: Vec<features::Feature>,
     pub trees: u16,
     pub rocks: u16,
@@ -29,6 +30,7 @@ impl Default for Landform {
             cliffs: 1,
             cuts: 0,
             river: None,
+            links: Vec::new(),
             features: Vec::new(),
             trees: 96,
             rocks: 0,
@@ -81,6 +83,7 @@ impl Landform {
             self.rocks == 0 || matches!(s.theater, Theater::Temperate),
             "rock overlays require TEMPERATE. Use surface.gravel for other theaters"
         );
+        links::validate(&self.links)?;
         if let Some(r) = &self.river {
             ensure!(
                 w.min(h) >= 96
@@ -300,7 +303,8 @@ impl Canvas<'_> {
                 }
             }
         }
-        Ok(())
+        self.op += 1;
+        self.links(s, &form.links)
     }
 
     fn scarps(&mut self, open: &mut [bool], w: usize, count: u8, cuts: u8) -> Result<()> {

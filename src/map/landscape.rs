@@ -4,6 +4,8 @@ use crate::rules::ini_parser::IniFile;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 
+mod scenery;
+pub use scenery::{Feature, Scenery};
 pub const SECTION: &str = "OreoTerrain";
 /// This limit is in resolved cell coordinates, not the dimensions in [Map].
 pub const MAX_GRID_SIDE: u16 = 1024;
@@ -98,6 +100,9 @@ pub struct Surface {
     pub crop_rows: u8,
     /// Percentage of the solar arc at frame zero. Zero and 100 are noon.
     pub day_offset: u8,
+    /// World-aligned visual lines on existing cells. No movement or collision changes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scenery: Vec<Scenery>,
 }
 
 impl Default for Surface {
@@ -143,6 +148,7 @@ impl Default for Surface {
             detail_budget: 85,
             crop_rows: 0,
             day_offset: 0,
+            scenery: vec![],
         }
     }
 }
@@ -202,6 +208,12 @@ impl Surface {
         }
         if !(240..=216000).contains(&self.period) {
             return Err("period must be within 240..216000 simulation frames");
+        }
+        if self.scenery.len() > scenery::LIMIT {
+            return Err("up to 32 scenery lines");
+        }
+        for line in &self.scenery {
+            line.check()?;
         }
         for file in self.layers.ordered().into_iter().flatten() {
             if file.len() > 64
@@ -311,6 +323,7 @@ impl Surface {
         if let Some(n) = string("Snow") {
             v.snow = Some(n.parse().map_err(|_| "invalid terrain Snow")?);
         }
+        v.scenery = Scenery::parse(s)?;
         v.tracks = s.read_bool("Tracks", true);
         v.scars = s.read_bool("Scars", true);
         v.validate()?;
@@ -386,6 +399,11 @@ impl Surface {
             if let Some(name) = name {
                 let _ = writeln!(s, "{k}={name}");
             }
+        }
+        for (i, line) in self.scenery.iter().enumerate() {
+            let [x, y] = line.from;
+            let [u, v] = line.to;
+            let _ = writeln!(s, "Scenery.{i}={:?},{x},{y},{u},{v}", line.kind);
         }
         Ok(s)
     }

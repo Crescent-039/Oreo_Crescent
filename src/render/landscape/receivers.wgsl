@@ -16,7 +16,7 @@ fn ground_receiver(n:vec3f,lift:f32,tag:u32,depth:f32) -> TerrainReceiver {
 fn fs_earth_receiver(input:VertexOutput)->TerrainReceiver {
     if tactical_a_raw_at(input.position.xy)<127u {discard;}
     let cell=vec2i(input.map_cell);
-    let kind=u32(round(textureLoad(geo_field,cell,0,0).a*255.));
+    let kind=u32(round(textureLoad(geo_field,cell,0,0).a*255.))&7u;
     if kind==0u || kind==5u || connected_water(input) {discard;}
     if covered_color(input).a<0.999 {discard;}
     let ramp=(input.fx_flags>>24u)&31u;

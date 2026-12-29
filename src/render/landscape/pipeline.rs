@@ -54,6 +54,8 @@ fn shader_source() -> String {
             "\n",
             include_str!("fields.wgsl"),
             "\n",
+            include_str!("scenery.wgsl"),
+            "\n",
             include_str!("excavation.wgsl"),
             "\n",
             include_str!("earth.wgsl"),

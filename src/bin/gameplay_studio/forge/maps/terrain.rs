@@ -5,6 +5,7 @@ use vera20k_core::map::lat::{LatConfig, SlopeFixupConfig, apply_load_recalc_swee
 
 mod features;
 mod landform;
+mod links;
 mod massif;
 mod relief;
 pub(super) use landform::Landform;

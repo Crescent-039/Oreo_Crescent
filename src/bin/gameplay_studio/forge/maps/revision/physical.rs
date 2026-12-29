@@ -353,7 +353,7 @@ impl<'a> Source<'a> {
                         | "detailbudget"
                         | "croprows"
                         | "dayoffset"
-                ),
+                ) || vera20k_core::map::landscape::Scenery::key(key),
                 "cannot safely replace unknown [{SECTION}] key {key}"
             );
             if surface.is_none() {

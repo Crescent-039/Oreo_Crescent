@@ -2,6 +2,7 @@
 //! commands, asset paths or executable scripts are accepted here.
 use super::*;
 use std::fmt::Write as _;
+pub(super) mod districts;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

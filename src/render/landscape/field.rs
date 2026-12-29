@@ -374,6 +374,43 @@ fn project(data: &mut [u8], cells: &[GroundSample], w: usize) {
     }
 }
 
+// Alpha is categorical. The low three bits remain the physical material.
+// The upper five carry a single line profile. Skip incompatible cells.
+fn apply_scenery(data: &mut [u8], cells: &mut [GroundSample], w: usize, style: &super::Surface) {
+    use crate::map::landscape::Feature;
+    for line in &style.scenery {
+        let code = match line.kind {
+            Feature::Rail => 1u8,
+            Feature::Drain => 2,
+            Feature::Hedge => 3,
+            Feature::Quay => 4,
+            Feature::Falls => 5,
+        } * 2
+            + u8::from(line.from[0] == line.to[0]);
+        for [x, y] in line.cells() {
+            let (x, y) = (usize::from(x), usize::from(y));
+            if x >= w || y >= cells.len() / w {
+                continue;
+            }
+            let i = y * w + x;
+            let c = &mut cells[i];
+            let valid = match line.kind {
+                Feature::Falls => matches!(c.kind, ROCK | SHORE | SEA | GROUND),
+                Feature::Quay => matches!(c.kind, GROUND | SHORE | PAVEMENT),
+                _ => matches!(c.kind, GROUND | PAVEMENT | DIRT),
+            };
+            if !valid || c.bridge || c.cap || c.slope != 0 || c.blocked {
+                continue;
+            }
+            data[i * 4 + 3] = c.kind | (code << 3);
+            // Keep generated crowns off the siding and out of ditches.
+            if c.kind != SEA {
+                c.blocked = true;
+            }
+        }
+    }
+}
+
 /// The fourth plane is only sampled by opted-in flow and plants.
 pub(super) fn planes(style: &super::Surface) -> u32 {
     if style.current == 0 && style.forest == 0 && style.understory == 0 {
@@ -465,6 +502,7 @@ pub(super) fn build(
     }
     slopes::antialias(surface, shape, w);
     project(&mut data, &cells, w);
+    apply_scenery(&mut data, &mut cells, w, style);
     if planes(style) == 4 {
         habitat::extend(&mut data, &cells, &coast, &roads, w, style);
         if style.forest > 0 && style.slope_contrast > 0 {

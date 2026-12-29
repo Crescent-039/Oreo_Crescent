@@ -127,7 +127,7 @@ fn swash_line(b:vec4f)->f32 {
 
 @fragment
 fn fs_tide_mask(input:VertexOutput) -> WaterMaskOutput {
-    let kind=u32(round(textureLoad(geo_field,vec2i(input.map_cell),0,0).a*255.0));
+    let kind=u32(round(textureLoad(geo_field,vec2i(input.map_cell),0,0).a*255.0))&7u;
     var coverage=vec2f(-1.0);
     if tidal_kind(kind) {
         let b=shore_at(ocean_position(input));
@@ -142,7 +142,7 @@ fn fs_tide_mask(input:VertexOutput) -> WaterMaskOutput {
 fn vs_tide(@builtin(vertex_index) idx:u32, instance:Instance) -> VertexOutput {
     var v=tile_vertex(idx,instance);
     let cell=vec2i(v.map_cell);
-    let kind=u32(round(textureLoad(geo_field,cell,0,0).a*255.0));
+    let kind=u32(round(textureLoad(geo_field,cell,0,0).a*255.0))&7u;
     let mixed=(v.fx_flags & 7936u)!=0u;
     if !mixed && (!tidal_kind(kind) || (kind==1u && textureLoad(geo_field,cell,1,0).r>0.82)) {
         v.position=vec4f(2.0,2.0,0.0,1.0);
@@ -307,7 +307,7 @@ fn fs_tide(input:VertexOutput) -> FragOutput {
     let pos=ocean_position(input);
     let sight=tactical_a_raw_at(input.position.xy);
     if source.a<0.999 || sight<=5u {discard;}
-    let kind=u32(round(textureLoad(geo_field,vec2i(input.map_cell),0,0).a*255.0));
+    let kind=u32(round(textureLoad(geo_field,vec2i(input.map_cell),0,0).a*255.0))&7u;
     let hard_bank=!tidal_kind(kind);
     if hard_bank && !connected_water(input) {discard;}
     var b=shore_at(pos);

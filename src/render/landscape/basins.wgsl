@@ -17,7 +17,7 @@ fn basin_cell(p:vec2i)->bool {
 fn vs_basin(@builtin(vertex_index) idx:u32, instance:Instance)->VertexOutput {
     var v=tile_vertex(idx,instance);
     let cell=vec2i(v.map_cell);
-    let k=u32(round(textureLoad(geo_field,cell,0,0).a*255.));
+    let k=u32(round(textureLoad(geo_field,cell,0,0).a*255.))&7u;
     if k==0u || k==2u || k==5u || !basin_cell(cell) {
         v.position=vec4f(2.,2.,0.,1.);
     }

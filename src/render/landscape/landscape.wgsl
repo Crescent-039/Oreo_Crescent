@@ -55,7 +55,8 @@ fn geo_pebbles(col:vec3f, p:vec2f, weight:f32) -> vec3f {
 fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     let cell=vec2i(input.map_cell);
     let dims=vec2f(textureDimensions(geo_field));
-    let kind=u32(round(textureLoad(geo_field,cell,0,0).a*255.0));
+    let profile_bits=u32(round(textureLoad(geo_field,cell,0,0).a*255.0));
+    let kind=profile_bits&7u;
     if kind==0u {return art;}
     // Artificial slopes, docks and mixed water cliffs stay authored.
     if !tidal_kind(kind) && connected_water(input) {return art;}
@@ -233,6 +234,10 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     albedo=substrate_response(albedo,survey,kind,absolute,rain,snow,
         vec4f(loam,granite,puddles,flow_masks.a),vec3f(grass.a,soil.a,stone.a),rise);
     albedo=weathered_ground(albedo,survey,soil.rgb,stone.rgb,snow_albedo,kind,p,snow,rain,speck);
+    let decoration=profile_bits>>3u;
+    if decoration!=0u {
+        albedo=site_detail(albedo,decoration,p-input.map_cell,input.map_cell,warp.x,rain,snow,stone.rgb);
+    }
     return mix(art,saturate(albedo),geo.detail.x);
 }
 

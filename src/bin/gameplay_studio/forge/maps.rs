@@ -71,6 +71,8 @@ struct Recipe {
     deposits: Vec<Deposit>,
     #[serde(default)]
     objects: Vec<Object>,
+    #[serde(default)]
+    districts: Vec<layout::districts::District>,
     lighting: Option<Lighting>,
     #[serde(default)]
     triggers: Vec<Trigger>,
@@ -148,6 +150,7 @@ fn check_limits(limits: &Limits) -> Result<()> {
 fn recipe(v: &Value) -> Result<Recipe> {
     let mut s: Recipe = serde_json::from_value(v.clone()).context("map recipe")?;
     ensure!(s.version == 1, "map version must be 1");
+    layout::districts::expand(&mut s)?;
     ensure!((2..=30).contains(&s.players), "players must be 2..30");
     ensure!(
         !s.name.trim().is_empty()
@@ -463,6 +466,7 @@ pub(super) fn describe() -> Value {
         "landform":{"requires":"--data, 2..8 players, size 64..504, excludes random",
             "height":"0..8","erosion":"0..24 passes","wavelength":"12..80 cells","baseRadius":"8..16",
             "river":{"size":"96..504 on both axes","width":"5..16","bend":"0..36","bridges":"1..3","approach":"6..96"},
+            "links":{"surface":["dirt","stone"],"through":"2..16 [rx,ry] along a dry route, may use existing bridges","width":"1, 3 (default), 5. Shoulders taper near slopes and reservations","budget":"32 links, 128 waypoints total"},
             "features":{"kind":["tributary","lake","island","ridge","ravine","trail"],"path":"1..64 [rx,ry] control points. Up to 64 features","radius":"tributary 3..24, lake/island 5..64, ridge/ravine 4..72, trail 1..5"},
             "cliffs":"0..8 plateaus with opposite ramps","cuts":"0 straight or 1..8 terrain cells of contour erosion","trees":"0..512","rocks":"0..256 TEMPERATE","spacing":"1..8"},
         "surface":{"biome":["meadow","tundra","badlands","volcanic","coast"],"weather":["clear","rain","snow","storm","blizzard","seasons","sandstorm"],
@@ -470,6 +474,7 @@ pub(super) fn describe() -> Value {
             "percent":["strength","variation","gravel","snow","moisture","forest","understory","wind","gusts","clouds","reflections","life","wear","precipitation",
                 "relief","ecology","erosion","craters","weathering","shoreDetail","slopeContrast","sunShadows",
                 "airDepth","waterMotion","contactFx","detailBudget","dayOffset","cropRows"],"seed":"u16, inherits map seed","scale":"20..400 percent",
+            "scenery":{"kinds":["rail","drain","hedge","quay","falls"],"shape":"up to 32 {kind,from:[rx,ry],to:[rx,ry]} lines. One cell axis, 1..256 steps, falls up to 14. No collisions."},
             "slopeContrast":"0..100 signed grade, crest, toe and paired ramp shoulders",
             "sunShadows":"0..100 projected sunlight on buildings and models. An enabled external sun filter takes priority.",
             "airDepth":"0..100 aerial perspective, valley fog and weather scattering",
@@ -492,6 +497,7 @@ pub(super) fn describe() -> Value {
         "roads":"up to 128. from/to on one axis, 3 cells wide. bridge:true requires exactly one water crossing. Requires --data.",
         "homeOre":"default true. Each start receives one nearby field in plan mode.",
         "deposits":"up to 128. at, radius 1..12, density 1..12, gems (optional bool)",
+        "districts":{"kind":["village","farm","freight"],"at":"origin [rx,ry] of a 32x24 dry site, transpose:true for 24x32","limit":"6 sites, TEMPERATE. Stock civilian buildings and flat lots. Enable surface for scenery lines."},
         "objects":{"limit":2048,"kind":["unit","building","infantry","aircraft","tree","ship","shipyard"],"fields":["type","at","owner?","facing?","health?","footprint?","transferToSlot?"],"owner":"Neutral, computer or human (units only). transferToSlot grants a neutral building or shipyard to a zero-based start slot via a time-zero trigger. Multiple triggers can resolve on different simulation frames."},
         "lighting":"ambient, red, green, blue in 0..2, optional ground, level and fade {everyFrames:1..3600, stepPercent:1..200} for ambient triggers",
         "lighting.emitters":"Up to 32 overrides {type,radiusCells:0.25..32,intensity:0..2,tint:[red,green,blue] in -2..2}. Requires --data and a placed stock building. Applies to ALL buildings of each given type in this map.",
