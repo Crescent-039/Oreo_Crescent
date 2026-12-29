@@ -2,6 +2,8 @@
 
 《零号回声》是一关可从头玩到结算的单人样例。南极第十七站刚刚切断中继，三辆运输车请求进站。指挥官要先决定如何接应，再决定把最后一份电力交给谁。
 
+制作新战役请先读[排练台与 Lua 指令手册](forge-story-live.md)。运行 `00-启动排练台.cmd` 能直接从源文件开局、设断点和导出分关脚本。以下指南继续说明基础对白、动态任务和战场编排。
+
 ## 先走一遍
 
 - 试玩包里运行 `01-开始战役.cmd`。选「剧情」难度，点「接入电台」。第一次可试「静默接应」和「派车折返」。对白会自动播放，限时选项要亲自点。
@@ -36,7 +38,7 @@
 3. 修改文字或插入节点。修改对白后请同时换配音，或者取消该句的配音。保存文本不会合成人声。把自己的 WAV 和 PNG 放在工程根目录，重新打开工程即可选取。音频时长可用于换算对白帧数，自动预留 0.4 秒。
 4. 用「从此试读」检查分支。在等信号时可以模拟变量、收到信号或超时。这里预览对话和路由，战斗、镜头、单位行动和结算需要在游戏中看。Ctrl+Z 撤销，Ctrl+Shift+Z 重做。
 5. 看「检查剧本」。错误会阻止保存。提示用于指出未连接的节点、配音可能被截断、外部事件等情况。首次保存由浏览器请求文件夹写入权限。Ctrl+S 只写更改过的 JSON，保存时复查磁盘内容并回读。若文件被外部修改，先导出副本并比对，再重新打开工程。
-6. 运行 `03-构建并试玩.cmd`。工坊将源工程编译、验包并打开新包。原来的 `Campaigns/PolarEcho.oreopak` 始终保留。`04-打开原生工坊.cmd` 打开源工程，`05-静音试玩.cmd` 打开原版示例并关闭声音。
+6. 运行 `03-构建并试玩.cmd`。工坊将源工程编译、验包并打开新包。原来的 `Campaigns/PolarEcho.oreopak` 始终保留。`04-打开原生工坊.cmd` 查看基础插件。分关文件和共享 Lua 由排练台或 03、06 入口组装。`05-静音试玩.cmd` 打开原版示例并关闭声音。
 7. 双击 `06-导出战役包.cmd` 可单独导出，不启动游戏。新包放在 `Builds`，名称带内容摘要。对方已有配套程序和原版游戏数据时，只需传这份文件。试玩包原有的战役不会被覆盖。
 
 浏览器没有目录写权限时，使用「导入导出」逐一保存对应的 JSON。本例的完整副本包含五份编辑文档（旧工程未装战场编排时仍是四份），其余头像、语音、地图和 Lua 仍保存在项目文件夹。迁移整个项目时请复制完整的工程文件夹。
@@ -441,14 +443,15 @@ end)
 
 ```powershell
 python -B tools/story_workshop/build.py --output story.html
+python -B tools/story_workshop/live/test_authoring.py
 node --test tools/story_workshop/test_model.cjs
 python -B -m tools.forge_schema --check
 ```
 
-构建游戏和工坊后，在准备好的独立单机目录放置两个程序、运行库、配置以及 `Mods/Storywatch`。`VERA.INI` 和 `RA2MD.ini` 中设 `VoiceVolume=0`、`SoundVolume=0`、`ScoreVolume=0`、`MusicVolume=0`、`InGameMusic=no`。在仓库根目录运行回归。报告路径应为新的目录。
+构建游戏和工坊后，在准备好的独立单机目录放置两个程序、运行库、配置以及 `Mods/Storywatch`。`VERA.INI` 和 `RA2MD.ini` 中设 `VoiceVolume=0`、`SoundVolume=0`、`ScoreVolume=0`、`MusicVolume=0`、`InGameMusic=no`。在仓库根目录运行回归。将 `$install`、`$retail` 和 `$report` 分别指向单机隔离安装、原版数据和新的报告目录。
 
 ```powershell
-python -B -m tools.story_workshop.verify_campaign --install "D:/GPT/GameTest/Oreo/StorySolo" --data "D:/GPT/GameTest/Oreo/StoryRetail" --output "D:/GPT/results/Oreo-Story/Reports/local-check"
+python -B -m tools.story_workshop.verify_campaign --source examples/gameplay/Storywatch --install $install --data $retail --output $report
 ```
 
 在命令末尾加 `--mode field`，可单独核对过场交接、车队跟随、镜头定位、气泡时长、地面标绘、任务撤标和不同窗口的避让。加 `--mode chapters` 会在输出目录生成独立三关测试副本，从同一张原始地图派生出带不同路径点的关卡，检查地图选择、开场、前置解锁、过关奖励和重玩。加 `--mode scale` 可另建带 128 份关卡配置和 512 个节点的边界测试，只运行最后一关，从最后一个节点开始直到结算。这两种模式都只修改副本，原工程不变。
@@ -463,3 +466,29 @@ python -B -m tools.story_workshop.verify_campaign --install "D:/GPT/GameTest/Ore
 .\Tools\Build-Story.ps1 -Project PolarBranch -Export
 .\Tools\Build-Story.ps1 -Project PolarBranch -Play
 ```
+
+### 本地排练工具的装配与回归
+
+使用同一分支的游戏和工坊。示例命令假定 `$install` 已放置程序、运行库、`RenderFilters`、原版数据路径和一份干净的 `Mods/Storywatch`。首次装配可以在仓库根目录运行以下命令。请在新的工具目录运行，生成程序会保留同名的已有工程。只有制作便携工具包才需要准备本机的 Windows CPython。
+
+```powershell
+$workshop = "tools/story_workshop"
+New-Item -ItemType Directory -Path "$install/Tools" -Force
+Copy-Item "$workshop/live" "$install/Tools/live" -Recurse
+Copy-Item "$workshop/Build-Story.ps1" "$install/Tools/"
+Copy-Item "$workshop/Start-Lab.cmd" "$install/00-启动排练台.cmd"
+python -B "$workshop/portable.py" "$install/Tools/runtime"
+python -B "$workshop/live/make_examples.py" --mods "$install/Mods"
+python -B "$workshop/build.py" --project "$install/Mods/Storywatch" --output "$install/02-剧情工坊.html"
+```
+
+日常开发推荐直接使用随包的 00 入口。有完整 Python 3.10 或更新版本时，也可从仓库运行排练台。回归必须指向隔离的单机目录，不能与正在排练的游戏共用同一路径。
+
+```powershell
+python -B tools/story_workshop/live/rehearse.py --kit $install --project Storywatch --check
+python -B tools/story_workshop/live/rehearse.py --kit $install --project Storywatch --export
+python -B tools/story_workshop/live/verify_live.py --kit $install --sources "$install/Mods" --output $liveReport
+python -B -m tools.story_workshop.live.verify_starter --kit $install --data $retail --package $starterPackage --output $starterReport
+```
+
+`$starterPackage` 指向 first-call 的导出文件，或通过新建向导生成并追加一关编号为 east 的双关工程。报告目录都要独立。预览使用游戏内的独立单机入口，正式回归使用已打包的战役进度和实际 HUD 输入。不要直接把未组装的分关源目录当作可发布的原生插件包。

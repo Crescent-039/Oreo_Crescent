@@ -336,16 +336,17 @@ def chapters(studio, game, assets, mod, output, record, *, large=False):
         print("Verified final reopen, replay and first-clear rewards", flush=True)
 
 
-def verify(install: Path, assets: Path, output: Path, mode="campaign") -> None:
+def verify(install: Path, assets: Path, output: Path, mode="campaign", project="Storywatch") -> None:
     studio = install / "OreoStudio.exe"
     game = install / "Oreo.exe"
-    mod = install / "Mods/Storywatch"
+    mod = install / "Mods" / project
+    require(mod.resolve().parent == install.resolve() / "Mods", "Expected an isolated mod directory")
     for name in ("VERA.INI", "RA2MD.ini"):
         cfg = (install / name).read_text(encoding="utf-8-sig").splitlines()
         for field in ("VoiceVolume=0", "SoundVolume=0", "ScoreVolume=0",
                       "MusicVolume=0", "InGameMusic=no"):
             require(field in cfg, f"Please mute {field} in the isolated {name}")
-    os.environ.pop("OREO_STUDIO_VOICE_VOLUME", None)
+    os.environ["OREO_STUDIO_VOICE_VOLUME"] = "0"
     os.environ.pop("OREO_STUDIO_REEL", None)
     if mode == "reel":
         os.environ["OREO_STUDIO_REEL"] = "1"
@@ -412,6 +413,26 @@ def verify(install: Path, assets: Path, output: Path, mode="campaign") -> None:
                     "Campaign progress did not survive reopening")
 
 
+def verify_source(install: Path, assets: Path, output: Path, mode: str, source: Path) -> None:
+    """Run the same workflow as an author export without writing into the source tree."""
+    import sys
+    from tempfile import TemporaryDirectory
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "live"))
+    try:
+        from authoring import snapshot
+        from control import validate_book
+        from studio import checked, materialize
+    finally:
+        sys.path.pop(0)
+
+    draft = validate_book(install, snapshot(source)[1])
+    checked(install, draft)
+    with TemporaryDirectory(dir=install / "Mods", prefix="QaBook") as temporary:
+        project = Path(temporary)
+        materialize(project, draft.files)
+        verify(install, assets, output, mode, project.name)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--install", type=Path, required=True, help="Prepared, muted single-player test directory")
@@ -421,5 +442,11 @@ if __name__ == "__main__":
                         choices=["campaign", "opening", "reel", "field", "chapters", "scale", "events"],
                         help="Full campaign, opening, 900-frame recording, battlefield overlays, "
                              "chapter progression, 128-stage boundary check or isolated event assertions")
+    projects = parser.add_mutually_exclusive_group()
+    projects.add_argument("--project", default="Storywatch", help="Isolated assembled project under Mods")
+    projects.add_argument("--source", type=Path, help="Assemble the entire editable Storywatch source first")
     opts = parser.parse_args()
-    verify(opts.install.resolve(), opts.data.resolve(), opts.output.resolve(), opts.mode)
+    if opts.source:
+        verify_source(opts.install.resolve(), opts.data.resolve(), opts.output.resolve(), opts.mode, opts.source.resolve())
+    else:
+        verify(opts.install.resolve(), opts.data.resolve(), opts.output.resolve(), opts.mode, opts.project)

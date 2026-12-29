@@ -420,6 +420,7 @@ end)
 Plugin.provide("signal",function(name)
     assert(key(name),"invalid signal")
     signals[name]=true
+    Events.emit("signal",{name=name})
     return true
 end)
 Plugin.provide("set",function(arg) flag(arg.var,arg.value) return true end)

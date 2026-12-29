@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Oreo · 剧情排练台</title>
+<link rel="stylesheet" href="panel.css"><link rel="icon" href="data:,">
+<script src="panel.js" defer></script>
+</head>
+<body>
+<svg aria-hidden="true" width="0" height="0" class="symbols"><defs>
+<symbol id="i-play" viewBox="0 0 24 24"><path fill="currentColor" d="M6 3 21 12 6 21Z"/></symbol>
+<symbol id="i-pause" viewBox="0 0 24 24"><path fill="currentColor" d="M5 4h5v16H5zm9 0h5v16h-5z"/></symbol>
+<symbol id="i-step" viewBox="0 0 24 24"><path fill="currentColor" d="M4 4 17 12 4 20zM18 4h2v16h-2z"/></symbol>
+<symbol id="i-reload" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></symbol>
+<symbol id="i-book" viewBox="0 0 24 24"><path d="M3 5Q8 3 12 6Q16 3 21 5V20Q16 18 12 21Q8 18 3 20ZM12 6V21"/></symbol>
+<symbol id="i-box" viewBox="0 0 24 24"><path d="M12 3 21 7 12 11 3 7ZM3 7V17L12 21 21 17V7M12 11V21"/></symbol>
+<symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" fill="currentColor" rx="2"/></symbol>
+<symbol id="i-down" viewBox="0 0 24 24"><path d="M4 15v5h16v-5M12 3v13m-5-5 5 5 5-5"/></symbol>
+<symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12Q12 -3 22 12Q12 27 2 12"/><circle cx="12" cy="12" r="3"/></symbol>
+</defs></svg>
+<header>
+<div class="logo">
+<svg viewBox="0 0 52 52" width="45" height="45" aria-hidden="true"><circle cx="26" cy="26" r="19" stroke-dasharray="41 6 26 46" transform="rotate(-36 26 26)" stroke="#f0c482" fill="none" stroke-width="2"/><path d="M5 46 25 24" stroke="#f0c482" stroke-width="3"/><path d="M24 26Q13 17 43 3Q38 11 40 16L25 26Z" fill="#79ded3"/><path d="M25 26Q28 15 48 12Q40 26 25 26Z" fill="#e99985"/><path d="M26 12Q26 26 40 26Q26 26 26 40Q26 26 12 26Q26 26 26 12" fill="#fff2cb"/></svg>
+<div><b>Oreo</b><span>STORY LAB</span></div>
+</div>
+<h1>剧情排练台</h1>
+<div id="status" class="badge">连接中</div>
+<nav><button class="light" id="create">＋ 新建</button><a href="editor" target="_blank" rel="noopener">剧情工坊 ↗</a><a href="manual.html" target="_blank" rel="noopener"><svg><use href="#i-book"/></svg>使用手册</a><button id="exit" class="light">退出</button></nav>
+</header>
+<main>
+<section class="setup">
+<label class="project"><span>战役工程</span><select id="project" aria-label="战役工程"></select></label>
+<label class="stage"><span>关卡</span><select id="stage" aria-label="关卡"></select></label>
+<label><span>难度</span><select id="difficulty"></select></label>
+<label class="preset"><span>排练入口</span><select id="preset"></select></label>
+<button id="gear" title="游戏窗口尺寸和地图种子" aria-label="启动设置">⚙</button>
+<button id="start" class="primary"><svg><use href="#i-play"/></svg><span>从源文件启动</span></button>
+<button id="stop" class="danger" data-live title="结束本次排练"><svg><use href="#i-stop"/></svg>结束</button>
+</section>
+<aside id="banner" hidden role="alert"><span id="issue"></span><button id="locate" class="light">查看源文件</button></aside>
+<div class="tools">
+<div class="tabs" role="navigation">
+<button data-tab="director" class="chosen">排练</button><button data-tab="battle">战场</button>
+<button data-tab="editor">源文件</button><button data-tab="history">运行记录</button>
+</div>
+<div class="grow"></div>
+<label class="switch"><input id="watch" type="checkbox" checked><i></i>保存即重载</label>
+<button id="apply" title="重新读取源文件并尝试安全重载"><svg><use href="#i-reload"/></svg>重载</button>
+<button id="check">检查全卷</button>
+<button id="export" class="accent"><svg><use href="#i-box"/></svg>导出战役包</button>
+</div>
+<section id="director" class="surface page">
+<div class="panel stack nodes">
+<div class="head"><h2>剧情节点</h2><span id="count" class="tag"></span><button class="light end" id="follow">定位当前</button></div>
+<div class="search"><span aria-hidden="true">⌕</span><input type="search" id="query" placeholder="搜索角色、对白或编号" aria-label="查找节点"></div>
+<div id="nodes" class="scroll grow" aria-label="节点列表"></div>
+<div class="foot hint">点左侧圆点设置断点，选中节点可单独试播</div>
+</div>
+<div class="stack mid">
+<article class="panel focus">
+<div class="timebar"><span id="playing" class="dot">待启动</span><span class="grow"></span><span id="clock">00:00.00</span><span class="tick" id="frame">F 000000</span></div>
+<div class="transcript">
+<div id="mountains" aria-hidden="true"></div><img id="face" alt="" hidden>
+<div id="monitor" class="readout">
+<div class="up"><span id="channel">剧本预览</span><span id="chapter"></span></div><h3 id="speaker"></h3>
+<div id="words"></div><div id="choices"></div>
+</div>
+</div>
+<div class="meter"><i id="progress"></i></div>
+<div class="transport">
+<button id="pause" class="accent" data-live title="播放或暂停 · F8"><svg><use href="#i-pause"/></svg><span>暂停</span></button>
+<button id="step" data-live title="暂停并单步 · F10"><svg><use href="#i-step"/></svg>一帧</button>
+<button id="again" data-live title="重新播放本句，不重复派兵"><svg><use href="#i-reload"/></svg>重听</button>
+<button id="next" data-live>下一句 ›</button>
+<button id="cut" data-live title="停止当前通话，释放独占镜头">停播</button>
+</div>
+</article>
+<article class="panel selected">
+<div class="head"><h2>选中节点</h2><span id="selectedID" class="mono tag"></span><span id="selectedInfo" class="hint end"></span></div>
+<div id="selectedText"></div>
+<div class="row">
+<button id="jump" class="accent">试播此处</button><button id="toggleBreak">设断点</button>
+<button id="editNode" class="light end">编辑文本 ↗</button>
+</div>
+</article>
+<article class="panel stack grow">
+<div class="head"><h2>当前目标</h2><span id="phase" class="hint end"></span></div>
+<div id="goals" class="scroll grow"></div>
+</article>
+</div>
+<div class="stack side">
+<article class="panel stack breaks">
+<div class="head"><h2>断点</h2><span class="tag" id="nBreak"></span><button class="light end" id="clear">清空</button></div>
+<div class="row"><select id="kind" aria-label="断点类型"><option value="frame">帧号</option><option value="flag">变量</option><option value="field">字段</option></select><select id="bpFlag" hidden aria-label="断点变量"></select><input id="field" hidden placeholder="插件名:字段" aria-label="断点字段"><input type="number" id="threshold" value="120" aria-label="断点值"><button id="add" class="accent" aria-label="添加断点">＋</button></div>
+<div class="scroll grow" id="breaks"></div>
+</article>
+<article class="panel saves">
+<div class="head"><h2>场景检查点</h2><span class="hint end" id="nSave">仅本局</span></div>
+<div class="row"><select class="grow" id="slots" aria-label="检查点"></select><button id="capture" data-live>保存</button><button id="restore" data-live>还原</button></div>
+</article>
+<article class="panel stack grow watches">
+<div class="head"><h2>变量监视</h2><button class="light end" id="watchAll">全部字段 ↗</button></div>
+<div id="watches" class="scroll grow"></div>
+</article>
+</div>
+</section>
+<section id="battle" class="page battle" hidden>
+<article class="panel stack"><div class="head"><h2>演员状态</h2><span class="hint end">地图坐标 / 生命值</span></div>
+<div class="scroll grow" id="actors"></div><div class="foot hint">未绑定或已离场的单位显示为破折号</div></article>
+<div class="stack">
+<article class="panel stack"><div class="head"><h2>脚本与环境</h2><span id="taskInfo" class="hint end"></span></div>
+<div class="pad"><div id="scenePicker"></div><div class="row"><button data-send="skip" data-live>跳过并结算</button><button data-send="cancel" data-live>取消后续步骤</button></div>
+<p class="hint" id="movieNotice">镜头被开场占用时，请先停播再试镜。</p><button data-send="cut" data-live>停播当前通话</button></div></article>
+<article class="panel stack grow"><div class="head"><h2>战场调度</h2></div><div class="pad scroll" id="actionPicker"></div></article>
+</div>
+<article class="panel stack"><div class="head"><h2>目标模拟</h2><span class="hint end">仅本次排练</span></div>
+<div class="scroll grow" id="objectives"></div><div id="battleInfo" class="foot hint"></div></article>
+</section>
+<section id="editor" class="page editor" hidden>
+<article class="panel stack">
+<div class="head"><h2>工程文件</h2><button id="reopen" class="light end">重新读取</button></div>
+<div id="files" class="scroll grow"></div><div class="hint foot">保存会先检查当前关卡，并备份原文件。</div>
+</article>
+<article class="panel stack code">
+<div class="head"><b id="filename" class="mono"></b><span id="unsaved" class="hint"></span><button class="end" id="format">整理 JSON</button><button id="save" class="primary" title="检查并保存 · Ctrl+S"><svg><use href="#i-down"/></svg>检查并保存</button></div>
+<div class="sourcebox"><pre id="lines" class="mono"></pre><textarea id="source" class="mono" aria-label="源代码" spellcheck="false" wrap="off" autocapitalize="off" autocomplete="off" autocorrect="off"></textarea></div>
+<div class="foot"><span class="hint" id="where"></span><span class="hint end" id="cursor"></span></div>
+</article>
+</section>
+<section id="history" class="page history" hidden>
+<article class="panel stack"><div class="head"><h2>操作与检查</h2></div><div class="scroll grow" id="logs"></div></article>
+<article class="panel stack"><div class="head"><h2>引擎字段</h2><input id="filter" type="search" class="end" placeholder="筛选字段" aria-label="筛选字段"></div><div class="scroll grow" id="all"></div></article>
+<article class="panel stack"><div class="head"><h2>事件追踪</h2><span class="hint end">最近 20 项</span></div><div class="scroll grow" id="trace"></div></article>
+</section>
+<footer><span id="sourceState" class="dot"></span><span id="notice" role="status"></span><span class="end mono" id="stamp">本机 · 静音</span></footer>
+</main>
+<dialog id="newBook">
+<div class="head"><h2>新建</h2></div>
+<div class="pad"><label>创建内容<select id="newKind"><option value="book">独立战役</option><option value="stage">为当前战役增加一关</option></select></label>
+<label id="previousLine" hidden>通关后解锁本关的前置关卡<select id="previous"></select></label>
+<label><span id="newTitleLabel">战役标题</span><input id="newTitle" maxlength="20" placeholder="如　极夜通信"></label>
+<label><span id="newIdLabel">独立工程目录与战役 ID</span><input id="newId" maxlength="32" spellcheck="false" placeholder="如　polar-night"></label>
+<p id="bookHint" class="hint">在 Mods 下创建新工程，使用南极示例地图和两位角色。开局、选项与目标由脚本控制，通关不需要特定建筑或车队。新战役请使用全新的编号。</p>
+<p id="stageHint" class="hint" hidden>新增一关，沿用前置关卡的地图。自动生成独立对白和 Lua 文件，播放结束即胜利。请在正式发布前替换示例胜利条件。保存后请在剧情工坊重新打开工程。</p>
+<p id="newError" class="error"></p>
+<div class="row"><button id="cancelCreate">取消</button><button id="confirmCreate" class="primary end">创建并打开</button></div></div>
+</dialog>
+<dialog id="settings">
+<div class="head"><h2>启动设置</h2></div><div class="pad">
+<label>窗口大小<select id="size"><option>1024x768</option><option selected>1280x720</option><option>1366x768</option><option>1600x900</option><option>1920x1080</option></select></label>
+<label>地图种子<input id="seed" type="number" value="1592590337" min="1" max="2147483647"></label>
+<p class="hint">下次开局生效。单机排练始终静音，不读写正式战役进度。</p>
+<button class="primary" id="acceptSettings">确定</button></div>
+</dialog>
+<dialog id="published"><div class="head"><h2>战役包已校验</h2></div><div class="pad"><p id="pkgInfo"></p><code id="pkgPath"></code><p id="hashText" class="hint mono"></p><div class="row"><button id="copy">复制路径</button><button class="primary end" id="done">完成</button></div></div></dialog>
+<div id="working" role="status" hidden></div>
+</body></html>

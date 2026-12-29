@@ -477,6 +477,7 @@ Plugin.provide("cancel",function(id) return not closed and retire(tracks[id],"ca
 Plugin.provide("signal",function(name)
     if closed or not key(name) then return false end
     notify("signal",name)
+    Events.emit("signal",{name=name})
     return true
 end)
 Plugin.provide("show",function(r)

@@ -1,0 +1,173 @@
+{
+  "locations": {
+    "north": 4,
+    "intake": 27,
+    "road": 21
+  },
+  "variables": [
+    "relaySeen",
+    "parallelDone",
+    "timeoutTaken",
+    "scriptResult",
+    "saved"
+  ],
+  "commands": [
+    "approach",
+    "patrol",
+    "standby",
+    "testTimeout",
+    "resupply",
+    "handoff",
+    "transmission",
+    "arrival"
+  ],
+  "signals": [
+    "docked",
+    "ready",
+    "rescueStarted",
+    "knock",
+    "clear"
+  ],
+  "groups": {
+    "scouts": [
+      {
+        "side": "us",
+        "type": "LTNK",
+        "at": "north"
+      }
+    ]
+  },
+  "scenes": {
+    "overcast": {
+      "mode": "radio",
+      "frames": 150,
+      "weather": [
+        {
+          "at": 0,
+          "ambient": 95,
+          "snow": 30
+        },
+        {
+          "at": 50,
+          "ambient": 62,
+          "snow": 195,
+          "wind": 72,
+          "speed": 163,
+          "size": 126
+        },
+        {
+          "at": 150,
+          "ambient": 99,
+          "snow": 40
+        }
+      ]
+    },
+    "intakePan": {
+      "mode": "guide",
+      "frames": 104,
+      "camera": [
+        {
+          "at": 0,
+          "waypoint": 21,
+          "zoom": 145
+        },
+        {
+          "at": 104,
+          "waypoint": 27,
+          "zoom": 115
+        }
+      ],
+      "keep": true
+    }
+  },
+  "presets": {
+    "driver": {
+      "title": "第一次抉择 · 点灯或静默",
+      "node": "route"
+    },
+    "beforeGate": {
+      "title": "车队出发 · 点亮引导灯",
+      "flags": {
+        "route": 1
+      },
+      "steps": [
+        {
+          "op": "jump",
+          "id": "ignite"
+        }
+      ],
+      "node": "open"
+    },
+    "lastPower": {
+      "title": "第二次抉择 · 救援或增援",
+      "flags": {
+        "route": 1
+      },
+      "steps": [
+        {
+          "op": "jump",
+          "id": "ignite"
+        },
+        {
+          "op": "jump",
+          "id": "open"
+        },
+        {
+          "op": "restart",
+          "id": "doctor"
+        }
+      ],
+      "node": "spare"
+    },
+    "rescuePlan": {
+      "title": "医生上车 · 救援车折返",
+      "flags": {
+        "route": 1
+      },
+      "steps": [
+        {
+          "op": "jump",
+          "id": "ignite"
+        },
+        {
+          "op": "jump",
+          "id": "open"
+        },
+        {
+          "op": "restart",
+          "id": "doctor"
+        }
+      ],
+      "node": "rescue"
+    },
+    "holdGate": {
+      "title": "守住北门 · 调来增援",
+      "flags": {
+        "route": 2
+      },
+      "steps": [
+        {
+          "op": "jump",
+          "id": "patrol"
+        },
+        {
+          "op": "jump",
+          "id": "open"
+        },
+        {
+          "op": "restart",
+          "id": "doctor"
+        },
+        {
+          "op": "jump",
+          "id": "reinforce"
+        }
+      ],
+      "node": "stand"
+    },
+    "shortRadio": {
+      "title": "备用通讯 · 分关对白",
+      "node": "station.ping"
+    }
+  }
+}

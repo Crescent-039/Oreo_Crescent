@@ -783,7 +783,7 @@ async function save(){
   }
   for(const x of done)rawSource[x.k]=x.next;
   clean=JSON.stringify(project);baseline=S.clone(project);
-  flash('已写回并复读 '+writes.length+' 个文件。请重新打包战役。');
+  flash('已写回并复读 '+writes.length+' 个文件。可在排练台查看改动，发布前请重新导出。');
 }
 
 function showIssues(){
@@ -795,7 +795,7 @@ function help(){
     '<p><b>二　连接剧情</b><br>选择左侧节点，修改对白、下一节点或条件。“插入”会接在有唯一下一节点的当前条目后面。移动上下顺序只改变列表。在「气泡」创建战场短句，回到对白、选择、事件或等待节点选取。任务里的「战场标记」可为目标开启图标、进度和屏外指引。</p>'+
     '<p><b>三　战场编排</b><br>从关卡设置复制后续关卡，指定解锁条件与开场节点。标绘中点地图路径点画路线。演员绑定单位后，在动作中排队形、在事件中配触发条件与气泡。先处理红色检查提示，再保存工程。</p>'+
     '<p><b>四　试读和保存</b><br>试读时直接点选路径。等待信号时可以模拟成功或超时，不会改动游戏。撤销使用 Ctrl+Z，保存使用 Ctrl+S。配音只在点击试听时播放。</p>'+
-    '<p><b>五　重新打包</b><br>保存写回的是源工程。打开 Oreo 工坊检查并构建，然后启动新生成的战役包。旧战役包不会自动变化。</p><p class="note">本页离线运行。浏览器不支持目录写入时，可用“导入导出”逐一导出 JSON 文件。</p>');
+    '<p><b>五　排练与发布</b><br>保存会写回源工程。在剧情排练台打开同一工程，可以自动重载、设置断点和重开场景。含 Story.json 的工程请从排练台检查全卷并导出，这样才会组装分关对白和 Lua。旧战役包不会自动变化。</p><p class="note">本页离线运行。浏览器不支持目录写入时，可用“导入导出”逐一导出 JSON 文件。</p>');
 }
 function testing(key,reset=false) {
   if(reset||!test)test={flags:new Map(Object.entries(h().flags||{})),trace:[]};

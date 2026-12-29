@@ -259,7 +259,8 @@ function on_frame(t)
         checkConvoy()
         if phase>=4 then return end
     end
-    local d=t-dispatch
+    -- During rehearsal a direct jump to the defensive phase can bypass dispatch.
+    local d=dispatch and t-dispatch or -1
     if d==40 then wave(-1,route==1 and {"INIT","LTNK","INIT","YTNK"} or {"INIT","INIT","LTNK"}) end
     if assault==0 and d%90==0 then
         vera.action("Heal",hq,{value=350})

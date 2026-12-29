@@ -23,6 +23,29 @@ foreach ($item in @($studio,$game,(Join-Path $src 'flow.json'),(Join-Path $src '
 }
 $utf8 = [Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = $utf8
+# Story sources are assembled in an isolated directory. They are never
+# overwritten by the package or substituted into a running campaign.
+if (Test-Path -LiteralPath (Join-Path $src 'Story.json') -PathType Leaf) {
+    $runner = Join-Path $Kit 'Tools\runtime\python.exe'
+    $main = Join-Path $Kit 'Tools\live\rehearse.py'
+    if (!(Test-Path -LiteralPath $runner -PathType Leaf)) {
+        $runner = (Get-Command -Name 'python.exe' -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    }
+    if (!(Test-Path -LiteralPath $main -PathType Leaf)) { throw "Missing story assembler $main" }
+    $package = & $runner -I -S -B $main --kit $Kit --project $Project --export
+    if ($LASTEXITCODE -or !$package -or !(Test-Path -LiteralPath $package -PathType Leaf)) {
+        throw 'Story preflight or package verification failed'
+    }
+    Write-Output "Verified $package"
+    if ($Export) { Write-Output "Exported $package" }
+    if ($Play) {
+        if (!$env:OREO_STUDIO_VOICE_VOLUME) { $env:OREO_STUDIO_VOICE_VOLUME='82' }
+        & $studio --campaign $package --game $game
+        if ($LASTEXITCODE) { throw "Campaign returned $LASTEXITCODE" }
+    }
+    return
+}
+
 $owner = [Diagnostics.ProcessStartInfo]::new()
 $owner.WorkingDirectory = $Kit
 $owner.FileName = $studio

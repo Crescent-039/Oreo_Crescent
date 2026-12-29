@@ -1,0 +1,12 @@
+[
+  {
+    "id": "docking",
+    "on": "signal",
+    "key": "docked",
+    "say": "gate",
+    "speaker": "hq",
+    "priority": 8,
+    "times": 3,
+    "cooldown": 20
+  }
+]

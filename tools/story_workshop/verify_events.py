@@ -47,12 +47,15 @@ def verify_events(studio, game, assets, mod, record):
             write(path, data)
             beacon = plugins / "Beacon/logic.lua"
             script = beacon.read_text(encoding="utf-8")
-            hook = "function on_frame(t)"
+            # The script scheduler also owns an on_frame wrapper. Inject the
+            # driver only at the station's original combat-phase guard.
+            guard = "\n    if phase~=2 and phase~=3 then return end"
+            hook = "function on_frame(t)" + guard
             require(script.count(hook) == 1, "Update the station test hook")
             # The late marker proves that the critical logic was still
             # running after the final assertion, including on quiet frames.
             code = HEADER + driver + f'    if t=={frames - 4} then mark("pulses",49) end\n'
-            beacon.write_text(script.replace(hook, code), encoding="utf-8")
+            beacon.write_text(script.replace(hook, code + guard), encoding="utf-8")
             case = read(root / "Acceptance/rescue.json")
             case.update(
                 inputs=[s for s in case["inputs"] if s["frame"] <= 19],
