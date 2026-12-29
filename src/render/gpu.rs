@@ -22,6 +22,9 @@ use anyhow::{Context, Result, bail};
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
+#[cfg(windows)]
+#[path = "dx12_present.rs"]
+mod dx12_present;
 #[path = "web_present.rs"]
 mod web_present;
 
@@ -141,11 +144,13 @@ pub(crate) fn webgl_fallback(device: &wgpu::Device) -> bool {
     }
 }
 
-/// One production frame, backed by either the window or its hidden capture target.
+/// One production frame, backed by a swapchain or an offscreen target.
 pub struct GpuFrame {
     pub texture: wgpu::Texture,
     surface: Option<wgpu::SurfaceTexture>,
     web_present: Option<Arc<web_present::WebPresent>>,
+    #[cfg(windows)]
+    dx12_present: Option<(Arc<dx12_present::Presenter>, bool)>,
 }
 
 impl GpuFrame {
@@ -154,12 +159,19 @@ impl GpuFrame {
             texture: surface.texture.clone(),
             surface: Some(surface),
             web_present: None,
+            #[cfg(windows)]
+            dx12_present: None,
         }
     }
 
     /// Hand the acquired surface texture to the queue. wgpu 30 moved
     /// presentation off `SurfaceTexture`, so the caller passes its queue.
     pub fn present(self, queue: &wgpu::Queue) {
+        #[cfg(windows)]
+        if let Some((presenter, vsync)) = self.dx12_present {
+            presenter.present(queue, self.web_present.as_deref(), vsync);
+            return;
+        }
         if let Some(surface) = self.surface {
             if let Some(presenter) = self.web_present {
                 presenter.present(&surface);
@@ -169,7 +181,7 @@ impl GpuFrame {
     }
 }
 
-/// Derived render target for an explicitly hidden diagnostic window.
+/// Render target for capture or presentation without a swapchain.
 struct CaptureTarget {
     texture: wgpu::Texture,
 }
@@ -182,7 +194,7 @@ impl CaptureTarget {
     ) -> Self {
         Self {
             texture: device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("Hidden Capture Frame"),
+                label: Some("Offscreen Frame"),
                 size: wgpu::Extent3d {
                     width: config.width,
                     height: config.height,
@@ -213,6 +225,8 @@ impl CaptureTarget {
             texture: self.texture.clone(),
             surface: None,
             web_present: None,
+            #[cfg(windows)]
+            dx12_present: None,
         }
     }
 }
@@ -274,6 +288,8 @@ pub struct GpuContext {
     /// Exact identity returned by the adapter that backs this context.
     adapter_info: wgpu::AdapterInfo,
     capture_target: Option<CaptureTarget>,
+    #[cfg(windows)]
+    dx12_present: Option<Arc<dx12_present::Presenter>>,
     /// The GPU time of each frame, while the Performance Stats panel shows.
     timer: super::gpu_timer::GpuTimer,
     /// VERA's whole-viewport colour-vision filter. Every present path shares
@@ -406,6 +422,8 @@ impl GpuContext {
             surface_format: format,
             adapter_info,
             capture_target: Some(capture_target),
+            #[cfg(windows)]
+            dx12_present: None,
             timer: super::gpu_timer::GpuTimer::default(),
             color_vision: super::color_vision::ColorVisionFilter::new(),
             web_present: None,
@@ -684,7 +702,26 @@ impl GpuContext {
             config.format,
             config.present_mode
         );
-        surface.configure(&device, &config);
+        // DXGI flip presentation would disconnect the window DC from the
+        // displayed frames. Use the surface for adapter selection only.
+        let window_dc =
+            cfg!(windows) && !hidden_capture && adapter_info.backend == wgpu::Backend::Dx12;
+        #[cfg(windows)]
+        let dx12_present = if window_dc {
+            Some(Arc::new(dx12_present::Presenter::new(
+                &device,
+                window.clone(),
+                &config,
+            )?))
+        } else {
+            None
+        };
+        let surface = if window_dc {
+            None
+        } else {
+            surface.configure(&device, &config);
+            Some(surface)
+        };
         let ordinary_format = if present_offscreen {
             surface_format.add_srgb_suffix()
         } else {
@@ -740,7 +777,7 @@ impl GpuContext {
         let queue = super::frame_handoff::HandoffQueue::new(queue, handoff.waiter());
         Ok(Self {
             handoff,
-            surface: Mutex::new(Some(surface)),
+            surface: Mutex::new(surface),
             instance,
             window: Some(window),
             device,
@@ -749,6 +786,8 @@ impl GpuContext {
             surface_format,
             adapter_info,
             capture_target,
+            #[cfg(windows)]
+            dx12_present,
             timer,
             color_vision: super::color_vision::ColorVisionFilter::new(),
             web_present,
@@ -998,6 +1037,10 @@ impl GpuContext {
         if let Some(target) = &mut self.capture_target {
             target.resize(&self.device, &self.config);
         }
+        #[cfg(windows)]
+        if let Some(presenter) = &mut self.dx12_present {
+            *presenter = Arc::new(presenter.resized(&self.config));
+        }
         if self.web_present.is_some() {
             self.web_present = Some(Arc::new(web_present::WebPresent::new(
                 &self.device,
@@ -1054,6 +1097,17 @@ impl GpuContext {
         let mut surface = self.surface.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(target) = &self.capture_target {
             return Ok(Some(target.frame()));
+        }
+        #[cfg(windows)]
+        if let Some(presenter) = &self.dx12_present {
+            let mut frame = presenter.target.frame();
+            let vsync = self.config.present_mode == wgpu::PresentMode::Fifo;
+            frame.dx12_present = Some((presenter.clone(), vsync));
+            if let Some(conversion) = &self.web_present {
+                frame.texture = conversion.texture.clone();
+                frame.web_present = Some(conversion.clone());
+            }
+            return Ok(Some(frame));
         }
         let Some(surface) = surface.as_mut() else {
             return Ok(None);
