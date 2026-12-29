@@ -151,6 +151,10 @@ pub(crate) fn teleport_warp_out(
     let Some(entity) = substrate.entities.get(id) else {
         return;
     };
+    // A folded body has its own scan front in place of WarpOut at both ends.
+    if entity.chrono_warp().is_some_and(ChronoWarp::folded) {
+        return;
+    }
     let location = super::ground_pose::object_location(entity, resolved_terrain.as_ref());
     let world = crate::sim::anim_class::AnimWorldCoord {
         x: location.x,
@@ -323,6 +327,10 @@ pub struct ChronoWarp {
     /// store consumes it when converting one of those saves.
     #[serde(rename = "warped_out")]
     legacy_warped_out: bool,
+    /// Only Chronosphere casts can arm this. Reinforcements and
+    /// independent teleports retain their own sequencing.
+    #[serde(default)]
+    fold: bool,
     /// Techno `+0x271` WarpingIn: set by state 2, cleared by TimerCheck's
     /// expiry and state 7.
     warping_in: bool,
@@ -334,6 +342,9 @@ impl std::hash::Hash for ChronoWarp {
         self.timer.hash(state);
         self.destination.hash(state);
         self.latched.hash(state);
+        if self.fold {
+            b"chrono-fold".hash(state);
+        }
         self.is_departing().hash(state); // retain the historical Teleport hash
         self.warping_in.hash(state);
         // Existing Chronosphere warps have native pending0. Its absence and
@@ -359,8 +370,44 @@ impl ChronoWarp {
             destination,
             latched: true,
             legacy_warped_out: false,
+            fold: false,
             warping_in: false,
         }
+    }
+
+    pub(crate) fn from_sphere(destination: DriveCoord, frame: u32, fold: bool) -> Self {
+        Self {
+            fold,
+            ..Self::new(destination, frame)
+        }
+    }
+
+    pub(crate) fn folded(&self) -> bool {
+        self.fold
+    }
+
+    // The body's own clock also covers a nearby-cell retry and a saved
+    // game restored while arriving. No render frame count enters the sim.
+    fn materialization(&self, now: u32, stable_id: u64) -> Option<f32> {
+        if !self.fold {
+            return None;
+        }
+        let duration = self.timer.duration().max(1) as f32;
+        let remaining = self.timer.remaining(now as i32) as f32;
+        let phase = match self.state {
+            0 => 1.0,
+            1 => remaining / duration,
+            2..=5 => 0.0,
+            6 => {
+                // Offset the start AND end of the scan in a formation.
+                // The last actor finishes at 96.2% of the recovery timer.
+                let stagger = (stable_id % 5) as f32 * 0.048;
+                let u = (1.0 - remaining / duration - stagger) / 0.77;
+                u.clamp(0.0, 1.0)
+            }
+            _ => 1.0,
+        };
+        Some(phase.clamp(0.0, 1.0))
     }
 
     /// Chrono reinforcement65F208: the newly placed member starts
@@ -541,6 +588,11 @@ impl crate::sim::game_entity::GameEntity {
     /// (`0x00719351`), which only the active warp Teleport holds.
     pub(crate) fn active_chrono_warp(&self) -> Option<&ChronoWarp> {
         self.locomotor.as_ref()?.teleport_runtime()?.chrono()
+    }
+
+    /// Coverage for the optional Chronosphere material, before per-pixel noise.
+    pub fn chrono_fold_phase(&self, frame: u32) -> Option<f32> {
+        self.chrono_warp()?.materialization(frame, self.stable_id())
     }
 
     /// Techno `+0x27C`, the Chronosphere's warp latch.

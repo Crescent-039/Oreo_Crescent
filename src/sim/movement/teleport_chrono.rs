@@ -125,6 +125,8 @@ use crate::sim::world::{FrameAdvanceError, FrameEffects, ObjectAiCtx, Simulation
 
 /// State 0's timer (`0x007197DF`, `MOV ECX,0x3C`).
 const CHRONO_WARP_OUT_FRAMES: i32 = 0x3C;
+/// Frame the outgoing column clears the formation in the optional effect.
+pub const FOLD_LIFT_FRAMES: i32 = 4;
 /// CellClass `+0x140`: a bridge over the cell, and the bit Update_Position
 /// requires with it (`0x00718452..0x0071846E`).
 const CELL_FLAG_BRIDGE: u32 = 0x100;
@@ -403,7 +405,12 @@ impl Simulation {
                     entity.set_warped_out(true); // 7197D0
                     if let Some(warp) = entity.chrono_warp_mut() {
                         warp.set_bytes(true, false);
-                        warp.start_timer(frame, CHRONO_WARP_OUT_FRAMES);
+                        let lift = if warp.folded() {
+                            FOLD_LIFT_FRAMES
+                        } else {
+                            CHRONO_WARP_OUT_FRAMES
+                        };
+                        warp.start_timer(frame, lift);
                         warp.set_state(1);
                     }
                 }
@@ -633,6 +640,13 @@ impl Simulation {
                     .get(id)
                     .map_or(0, |entity| entity.chrono_warp_delay());
                 if let Some(warp) = self.substrate.chrono_warp_mut(id) {
+                    // A clear destination normally leaves +284 at zero.
+                    // The new material needs an arrival interval even there.
+                    let delay = if warp.folded() {
+                        rules.general.chrono_delay.clamp(8, 120)
+                    } else {
+                        delay
+                    };
                     warp.start_timer(frame, delay);
                 }
                 teleport_warp_out(

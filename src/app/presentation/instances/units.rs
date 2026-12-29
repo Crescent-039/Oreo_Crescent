@@ -49,6 +49,9 @@ use crate::sim::movement::slope_transition::SLOPE_TRANSITION_FRAMES;
 use crate::ui::game_screen::GameScreen;
 use std::borrow::Cow;
 
+#[path = "chrono_phase.rs"]
+pub(super) mod chrono_phase;
+
 #[cfg(all(test, tests_app_presentation_instances))]
 #[path = "hover_draw_tests.rs"]
 mod hover_draw_tests;
@@ -1030,6 +1033,12 @@ pub(crate) fn unit_visitor<'a>(
                 let shadow_slope =
                     unit_shadow_slope(cells.as_ref(), entity.on_bridge(), geometry.xyz);
                 let interp_z = pos.z();
+                let (draw_decision, phase) = chrono_phase::resolve(
+                    entity,
+                    sim.session().binary_frame(),
+                    observer,
+                    draw_decision,
+                );
                 let draw_state = draw_decision.state;
                 // A carried cargo has its Carryall's Location (AircraftClass::
                 // AI, SetLocation vt+0x1B4 at `0x004151AA`), so it is lit
@@ -1156,8 +1165,7 @@ pub(crate) fn unit_visitor<'a>(
                     &atlas.frame_counts,
                 );
 
-                // Chrono teleport doesn't tint the unit — the visual effect is the
-                // WarpOut animation overlay; the unit itself stays fully opaque.
+                // The optional phase is applied to the complete actor below.
                 let alpha: f32 = 1.0;
                 // 0x73B140's split is inside the same native parent draw call.
                 // Ground units, including those below bridges, keep LayerClass order.
@@ -1726,6 +1734,9 @@ pub(crate) fn unit_visitor<'a>(
                 }
                 if let Some(frame) = entity.local_look().model_frame {
                     super::model_frame::apply(frame, body_point, pieces, |p| &mut p.instance);
+                }
+                if let Some(phase) = phase {
+                    phase.apply(pieces, body_point[0]);
                 }
                 Some(DrawnBody {
                     render_pose,

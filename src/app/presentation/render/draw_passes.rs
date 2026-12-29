@@ -1533,6 +1533,16 @@ pub(super) fn dispatch_draw_passes(
     // composition's pixels with the UI camera, which scales frame pixels by
     // the Options zoom (`docs/en/zoom-one-pass.md`).
     drop(pass);
+    // Sample the actual battlefield after all world draws. Screen-fixed
+    // health bars, the clock, sidebar and cursor must never enter the lens.
+    match_state.match_presentation.chrono_fold.draw(
+        &renderer.gpu,
+        encoder,
+        renderer.game_frame_texture(),
+        process_assets.manager(),
+        renderer.batch_renderer.camera_uniform(),
+        tactical,
+    );
     if let Some(probe) = visual {
         probe.scene(renderer.gpu.device(), encoder, "world", view.texture());
     }

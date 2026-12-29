@@ -1713,6 +1713,10 @@ impl RuleSet {
         self.general.safety_altitude.hash(&mut hasher);
         self.general.line_trail_color_override.hash(&mut hasher);
         self.general.chrono_beam_color.hash(&mut hasher);
+        if self.general.chrono_fold {
+            b"chrono-fold-v1".hash(&mut hasher);
+            self.general.chrono_delay.hash(&mut hasher);
+        }
         self.general.lightning_warhead.hash(&mut hasher);
         self.general.weather_con_bolt_explosion.hash(&mut hasher);
         self.general.weapon_nullify_anim.hash(&mut hasher);

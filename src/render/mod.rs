@@ -33,6 +33,7 @@ pub mod building_light;
 pub mod building_zshape;
 pub mod cell_window;
 pub mod chrome_atlas;
+pub(crate) mod chrono_fold;
 pub(crate) mod chrono_screen;
 // Browser and mobile builds have no desktop resource folder.
 macro_rules! display_shader {

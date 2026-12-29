@@ -1446,6 +1446,11 @@ pub struct GeneralRules {
     /// Post-warp lock duration in game frames (ChronoDelay= in [General]).
     /// Applied after Chronosphere warp. Default 60 frames.
     pub chrono_delay: i32,
+    /// Opt-in two-click fold sequence. Only Chronosphere launches use the
+    /// shorter transit and the progressive materialization timer.
+    pub chrono_fold: bool,
+    /// Optional camera framing for maps demonstrating a fold. Percent.
+    pub chrono_fold_opening_zoom: i32,
     /// Chrono reinforcement warp delay in game frames (ChronoReinfDelay= in [General]).
     /// Default 180 frames.
     pub chrono_reinf_delay: i32,
@@ -2320,6 +2325,8 @@ impl Default for GeneralRules {
             harvester_load_rate: 2,
             harvester_dump_frames: 15,
             chrono_delay: 60,
+            chrono_fold: false,
+            chrono_fold_opening_zoom: 0,
             chrono_reinf_delay: 180,
             chrono_distance_factor: 48,
             chrono_trigger: true,
@@ -3491,6 +3498,8 @@ impl GeneralRules {
                 (rate * 900.0).clamp(0.0, u16::MAX as f64).ceil() as u16
             },
             chrono_delay: general.read_int("ChronoDelay", 60),
+            chrono_fold: general.read_bool("ChronoFold", false),
+            chrono_fold_opening_zoom: general.read_int("ChronoFold.OpeningZoom", 0),
             chrono_reinf_delay: general.read_int("ChronoReinfDelay", 180),
             chrono_distance_factor: general.read_int("ChronoDistanceFactor", 48),
             chrono_trigger: general.read_bool("ChronoTrigger", true),
