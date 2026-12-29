@@ -12,6 +12,8 @@ use crate::app::match_runtime::frame_pacer::LocalFramePacer;
 use crate::ui::main_menu_dialogs::options::DisplayTarget;
 
 mod focus;
+#[cfg(windows)]
+mod fullscreen;
 mod pointer;
 
 pub(crate) use focus::WindowFocus;
@@ -23,6 +25,8 @@ pub(crate) use pointer::OsPointer;
 /// deterministic simulation.
 pub(crate) struct PlatformState {
     pub(crate) window: PlatformWindow,
+    #[cfg(windows)]
+    pub(crate) fullscreen: fullscreen::WindowsFullscreen,
     /// The OS pointer over the window: the player's cursor lock, whether the
     /// pointer is over the client area, and the system arrow.
     pub(crate) pointer: OsPointer,
@@ -236,6 +240,8 @@ impl PlatformState {
     ) -> Self {
         Self {
             window,
+            #[cfg(windows)]
+            fullscreen: Default::default(),
             pointer: OsPointer::default(),
             hardware_cursor: Default::default(),
             modifiers: KeyboardModifiers {
