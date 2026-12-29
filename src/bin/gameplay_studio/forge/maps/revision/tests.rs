@@ -311,6 +311,7 @@ fn every_emitted_setting_is_safe_to_resurface_pause_and_restore() -> Result<()> 
             _ => json!(1),
         };
     }
+    style["keepGround"] = json!(true);
     style["trees"] = json!([
         {"id":"GWT01A","at":[36,34],"scale":100},
         {"id":"GWT16D","at":[37,34],"scale":150}

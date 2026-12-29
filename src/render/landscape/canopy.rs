@@ -10,7 +10,9 @@ mod fracture;
 mod growth;
 mod park;
 mod sight;
+mod sunprint;
 pub(super) use sight::{Outlines, SPANS};
+pub(super) use sunprint::enabled as projects_tile_shadows;
 
 use std::f32::consts::TAU;
 const SIDE: usize = 128;
@@ -56,6 +58,7 @@ struct Seedling {
     random: Noise,
     pixels: Vec<[u8; 4]>,
     depth: Vec<f32>,
+    footprint: Vec<[u8; 4]>,
 }
 
 impl Seedling {
@@ -64,11 +67,16 @@ impl Seedling {
             random: Noise((n + 182).wrapping_mul(0x63d83595)),
             pixels: vec![[0; 4]; 2 * AREA],
             depth: vec![f32::NEG_INFINITY; 2 * AREA],
+            footprint: Vec::new(),
         }
     }
     fn pixel(&mut self, x: i32, y: i32, z: f32, attr: [f32; 3], coverage: f32, leaf: bool) {
         if !(2..126).contains(&x) || !(2..126).contains(&y) || coverage < 0.04 {
             return;
+        }
+        if !self.footprint.is_empty() {
+            // Deposit before visibility testing, including twigs behind the trunk.
+            self.cast(x, y, z, coverage, leaf, attr[1]);
         }
         let i = usize::from(leaf) * AREA + y as usize * SIDE + x as usize;
         if self.depth[i] > z {
@@ -207,7 +215,14 @@ impl Seedling {
     }
 
     fn grow(index: usize) -> Self {
-        let mut v = Self::new(index as u32);
+        Self::sprout(index, false)
+    }
+
+    fn sprout(index: usize, print: bool) -> Self {
+        let mut v = Self::new(park::seed(index));
+        if print {
+            v.footprint.resize(AREA, [0; 4]);
+        }
         match index / 8 {
             8..=15 => v.park(index - 64),
             0 | 1 | 4 => v.deciduous(index),
@@ -220,7 +235,7 @@ impl Seedling {
         if !(40..64).contains(&index) {
             v.skylight();
             if index >= 64 {
-                v.leaf_relief();
+                v.leaf_relief((index - 64) / 4 + 1);
             }
             if (80..84).contains(&index) {
                 v.blossoms();
@@ -230,6 +245,10 @@ impl Seedling {
     }
 }
 
+pub(super) fn has_print_plane(style: &super::Surface) -> bool {
+    projects_tile_shadows(style) && layer_count(style) > LAYERS
+}
+
 /// A garden with only named specimens needs the fracture mask, but no
 /// wild canopies. Maps with only ground cover never allocate a park page.
 pub(super) fn layer_count(style: &super::Surface) -> u32 {
@@ -237,17 +256,20 @@ pub(super) fn layer_count(style: &super::Surface) -> u32 {
         2
     } else if style.trees.is_empty() && (style.forest == 0 || style.ecology == 0) {
         LAYERS
-    } else if style.forest == 0 && style.understory == 0 {
-        1 + LAYERS
     } else {
-        2 * LAYERS
+        let wild = if style.forest == 0 && style.understory == 0 {
+            1
+        } else {
+            LAYERS
+        };
+        wild + LAYERS + u32::from(sunprint::enabled(style))
     }
 }
 
 pub(super) fn maximum_span(style: &super::Surface) -> f32 {
-    // 85 px natural crown with at most 1.187 maturity and a 113/110
-    // species scale. Authored roots always sit at the tile centre.
-    let natural = if style.forest > 0 { 104. } else { 0. };
+    // 85 px wild canopy with at most 1.187 maturity and the species
+    // scale used by planted(). Named roots always sit at the tile centre.
+    let natural = if style.forest > 0 { 106. } else { 0. };
     style.trees.iter().map(sight::span).fold(natural, f32::max)
 }
 
@@ -263,17 +285,23 @@ pub(super) fn tile_view(view: [f32; 4], span: f32, cast: f32, falling: bool) -> 
         if falling {
             extra(0.82 + 1.06 * s.hypot(1.))
         } else {
-            extra(0.79f32.max(0.69 + 1.06 * s))
+            // The cast turns its width across the sun. Ground Y never
+            // exceeds 0.80. Even at dusk the softened side is at most
+            // 0.86. A centred crown can extend 0.82 either way.
+            let side = (0.94 * 0.80 / s.hypot(0.80)).max(0.86);
+            extra(0.82f32.max(0.82 * side + 1.06 * s))
         }
     };
     let left = reach(cast);
     let right = reach(-cast);
-    let top = extra(if falling { 1.49 } else { 0.45 });
+    // At the largest cast the tipped horizontal axis contributes up to
+    // 0.82 * 0.47, in addition to 0.93 * 0.40 / 0.888 vertically.
+    let top = extra(if falling { 1.49 } else { 0.81 });
     let bottom = extra(if falling { 2.04 } else { 0.94 });
     [x - left, y - top, w + left + right, h + top + bottom]
 }
 
-fn page(first: usize) -> Vec<u8> {
+fn page(first: usize, shadows: &mut [u8]) -> Vec<u8> {
     // Generate one eight-tile row per job. RNG, projection and sky coverage
     // are private to each tile and never depend on scheduling or camera.
     let mut atlas = vec![0u8; PLANE * 4 * LAYERS as usize];
@@ -281,10 +309,21 @@ fn page(first: usize) -> Vec<u8> {
         unreachable!()
     };
     const ROW: usize = SIDE * SIZE as usize * 4;
-    let build = |y: usize, wood: &mut [u8], leaf: &mut [u8], range: &mut [u8], light: &mut [u8]| {
+    let mut rows = shadows.chunks_exact_mut(ROW);
+    let casts: [Option<&mut [u8]>; 8] = std::array::from_fn(|_| rows.next());
+    let build = |y: usize,
+                 wood: &mut [u8],
+                 leaf: &mut [u8],
+                 range: &mut [u8],
+                 light: &mut [u8],
+                 mut print: Option<&mut [u8]>| {
         for x in 0..8 {
             let tile = first + y * 8 + x;
-            let sapling = Seedling::grow(tile);
+            let sapling = if print.is_some() {
+                Seedling::sprout(tile, true)
+            } else {
+                Seedling::grow(tile)
+            };
             for row in 0..SIDE {
                 let i = row * SIDE;
                 let at = (row * SIZE as usize + x * SIDE) * 4;
@@ -293,6 +332,10 @@ fn page(first: usize) -> Vec<u8> {
                 leaf[at..at + SIDE * 4].copy_from_slice(bytemuck::cast_slice(
                     &sapling.pixels[AREA + i..AREA + i + SIDE],
                 ));
+                if let Some(row) = print.as_deref_mut() {
+                    row[at..at + SIDE * 4]
+                        .copy_from_slice(bytemuck::cast_slice(&sapling.footprint[i..i + SIDE]));
+                }
                 if (40..64).contains(&tile) {
                     continue;
                 }
@@ -312,13 +355,14 @@ fn page(first: usize) -> Vec<u8> {
             leaves.par_chunks_mut(ROW),
             relief.par_chunks_mut(ROW),
             normals.par_chunks_mut(ROW),
+            casts.into_par_iter(),
         )
             .into_par_iter()
             .enumerate()
-            .for_each(|(y, (w, l, r, n))| build(y, w, l, r, n));
+            .for_each(|(y, (w, l, r, n, c))| build(y, w, l, r, n, c));
     }
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-    for y in 0..8 {
+    for (y, cast) in casts.into_iter().enumerate() {
         let row = y * ROW..(y + 1) * ROW;
         build(
             y,
@@ -326,6 +370,7 @@ fn page(first: usize) -> Vec<u8> {
             &mut leaves[row.clone()],
             &mut relief[row.clone()],
             &mut normals[row],
+            cast,
         );
     }
     if first == 0 {
@@ -391,15 +436,24 @@ pub(super) fn texture(
     };
     let mut outlines = Outlines::default();
     if active {
-        if count == LAYERS + 1 {
+        let print = count > LAYERS && sunprint::enabled(style);
+        if count == LAYERS + 1 + u32::from(print) {
             let mut timber = vec![0; PLANE * 4];
             fracture::pack(&mut timber);
             upload(0, timber);
         } else {
-            upload(0, page(0));
+            upload(0, page(0, &mut []));
         }
         if count > LAYERS {
-            let park = page(64);
+            let mut shadow = if print {
+                vec![0u8; PLANE * 4]
+            } else {
+                Vec::new()
+            };
+            let park = page(64, &mut shadow);
+            if print {
+                upload(count - LAYERS - 1, shadow);
+            }
             if style.slope_contrast > 0 && !style.trees.is_empty() {
                 outlines = Outlines::from_page(&park);
             }
@@ -473,12 +527,12 @@ mod tests {
     #[test]
     fn offscreen_roots_keep_their_tall_tips_and_directional_shadows() {
         let view = [1000., 2000., 1680., 1010.];
-        assert_eq!(tile_view(view, 104., 0.34, false), view);
-        let [x, y, w, h] = tile_view(view, 169.5, 1.98, false);
-        assert!(x < 800. && y == 2000. && h >= 1045.);
-        let reverse = tile_view(view, 169.5, -1.98, false);
+        assert_eq!(tile_view(view, 106., 0.34, false), view);
+        let [x, y, w, h] = tile_view(view, 201., 1.98, false);
+        assert!(x < 800. && y < 2000. && h >= 1050.);
+        let reverse = tile_view(view, 201., -1.98, false);
         assert!(reverse[0] > x && reverse[2] == w && reverse[3] == h);
-        let tumble = tile_view(view, 169.5, -1.98, true);
+        let tumble = tile_view(view, 201., -1.98, true);
         assert!(tumble[1] < y && tumble[3] > h);
     }
     #[test]
@@ -488,6 +542,12 @@ mod tests {
         assert_eq!(layer_count(&s), 2);
         s.understory = 75;
         assert_eq!(layer_count(&s), 4);
+        let grass = Surface {
+            keep_ground: true,
+            sun_shadows: 0,
+            ..s.clone()
+        };
+        assert!(!has_print_plane(&grass));
         s.forest = 65;
         s.ecology = 0;
         assert_eq!(layer_count(&s), 4);
@@ -500,7 +560,14 @@ mod tests {
         assert_eq!(layer_count(&s), 8);
         s.understory = 0;
         assert_eq!(layer_count(&s), 5);
+        s.keep_ground = true;
+        assert_eq!(layer_count(&s), 5);
+        s.sun_shadows = 0;
+        assert_eq!(layer_count(&s), 6);
+        assert!(has_print_plane(&s));
         s.forest = 36;
+        assert_eq!(layer_count(&s), 9);
+        s.keep_ground = false;
         assert_eq!(layer_count(&s), 8);
     }
 

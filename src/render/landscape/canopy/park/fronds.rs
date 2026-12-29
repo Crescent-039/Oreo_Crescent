@@ -13,10 +13,10 @@ impl Seedling {
             ]
         } else {
             [
-                (15., 39., 0., false),
-                (9., 32., 0., false),
-                (32., 32., 4., false),
-                (12., 28., 0., true),
+                (16.5, 40., 0., false),
+                (13.5, 34., 0., false),
+                (33., 33., 4., false),
+                (11., 25.5, 0., true),
             ]
         }[form];
         let foot = self.trunk(4., if tall { 3.3 } else { 5.6 }, false);
@@ -30,7 +30,7 @@ impl Seedling {
                 1.
             };
             let h = height * if shoot == 0 { 1. } else { 0.73 };
-            let dx = lean + side * if tall { 15. } else { 18. };
+            let dx = lean + side * if tall { 15. } else { 11. };
             let mut pole = foot;
             let n = (h / 3.) as usize;
             for i in 1..=n {
@@ -51,13 +51,19 @@ impl Seedling {
                 );
                 pole = b;
             }
-            let leaves = if tall { 19 } else { 24 };
+            let leaves = if tall {
+                19
+            } else if double {
+                18
+            } else {
+                31
+            };
             for j in 0..leaves {
                 let q = (j as f32 + 0.5) / leaves as f32;
                 let angle = phase + side + j as f32 * GOLDEN + self.random.range(-0.21, 0.21);
                 let length = spread * (1. - q.powf(2.8)).sqrt() * self.random.range(0.88, 1.06);
                 let tone = (0.60 + 0.51 * q - angle.cos() * 0.17) * self.random.range(0.79, 1.16);
-                let lift = 31. * q + if tall { -10. } else { 3. };
+                let lift = if tall { 31. * q - 10. } else { 22. * q + 5. };
                 let tip = pole.step(angle, length, lift);
                 let elbow = pole.step(angle, length * 0.53, 16. + 17. * q);
                 let mut prev = pole;
@@ -75,15 +81,15 @@ impl Seedling {
                     if !tall && k >= 2 {
                         for s in [-1., 1.] {
                             let yaw = angle + s * (1.25 - 0.56 * f);
-                            let span = (f * 3.13).sin() * 8. + 1.6;
+                            let span = (f * 3.13).sin() * 7.24 + 1.66;
                             let to = p.step(yaw, span, span * (0.65 - f * 1.1));
                             self.limb(
                                 p,
                                 to,
-                                1.11,
-                                0.14,
+                                1.01,
+                                0.13,
                                 true,
-                                [tone * (0.74 + s * 0.13), 0.76, 0.41],
+                                [tone * (0.707 + s * 0.098), 0.76, 0.41],
                             );
                         }
                     }

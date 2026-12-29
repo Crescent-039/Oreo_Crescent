@@ -302,8 +302,8 @@ pub(super) fn build_world_instances(
                 uv_size: uv.uv_size,
                 pixel_size: uv.pixel_size,
                 draw_offset: uv.draw_offset,
-                water_surface: (mark_water || atlas.landscape.is_some()) && atlas.is_water_surface(tile_id),
-                water_contacts: if mark_mixed_water || atlas.landscape.is_some() {
+                water_surface: (mark_water || atlas.painted_ground().is_some()) && atlas.is_water_surface(tile_id),
+                water_contacts: if mark_mixed_water || atlas.painted_ground().is_some() {
                     atlas.water_contacts(TileKey {
                         tile_id,
                         sub_tile,
@@ -1357,7 +1357,7 @@ fn build_pixel_fx_sparkle_instances(
             .match_presentation
             .tile_atlas
             .as_ref()
-            .is_some_and(|atlas| atlas.landscape.is_some()),
+            .is_some_and(|atlas| atlas.painted_ground().is_some()),
         wall_ms: crate::app::match_runtime::frame_pacer::wall_clock_ms() as u32,
         enable_extra_animations,
         local_owner_id,
@@ -1428,7 +1428,7 @@ fn build_smudge_instances(
         .match_presentation
         .tile_atlas
         .as_ref()
-        .and_then(|atlas| atlas.landscape.as_ref())
+        .and_then(|atlas| atlas.painted_ground())
         .and_then(|land| land.initial_decals(grid));
     let lookup = |type_id: u16, _frame: u8, cell: [u16; 2]| -> Option<TilePlacement> {
         // A type can occur both as authored art and as a generated decal.

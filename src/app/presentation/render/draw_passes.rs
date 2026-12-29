@@ -559,7 +559,7 @@ pub(super) fn dispatch_draw_passes(
         .filter(|_| camera._pad <= 0.5)
         .and_then(|atlas| {
             Some((
-                atlas.landscape.as_ref()?,
+                atlas.painted_ground()?,
                 &atlas.zdepth_bind_group,
                 pool.get("terrain")?,
             ))
@@ -643,7 +643,7 @@ pub(super) fn dispatch_draw_passes(
                     .as_ref()
                     .map_or(0, |atlas| atlas.hd_generation()),
                 overlay_atlas.map_or(0, |atlas| atlas.hd_generation()),
-                presentation.tile_atlas.as_ref().and_then(|a| a.landscape.as_ref())
+                presentation.tile_atlas.as_ref().and_then(|a| a.painted_ground())
                     .map_or(0, |surface| surface.revision(batch.camera_uniform())),
             ],
             targets: [view.texture().clone(), world_depth.texture().clone()],
@@ -2274,7 +2274,7 @@ fn draw_tiles_and_smudges<'a>(
     let draw_tiles = |pass: &mut wgpu::RenderPass<'a>, range: std::ops::Range<u32>| {
         if let Some((atlas, (buffer, count))) = tiles {
             let range = range.start.min(count)..range.end.min(count);
-            if let Some(surface) = &atlas.landscape {
+            if let Some(surface) = atlas.painted_ground() {
                 surface.draw(pass, batch, &atlas.zdepth_bind_group, buffer, range);
             } else {
                 batch.draw_zdepth_range(pass, &atlas.zdepth_bind_group, buffer, range);

@@ -20,6 +20,10 @@ fn crowns_occlude_the_rear_sprite_but_fallen_wood_and_shadows_do_not() {
         queue,
         &Surface {
             forest: 100,
+            // Include the extra orthographic plane. Until constant 35 is
+            // enabled below, all views still use the moving solar cast.
+            keep_ground: true,
+            sun_shadows: 0,
             ..Default::default()
         },
     );
@@ -97,6 +101,7 @@ fn crowns_occlude_the_rear_sprite_but_fallen_wood_and_shadows_do_not() {
     let cv = color.create_view(&Default::default());
     let dv = depth.create_view(&Default::default());
     let background = std::cell::Cell::new(wgpu::Color::BLACK);
+    let transfer = std::cell::Cell::new(false);
     let draw = |adjust: Option<f32>, state, z, src: &wgpu::BindGroup, side: Option<(bool, u32)>| {
         write(4, state);
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -124,7 +129,7 @@ fn crowns_occlude_the_rear_sprite_but_fallen_wood_and_shadows_do_not() {
             pass.set_bind_group(1, &tile, &[]);
             pass.set_bind_group(2, &bindings, &[]);
             pass.set_vertex_buffer(0, verts.slice(..));
-            p.vegetation(&mut pass, 1);
+            p.vegetation(&mut pass, 1, transfer.get());
         }
         let leaves = canopies.paint(
             device,
@@ -346,5 +351,35 @@ fn crowns_occlude_the_rear_sprite_but_fallen_wood_and_shadows_do_not() {
     assert!(floor[rows(212)..].iter().all(|&z| z == receiver));
     assert!(cast[rows(195)..rows(206)].iter().all(|p| p[0] == 255));
     assert!(cliff[rows(212)..].iter().all(|p| p[0] == 255));
-    eprintln!("Park: all 64 forms, {shaded} far shadow pixels");
+    // In tile-art mode the first contact still has zero tilt. The fixed
+    // footprint must stay put, including when the auxiliary quad is active.
+    constants[35] = 1.;
+    queue.write_buffer(&u, 0, bytemuck::cast_slice(&constants));
+    write(3, [100, 64, 128, 128]);
+    let (standing, _) = render(None, upright);
+    let pixels = |img: &[[u8; 4]], start: usize, end: usize| {
+        img.chunks_exact(w)
+            .skip(start)
+            .take(end - start)
+            .map(|line| line[103..].iter().filter(|p| p[0] < 215).count())
+            .sum::<usize>()
+    };
+    let patch = pixels(&standing, 136, 186);
+    assert!(patch > 90, "missing right-side print: {patch}");
+    assert_eq!(pixels(&standing, 204, 238), 0);
+    transfer.set(true);
+    for state in [upright, [255, 128, 0, 0], [128, 255, 0, 0]] {
+        let image = render(None, state).0;
+        assert_eq!(
+            standing.iter().zip(&image).filter(|(a, b)| a != b).count(),
+            0
+        );
+    }
+    // A falling trunk keeps the same light, then leaves no standing Z.
+    let falling = render(None, [255, 128, 17, 0]).0;
+    assert!(pixels(&falling, 136, 192) > patch / 2);
+    assert_eq!(pixels(&falling, 210, 238), 0);
+    assert_eq!(render(None, down).1, clear_depth);
+    assert!(render(None, empty).0.iter().all(|v| v[0] == 255));
+    eprintln!("Park: all 64 forms, {shaded} far shadow pixels, {patch} tile-art pixels");
 }

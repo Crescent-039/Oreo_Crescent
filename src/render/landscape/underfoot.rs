@@ -25,6 +25,9 @@ fn settled([x, y, _, _]: Pixel, due: u64) -> Pixel {
     [x, y, lo, hi + 1]
 }
 const FALL_STEP: u32 = 17; // 15 committed frames, including settling.
+/// Shared with the vertex shader. Only the first four moving frames
+/// need the second projected quad, never the initial upright pose.
+pub(super) const PRINT_FADE: f32 = 0.30;
 const MAX_STEP: u32 = 384; // Same discontinuity threshold as unit motion.
 
 pub(crate) struct GroundCover {
@@ -139,6 +142,13 @@ impl GroundCover {
 
     pub(super) fn toppling(&self) -> bool {
         !self.falling.is_empty()
+    }
+
+    pub(super) fn transferring_print(&self) -> bool {
+        self.falling.iter().any(|&i| {
+            let [_, _, progress, tag] = self.cells[i];
+            tag == 0 && progress > 0 && f32::from(progress) < 255. * PRINT_FADE
+        })
     }
 
     pub(super) fn clock_uniform(&self) -> [f32; 4] {
@@ -430,6 +440,26 @@ mod tests {
     fn move_to(c: &mut GroundCover, frame: u32, pos: [i32; 2]) {
         assert!(c.begin(frame));
         c.vehicle(7, pos, |_, _| true);
+    }
+
+    #[test]
+    fn only_the_initial_lean_blends_two_projections() {
+        let mut c = patch();
+        move_to(&mut c, 1, [384, 384]);
+        move_to(&mut c, 2, [640, 384]);
+        assert!(!c.transferring_print());
+        for frame in 3..=17 {
+            c.begin(frame);
+            assert_eq!(c.transferring_print(), frame <= 6);
+            assert_eq!(c.toppling(), frame < 17);
+        }
+        let mut erased = patch();
+        move_to(&mut erased, 1, [384, 384]);
+        move_to(&mut erased, 2, [640, 384]);
+        erased.begin(3);
+        assert!(erased.transferring_print());
+        erased.build(8, [1, 1], 4, [(0, 0), (1, 0)].into_iter());
+        assert!(!erased.transferring_print());
     }
 
     #[test]

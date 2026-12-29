@@ -331,6 +331,7 @@ impl<'a> Source<'a> {
                         | "period"
                         | "tracks"
                         | "scars"
+                        | "keepground"
                         | "basedds"
                         | "soildds"
                         | "rockdds"

@@ -222,23 +222,31 @@ fn upload_mips(queue: &wgpu::Queue, tex: &wgpu::Texture, index: u32, mut data: V
     }
 }
 
+// Tile art still uses the first alpha plane for atmospheric motion.
+// No ground, waterfall, water mask or relief pass samples the other layers.
+fn material_count(style: &Surface) -> u32 {
+    if style.keep_ground {
+        1
+    } else if style.relief > 0 {
+        6 + u32::from(relief::enabled(style))
+    } else {
+        4
+    }
+}
+
 pub(super) fn upload(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     assets: &AssetManager,
     style: &Surface,
 ) -> wgpu::TextureView {
-    let micro = relief::enabled(style);
+    let layers = material_count(style);
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Landscape · base, earth, stone, snow"),
         size: wgpu::Extent3d {
             width: SIZE,
             height: SIZE,
-            depth_or_array_layers: if style.relief > 0 {
-                6 + u32::from(micro)
-            } else {
-                4
-            },
+            depth_or_array_layers: layers,
         },
         mip_level_count: LEVELS,
         sample_count: 1,
@@ -247,6 +255,13 @@ pub(super) fn upload(
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
+    if layers == 1 {
+        upload_mips(queue, &tex, 0, generated(style, 0));
+        return tex.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+    }
     let mut packed = Vec::new();
     for (index, custom) in style.layers.ordered().into_iter().enumerate() {
         let mut data = generated(style, index);
@@ -282,7 +297,7 @@ pub(super) fn upload(
         }
         upload_mips(queue, &tex, index as u32, data);
     }
-    if micro {
+    if layers == 7 {
         upload_mips(queue, &tex, 6, relief::bake(style));
     }
     tex.create_view(&Default::default())
@@ -382,6 +397,20 @@ pub(super) fn minify(data: &mut Vec<u8>, side: usize) {
 #[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::*;
+    #[test]
+    fn tile_art_keeps_only_the_atmosphere_plane() {
+        let mut s = Surface {
+            keep_ground: true,
+            relief: 100,
+            ..Surface::default()
+        };
+        assert_eq!(material_count(&s), 1);
+        s.keep_ground = false;
+        assert!(matches!(material_count(&s), 6 | 7));
+        s.relief = 0;
+        assert_eq!(material_count(&s), 4);
+    }
+
     #[test]
     fn packed_normals_wrap_albedo_and_leave_the_other_layer_intact() {
         let mut src = vec![32; (SIZE * SIZE * 4) as usize];

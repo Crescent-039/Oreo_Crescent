@@ -19,7 +19,9 @@ impl Receivers<'_> {
         } else {
             1
         };
-        let first = usize::from(self.foliage_only || self.surface.style.relief == 0);
+        let first = usize::from(
+            self.foliage_only || !self.surface.paints_ground() || self.surface.style.relief == 0,
+        );
         if first >= count || batch.camera_uniform()._pad > 0.5 || self.tiles.1 == 0 {
             return;
         }

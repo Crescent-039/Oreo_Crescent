@@ -125,12 +125,12 @@ pub(super) fn clear_sight(
             continue;
         }
         let (col, row) = project(x, y, cells[i]);
-        // 113 px at 150%, plus the half-tile core. Index after projection
-        // so a distant tree on a high terrace is still tested.
-        if (-3..=3).any(|dx| {
+        // Index after projection so even trees on distant terraces count.
+        let (radius, reach) = Outlines::window(tree);
+        if (-radius..=radius).any(|dx| {
             let x = col + dx;
             lanes
-                .range((x, row - 23)..=(x, row + 2))
+                .range((x, row - reach)..=(x, row + 2))
                 .any(|&(_, r)| outlines.covers(tree, dx, row - r))
         }) {
             mask[..2].fill(0);
@@ -218,11 +218,13 @@ mod tests {
             );
         };
         check(6, 6, 0, "GWT10B", 150, true);
-        check(6, 6, 0, "GWT10B", 100, false);
+        // The 119 px leader reaches the inner edge of a lane at 120 px.
+        check(6, 6, 0, "GWT10B", 100, true);
+        check(6, 6, 0, "GWT10B", 75, false);
         check(5, 5, 0, "GWT12B", 50, false);
         check(3, 3, 0, "GWT12B", 150, true);
         check(6, 8, 0, "GWT10B", 150, false);
-        check(8, 8, 0, "GWT10B", 150, false);
+        check(9, 9, 0, "GWT10B", 150, false);
         check(12, 12, 12, "GWT10B", 150, true);
         check(12, 12, 12, "GWT12B", 150, false);
     }

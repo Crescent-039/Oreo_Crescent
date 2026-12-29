@@ -8,7 +8,7 @@ struct SurfaceParams {
     sky:vec4f, // night, horizon, autumn, winter
     sea:vec4f, // current speed, reflection, aquatic life, erosion
     options:vec4f, // ground autumn, ground spring, splash count, seasonal palette
-    homes:array<vec4f,8>, // bases in xy, first z holds planted tree count
+    homes:array<vec4f,8>, // bases in xy, first zw holds tree count and fixed print flag
     splashes:array<vec4f,24>,
     cover_clock:vec4f, // active ms, fade ms, period ms, crop rows
     finish:vec4f, // relief, ecology, exposed rock, shallow water

@@ -5,7 +5,7 @@ use crate::map::landscape::Tree;
 
 // Screen width of each 128 px garden stamp at 100%. Also used by planted().
 pub(in crate::render::landscape) const SPANS: [u8; 16] = [
-    113, 113, 113, 98, 98, 113, 113, 113, 105, 113, 105, 76, 113, 113, 113, 105,
+    128, 128, 128, 128, 128, 128, 128, 128, 128, 134, 128, 86, 113, 113, 113, 105,
 ];
 
 pub(in crate::render::landscape) fn span(tree: &Tree) -> f32 {
@@ -19,9 +19,18 @@ pub(in crate::render::landscape) fn span(tree: &Tree) -> f32 {
 pub(in crate::render::landscape) struct Outlines(Vec<[u128; SIDE]>);
 
 impl Outlines {
+    /// Maximum extents including the inner 30 x 15 px of a pass.
+    pub(in crate::render::landscape) fn window(tree: &Tree) -> (i32, i32) {
+        let pixels = span(tree);
+        (
+            (pixels / 60. + 0.5).ceil() as i32,
+            (pixels / 7.5 + 1.).ceil() as i32,
+        )
+    }
+
     #[cfg(all(test, tests_render_a_r))]
     pub(in crate::render::landscape) fn sample() -> Self {
-        Self::from_page(&super::page(64))
+        Self::from_page(&super::page(64, &mut []))
     }
 
     pub(super) fn from_page(page: &[u8]) -> Self {

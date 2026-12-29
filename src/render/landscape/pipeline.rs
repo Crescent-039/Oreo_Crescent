@@ -65,8 +65,17 @@ impl Pipelines {
         }
     }
 
-    pub(super) fn vegetation<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, count: u32) {
-        for pipeline in [&self.shade, &self.crown, &self.fringe] {
+    pub(super) fn vegetation<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        count: u32,
+        blend_print: bool,
+    ) {
+        // Only during a fall: blend the fixed canopy print into the
+        // rotating timber shadow in the same instanced draw.
+        pass.set_pipeline(&self.shade);
+        pass.draw(0..if blend_print { 12 } else { 6 }, 0..count);
+        for pipeline in [&self.crown, &self.fringe] {
             pass.set_pipeline(pipeline);
             pass.draw(0..6, 0..count);
         }
@@ -74,9 +83,10 @@ impl Pipelines {
 }
 
 fn shader_source() -> String {
+    let fade = super::underfoot::PRINT_FADE;
     let spans = super::canopy::SPANS.map(|w| format!("{w}.")).join(",");
     let text = format!(
-        "{ZDEPTH_SHADER}\nconst PARK_SPANS = array<f32,16>({spans});\n{}\n{}",
+        "{ZDEPTH_SHADER}\nconst PRINT_FADE: f32 = {fade};\nconst PARK_SPANS = array<f32,16>({spans});\n{}\n{}",
         include_str!("ramp.wgsl"),
         concat!(
             include_str!("marks.wgsl"),

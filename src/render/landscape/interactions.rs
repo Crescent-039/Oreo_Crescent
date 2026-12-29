@@ -41,7 +41,7 @@ impl Landscape {
     }
 
     pub(crate) fn begin_tracks(&mut self, frame: u32) -> bool {
-        if !self.style.tracks || self.marks.last_visit() == Some(frame) {
+        if !self.paints_ground() || !self.style.tracks || self.marks.last_visit() == Some(frame) {
             return false;
         }
         self.marks.advance_tracks(frame, &self.style);

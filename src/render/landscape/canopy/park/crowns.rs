@@ -1,73 +1,79 @@
-//! Grove, avenue, lime, park, flowering, birch and veteran oak.
-//! Grow competing leaders first and fill out their branch tips.
-//! A narrow habit limits the length of a bough, never the width of a leaf.
+//! A broad crown grows on tiers of scaffold branches. Each scaffold carries
+//! secondary forks and fine leafy shoots. Let daylight through between tiers
+//! and keep the actual branch skeleton when a flush has dropped.
 use super::{GOLDEN, Pt, Seedling, TAU};
 
 struct Habit {
-    base: f32,
-    top: f32,
-    radius: f32,
+    width: f32,
+    height: f32,
+    first: f32,
+    girth: f32,
     lean: f32,
-    forks: usize,
-    roundness: f32,
+    shoots: usize,
 }
 
 impl Habit {
     fn select(family: usize, form: usize) -> Self {
-        // Clear stem, last fork, typical horizontal reach, prevailing lean,
-        // number of competing leaders, taper towards the two limits.
-        let (base, top, radius, lean, forks, roundness) = match family {
+        // Reach of lateral branches, leader, first fork as a fraction of
+        // height, stem diameter, prevailing bend and shoots per branch.
+        let (width, height, first, girth, lean, shoots) = match family {
             1 => [
-                (36., 101., 39., -4., 1, 0.40),
-                (31., 92., 34., 3., 2, 0.39),
-                (34., 98., 33., -14., 1, 0.45),
-                (31., 103., 35., 4., 1, 0.34),
+                (38., 99., 0.29, 5.2, -2., 18),
+                (34., 91., 0.21, 5.4, 4., 17),
+                (41., 86., 0.30, 5., -9., 16),
+                (37.6, 103., 0.26, 5.6, 2., 22),
             ],
             2 => [
-                (35., 105., 21., 1., 1, 0.52),
-                (32., 111., 15., -2., 1, 0.34),
-                (36., 98., 20., 1., 2, 0.45),
-                (41., 109., 22., 5., 1, 0.59),
+                (26., 90., 0.18, 3.6, 0., 14),
+                (19.5, 90., 0.22, 3.2, 2., 16),
+                (29., 84., 0.21, 3.7, -4., 13),
+                (25., 82., 0.26, 4., 1., 18),
             ],
             3 => [
-                (40., 97., 32., -3., 1, 0.43),
-                (32., 89., 24., -4., 1, 0.62),
-                (34., 104., 27., 9., 1, 0.43),
-                (31., 96., 28., -12., 2, 0.50),
+                (36., 90., 0.28, 4.3, 3., 17),
+                (28., 79., 0.24, 3.8, -3., 16),
+                (36., 94., 0.26, 4.4, -1., 20),
+                (40., 89., 0.27, 4.7, 8., 16),
             ],
             4 => [
-                (29., 91., 30., 0., 1, 0.48),
-                (22., 74., 26., 1., 1, 0.37),
-                (28., 106., 22., 0., 1, 0.48),
-                (29., 94., 27., -2., 1, 0.50),
+                (29., 85., 0.28, 4., 0., 25),
+                (27., 68., 0.21, 3.6, 1., 27),
+                (24., 93., 0.27, 3.8, -2., 25),
+                (29.5, 90., 0.26, 4.2, 3., 24),
             ],
             5 => [
-                (31., 87., 35., 0., 1, 0.50),
-                (27., 95., 29., -4., 2, 0.54),
-                (32., 105., 25., 6., 1, 0.53),
-                (31., 86., 32., 0., 2, 0.46),
+                (37., 77., 0.257, 4., 0., 27),
+                (31.6, 71., 0.222, 4., -2., 25),
+                (30., 81., 0.25, 3.8, 2., 21),
+                (36., 73., 0.23, 4.3, -5., 22),
+            ],
+            7 => [
+                (33., 112., 0.44, 4.2, -2., 14),
+                (36., 101., 0.41, 4.6, 8., 13),
+                (27.3, 102., 0.448, 3.7, -4., 14),
+                (37., 115., 0.51, 5., -7., 15),
             ],
             13 => [
-                (46., 112., 14., -3., 2, 0.41),
-                (39., 97., 13., 5., 3, 0.48),
-                (51., 115., 17., 8., 1, 0.58),
-                (43., 101., 14., -9., 2, 0.60),
+                (20., 105., 0.35, 3.4, -4., 12),
+                (19., 92., 0.30, 3.1, 6., 14),
+                (22., 110., 0.42, 3.2, 9., 15),
+                (19., 99., 0.34, 3., -8., 13),
             ],
             15 => [
-                (29., 85., 31., 0., 3, 0.30),
-                (34., 89., 30., -9., 2, 0.19),
-                (30., 74., 31., 5., 3, 0.33),
-                (38., 99., 30., -5., 2, 0.26),
+                (36., 82., 0.27, 9.2, 2., 17),
+                (34., 87., 0.32, 8.6, -7., 15),
+                (35., 72., 0.25, 8.8, 3., 18),
+                (34., 94., 0.31, 9.6, -4., 16),
             ],
             _ => unreachable!(),
         }[form];
         Self {
-            base,
-            top,
-            radius,
+            width,
+            height,
+            first,
+            girth,
             lean,
-            forks,
-            roundness,
+            shoots,
         }
     }
 }
@@ -75,161 +81,226 @@ impl Habit {
 impl Seedling {
     pub(super) fn broad_crown(&mut self, family: usize, form: usize) {
         let h = Habit::select(family, form);
+        let pine = family == 7;
         let pale = family == 13;
         let veteran = family == 15;
-        let regular = family == 4;
-        let radius = if pale {
-            2.3
-        } else if veteran {
-            5.3
+        let split = matches!((family, form), (1, 1) | (2, 2) | (7, 2) | (13, 0 | 3)) || veteran;
+        let stems = if pale && form == 1 || veteran && (form == 0 || form == 2) {
+            3
+        } else if split {
+            2
         } else {
-            2.6 + h.radius * 0.032
+            1
         };
-        let clear = if pale {
-            6.
-        } else if veteran {
-            11.
-        } else if h.forks > 1 {
-            h.base * 0.47
-        } else {
-            h.base * 0.78
-        };
-        let trunk = self.trunk(clear, radius, pale);
-        let azimuth = self.random.range(0., TAU);
-        let bark = if pale {
-            0.95
-        } else if veteran {
-            0.39
-        } else {
-            0.54
-        };
-        let shoot = if pale {
-            4.65
-        } else if regular {
-            5.7
-        } else {
-            5.1 + h.radius * 0.047
-        };
-        let split = if pale {
-            15.
-        } else if veteran {
-            11.
-        } else {
-            h.radius * 0.30
-        };
-        for f in 0..h.forks {
-            let s = (f as f32 - (h.forks - 1) as f32 * 0.5) * if h.forks == 2 { 1.65 } else { 1. };
-            let x = split * s;
-            let top = h.top
-                - if f > 0 {
-                    self.random.range(5., 20.)
-                } else {
-                    0.
-                };
-            let shoulder = Pt(x * 0.69 + h.lean * 0.25, s * 3., h.base - 4.);
-            let knee = trunk.offset(
-                x * 0.24,
-                self.random.range(-4., 4.),
-                (shoulder.2 - clear) * 0.70,
-            );
-            let mut r = radius / (h.forks as f32).sqrt() * 0.86;
-            self.bow(trunk, knee, shoulder, [r * 1.14, r], bark);
-            let mut pole = shoulder;
-            let branches = if pale {
-                13
-            } else if h.forks == 1 {
-                19
+        let first = h.height * h.first;
+        let r = h.girth * 0.5;
+        let base = self.trunk(
+            if stems > 1 {
+                if pine || pale { 3. } else { first * 0.41 }
             } else {
-                12
+                first * 0.74
+            },
+            r,
+            pale,
+        );
+        let phase = self.random.range(0., TAU);
+        let bark = if pale {
+            0.94
+        } else if veteran {
+            0.45
+        } else {
+            0.64
+        };
+        let fan = if pine {
+            0.33
+        } else if family <= 3 || pale || veteran {
+            0.34
+        } else {
+            0.39
+        };
+        let dz = match family {
+            4 | 5 => 0.23,
+            7 => 0.125,
+            13 => 0.19,
+            15 => 0.18,
+            _ => 0.16,
+        };
+        let gap = if pale {
+            13.
+        } else if veteran {
+            12.
+        } else if pine {
+            6.
+        } else {
+            4.
+        };
+        let tiers = match family {
+            2 | 13 => [
+                (5, 0.19, 0.44, 0.33),
+                (6, 0.48, 0.60, 0.36),
+                (6, 0.80, 0.62, 0.39),
+            ],
+            4 => [
+                (6, 0.26, 0.55, 0.39),
+                (6, 0.54, 0.59, 0.40),
+                (4, 0.76, 0.38, 0.42),
+            ],
+            5 => [
+                (7, 0.25, 0.61, 0.39),
+                (6, 0.54, 0.56, 0.41),
+                (4, 0.76, 0.34, 0.41),
+            ],
+            7 => [
+                (5, 0.15, 0.65, 0.37),
+                (5, 0.48, 0.54, 0.34),
+                (4, 0.74, 0.40, 0.32),
+            ],
+            15 => [
+                (7, 0.27, 0.61, 0.38),
+                (6, 0.54, 0.55, 0.41),
+                (5, 0.74, 0.46, 0.37),
+            ],
+            _ => [
+                (6, 0.27, 0.63, 0.37),
+                (6, 0.55, 0.55, 0.36),
+                (4, 0.79, 0.35, 0.37),
+            ],
+        };
+        for stem in 0..stems {
+            let side = stem as f32 - (stems - 1) as f32 * 0.5;
+            let spread = if stems == 1 {
+                0.
+            } else {
+                gap * side * 2. / (stems - 1) as f32
             };
-            let phase = azimuth + f as f32 * GOLDEN;
-            for i in 0..branches {
-                let q = (i as f32 + 0.55) / branches as f32;
-                let yaw = phase + i as f32 * GOLDEN + self.random.range(-0.29, 0.29);
-                let waver = if veteran {
-                    3.2
-                } else if regular {
-                    0.41
+            let height = h.height
+                - if stem == 0 {
+                    0.
                 } else {
-                    1.6
+                    self.random.range(3., 13.)
                 };
-                let height = h.base + (top - h.base) * q;
-                let leader = Pt(
-                    x + (0.27 + 0.73 * q) * h.lean + yaw.cos() * waver,
-                    s * 4. + yaw.sin() * waver,
-                    height - 6.,
-                );
-                let end = r * (1. - 0.74 / (branches - i) as f32);
-                self.limb(pole, leader, r, end, false, [bark, 0., 0.08]);
-                if pale && i % 3 == 0 {
+            let live = height - first;
+            let wobble = if veteran {
+                3.6
+            } else if family == 4 {
+                0.63
+            } else {
+                1.46
+            };
+            let pole = |f: f32| {
+                let lift = (f - base.2 / height) / (1. - base.2 / height);
+                Pt(
+                    base.0 * (1. - lift)
+                        + h.lean * f.powf(1.35)
+                        + spread * (lift * 2.2).clamp(0., 1.)
+                        + wobble * (7. * f).sin() * (std::f32::consts::PI * f).sin(),
+                    base.1 * (1. - lift) + wobble * 0.72 * (12.4 * f).sin() * f + side * lift * 3.,
+                    height * f,
+                )
+            };
+            let mut a = base;
+            let mut radius = r * 0.86 / (stems as f32).sqrt();
+            for j in 1..=13 {
+                let t = j as f32 / 13.;
+                let b = pole(base.2 / height + (0.90 - base.2 / height) * t);
+                let narrow = r * 0.85 * (1. - 0.86 * t) / (stems as f32).sqrt();
+                self.limb(a, b, radius, narrow, false, [bark, 0., 0.09]);
+                if pale && j % 3 == 0 {
                     self.limb(
-                        pole,
-                        pole.offset(0.4, 0., 0.6),
-                        r + 0.22,
-                        r,
+                        a,
+                        a.offset(0.37, 0., 0.41),
+                        radius + 0.20,
+                        radius,
                         false,
-                        [0.22, 0., 0.08],
+                        [0.21, 0., 0.08],
                     );
                 }
-                pole = leader;
-                r = end;
-                let profile = (4. * q * (1. - q)).powf(h.roundness);
-                let spread = h.radius
-                    * profile
-                    * if regular {
-                        1.
-                    } else {
-                        self.random.range(0.83, 1.08)
-                    };
-                let elbow = leader.step(yaw, spread * 0.48, if veteran { 2.6 } else { 5. });
-                let width = (r * 0.73).max(0.68);
-                self.limb(
-                    leader,
-                    elbow,
-                    width,
-                    width * 0.68,
-                    false,
-                    [bark * 0.93, 0., 0.19],
-                );
-                let twigs = if pale {
-                    3
-                } else if veteran {
-                    4
-                } else {
-                    5
-                };
-                let cohort = self.random.range(0.80, 1.16);
-                for j in 0..twigs {
-                    let side = (j as f32 / (twigs - 1) as f32 - 0.5) * 1.51;
-                    let rot = yaw + side + self.random.range(-0.17, 0.17);
-                    let reach = spread
-                        * if j == 1 {
-                            0.60
-                        } else {
-                            self.random.range(0.85, 1.05)
-                        };
-                    let dz = self.random.range(-3., 7.)
-                        + if veteran { (side * 4.).cos() * 4. } else { 1. };
-                    // Outside boughs stop below the leader. This also leaves
-                    // breathing room for the far side of a tall broad crown.
-                    let dome = top + 1. - reach * 0.18;
-                    let tip = leader.step(rot, reach, (6. + dz).min(dome - leader.2));
-                    let hook =
-                        elbow
-                            .towards(tip, 0.54)
-                            .offset(0., 0., if pale { 2.2 } else { -2.4 });
-                    self.bow(elbow, hook, tip, [width * 0.62, 0.22], bark * 0.87);
-                    let light = (0.70 + 0.48 * q - tip.0 * 0.0066 - tip.1 * 0.0026) * cohort;
-                    if veteran && i < 6 && self.random.sample() < 0.30 {
+                a = b;
+                radius = narrow;
+            }
+            for (tier, (count, elev, reach, size)) in tiers
+                .into_iter()
+                .chain([(1, 1. - dz * 0.64, 0., 0.32)])
+                .enumerate()
+            {
+                for i in 0..count {
+                    let yaw = phase
+                        + tier as f32 * 1.52
+                        + i as f32 * TAU / count as f32
+                        + self.random.range(-0.16, 0.16);
+                    let spare = stems > 1 && count > 1;
+                    if spare
+                        && ((stems == 2 && yaw.cos() * side < -0.085)
+                            || (stems == 3 && (yaw.cos() * 1.45).round() != side))
+                    {
                         continue;
                     }
-                    let size = shoot * self.random.range(0.80, 1.15);
-                    self.rosette(tip, rot, size, light, if pale { -0.65 } else { 0.31 });
+                    let q = elev
+                        + if count == 1 {
+                            0.
+                        } else {
+                            self.random.range(-0.068, 0.068)
+                        };
+                    let extent = reach * h.width * self.random.range(0.85, 1.11);
+                    let x = extent * yaw.cos() + spread + h.lean * (0.53 + q * 0.50);
+                    let y = extent * yaw.sin() * self.random.range(0.86, 1.03);
+                    let z =
+                        first + live * q + x * h.lean * 0.015 + if family == 5 { 7. } else { 0. };
+                    let bud = Pt(x, y, z);
+                    let origin = pole(
+                        (z / height - if pine { 0.10 } else { 0.30 }).clamp(h.first * 0.76, 0.85),
+                    );
+                    let hinge = origin.towards(bud, 0.64).offset(
+                        self.random.range(-1.6, 1.6),
+                        self.random.range(-1.3, 1.3),
+                        if pine { -1. } else { -2. },
+                    );
+                    let joint = h.girth * if veteran { 0.30 } else { 0.23 };
+                    self.bow(origin, hinge, bud, [joint, 0.26], bark * 0.91);
+                    let horizontal = h.width * size * self.random.range(0.88, 1.09);
+                    let depth = live * dz * self.random.range(0.77, 1.16);
+                    let plume = (horizontal * 2. + depth) * fan / 3.;
+                    let season = self.random.range(0.13, 0.98);
+                    for shoot in 0..h.shoots {
+                        let az = shoot as f32 * GOLDEN + form as f32;
+                        let rise = self.random.range(-0.78, 1.);
+                        let length = self.random.range(0.48, 1.05);
+                        let radial = horizontal * length * (1. - rise * rise).sqrt();
+                        let twig = bud.step(az, radial, depth * rise * length);
+                        let fork = bud.towards(twig, 0.61);
+                        self.limb(hinge, fork, 0.48, 0.23, false, [bark * 0.9, 0., 0.15]);
+                        self.limb(fork, twig, 0.28, 0.08, false, [bark * 0.78, 0., 0.1]);
+                        let grade = (0.67 + 0.47 * q + 0.156 * rise - 0.0036 * x)
+                            * self.random.range(0.74, 1.27);
+                        let cohort = 0.46 * season + 0.54 * self.random.range(0.08, 1.);
+                        for j in 0..if family <= 2 || pine { 6 } else { 7 } {
+                            let a = yaw + GOLDEN * j as f32;
+                            let lift = self.random.range(-1., 1.);
+                            let size = self.random.range(0.39, 1.15) * plume;
+                            let end = twig.step(
+                                a,
+                                size * (1. - lift * lift).sqrt(),
+                                if pine {
+                                    size * lift * 0.36 + 0.68
+                                } else {
+                                    size * lift
+                                },
+                            );
+                            if j < 3 {
+                                self.limb(fork, end, 0.24, 0.06, false, [bark * 0.75, 0., 0.04]);
+                            }
+                            let leaf_size = self.random.range(0.54, 0.87) * plume;
+                            self.flush(
+                                end,
+                                leaf_size,
+                                grade * (1. + 0.17 * lift),
+                                cohort,
+                                if pine { 0.61 } else { 1. },
+                            );
+                        }
+                    }
                 }
             }
-            let finial = pole.offset(0., 0., 6.);
-            self.limb(pole, finial, 0.74, 0.24, false, [bark, 0., 0.14]);
-            self.rosette(finial, phase, shoot, 1.21, 0.64);
         }
     }
 }

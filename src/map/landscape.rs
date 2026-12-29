@@ -59,6 +59,9 @@ pub struct Surface {
     pub biome: Biome,
     pub seed: u16,
     pub strength: u8,
+    /// Keep the map's terrain and water art under the procedural plants.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_ground: bool,
     pub scale: u16,
     pub variation: u8,
     pub gravel: u8,
@@ -116,6 +119,7 @@ impl Default for Surface {
             biome: Biome::Meadow,
             seed: 0,
             strength: 100,
+            keep_ground: false,
             scale: 100,
             variation: 65,
             gravel: 30,
@@ -342,6 +346,7 @@ impl Surface {
         v.trees = Tree::parse(s)?;
         v.tracks = s.read_bool("Tracks", true);
         v.scars = s.read_bool("Scars", true);
+        v.keep_ground = s.read_bool("KeepGround", false);
         v.validate()?;
         Ok(Some(v))
     }
@@ -362,6 +367,9 @@ impl Surface {
             self.tracks,
             self.scars,
         );
+        if self.keep_ground {
+            s.push_str("KeepGround=yes\n");
+        }
         if let Some(n) = self.snow {
             let _ = writeln!(s, "Snow={n}");
         }
@@ -467,6 +475,19 @@ mod tests {
         }
         assert_eq!(Surface::parse(&IniFile::from_str("[Basic]")).unwrap(), None);
     }
+    #[test]
+    fn named_plants_can_keep_the_original_terrain() {
+        let plain = Surface::default().section().unwrap();
+        assert!(!plain.contains("KeepGround"));
+        let map = IniFile::from_str(&format!("{plain}KeepGround=yes\nTree.0=GWT08B,96,97,110\n"));
+        let s = Surface::parse(&map).unwrap().unwrap();
+        assert!(s.keep_ground && s.has_vegetation());
+        assert_eq!(s.trees.len(), 1);
+        let section = s.section().unwrap();
+        assert!(section.contains("KeepGround=yes"));
+        assert_eq!(Surface::parse(&IniFile::from_str(&section)).unwrap(), Some(s));
+    }
+
     #[test]
     fn visual_controls_round_trip_without_requiring_a_day_cycle() {
         let mut s = Surface::default();

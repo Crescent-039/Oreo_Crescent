@@ -170,7 +170,7 @@ impl History {
         self.shells.trim(frame);
         for c in contacts.take(MAX_DRAWN) {
             match c {
-                Contact::Wheels(id, coord, _, tyre) if style.tracks => {
+                Contact::Wheels(id, coord, _, tyre) if style.tracks && !style.keep_ground => {
                     self.axle_profile(id, coord, 1.0, tyre);
                 }
                 Contact::Blast(id, coord) | Contact::Fire(id, coord) if style.scars => {
@@ -209,6 +209,25 @@ impl History {
 #[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::*;
+    #[test]
+    fn tile_art_ignores_tracks_but_keeps_impacts_for_scorched_wood() {
+        let mut marks = History::new([64, 64]);
+        let style = Surface {
+            keep_ground: true,
+            tracks: true,
+            scars: true,
+            ..Surface::default()
+        };
+        for frame in 0..8 {
+            let wheel = Contact::Wheels(1, [4000 + 32 * frame as i32, 240], 0., false);
+            marks.capture(frame, &style, 0, std::iter::once(wheel));
+        }
+        assert!(marks.pages.is_empty());
+        let blast = Contact::Blast(2, [2048, 2048]);
+        marks.capture(8, &style, 0, std::iter::once(blast));
+        assert_eq!(marks.counts, [0, 1, 0]);
+    }
+
     #[test]
     fn page_budget_and_viewer_gaps() {
         let mut m = History::new([64, 64]);

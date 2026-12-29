@@ -4,10 +4,35 @@
 mod crowns;
 mod fronds;
 mod needles;
+mod shoots;
 mod willow;
 
 use super::{AREA, BranchPoint as Pt, SIDE, Seedling, TAU};
 const GOLDEN: f32 = 2.399_963;
+
+// Each named cultivar gets a stable, deliberately selected growth seed.
+// Separate generations by a whole atlas so no two forms share a stream.
+pub(super) fn seed(index: usize) -> u32 {
+    const SERIES: [[u8; 4]; 12] = [
+        [39, 34, 16, 21],
+        [0, 25, 0, 6],
+        [27, 3, 34, 4],
+        [22, 3, 33, 11],
+        [19, 32, 0, 21],
+        [34, 1, 10, 29],
+        [15, 4, 19, 30],
+        [57, 29, 58, 54],
+        [40, 26, 36, 22],
+        [36, 6, 29, 8],
+        [30, 12, 12, 16],
+        [64, 26, 19, 9],
+    ];
+    let generation = index
+        .checked_sub(64)
+        .and_then(|n| SERIES.get(n / 4))
+        .map_or(0, |row| row[index % 4]);
+    index as u32 + 128 * u32::from(generation)
+}
 
 impl Pt {
     fn towards(self, q: Self, t: f32) -> Self {
@@ -27,9 +52,9 @@ impl Seedling {
         let family = slot / 4 + 1;
         let form = slot % 4;
         match family {
-            1..=5 | 13 | 15 => self.broad_crown(family, form),
+            1..=5 | 7 | 13 | 15 => self.broad_crown(family, form),
             6 | 10 | 11 => self.spire(family, form),
-            7 | 14 => self.pine_table(family == 14, form),
+            14 => self.umbrella(form),
             8 | 9 => self.willow(family == 9, form),
             12 | 16 => self.fronds(family == 16, form),
             _ => unreachable!(),
@@ -73,21 +98,41 @@ impl Seedling {
         }
     }
 
-    /// Emphasise the lit ridges between real sprays and the step into
-    /// the recess behind each leaflet. Operate before mip generation, in
-    /// atlas space: the texture stays with its branch as the camera moves.
-    pub(super) fn leaf_relief(&mut self) {
-        let leaves = &mut self.pixels[AREA..];
+    /// Relief at two scales. A recessed twig receives less sky than
+    /// the fan in front of it. Blades within a fan still catch glints.
+    /// Bake before mip generation so the pattern moves with the shoot.
+    pub(super) fn leaf_relief(&mut self, family: usize) {
+        // Collect snow on exposed upper edges of the wood. Low twigs
+        // remain visible when the last leaf falls, without whitening the trunk.
+        let (wood, leaves) = self.pixels.split_at_mut(AREA);
+        for i in SIDE * 2..AREA {
+            let alpha = wood[i][3];
+            if alpha == 0 {
+                continue;
+            }
+            let sky = 1. - f32::from(wood[i - SIDE][3]) * 0.003;
+            let open = 1. - f32::from(wood[i - 2 * SIDE][3]) / 255.;
+            let catch = 0.43 * sky * open + 0.14 * sky;
+            wood[i][2] = wood[i][2].max((f32::from(alpha) * catch).round() as u8);
+        }
         let distance = &self.depth[AREA..];
         let sun = |p: &[u8; 4]| f32::from(p[0]) / f32::from(p[3].max(1));
         let source = leaves.iter().map(sun).collect::<Vec<_>>();
+        let (fine, facet, spray) = match family {
+            8 | 9 => (0.51, 0.14, 0.20),
+            10 => (0.84, 0.188, 0.208),
+            5 | 7 => (0.25, 0.107, 0.199),
+            12 | 16 => (0.46, 0.12, 0.10),
+            6 | 11 | 14 => (0.16, 0.08, 0.18),
+            3 => (0.20, 0.085, 0.171),
+            _ => (0.15, 0.073, 0.203),
+        };
         for (i, texel) in leaves.iter_mut().enumerate() {
             let a = f32::from(texel[3]);
             if a == 0. {
                 continue;
             }
-            // The two-texel gutter is transparent. Give the sunward side
-            // slightly more weight, and leave isolated tips intact.
+            // The two-texel gutter is transparent. Keep isolated tips intact.
             let mut edge = 0.;
             let mut relief = 0.;
             for (n, w) in [
@@ -101,54 +146,108 @@ impl Seedling {
                     relief += w * ((distance[i] - distance[n]) * 0.56).clamp(-1., 1.);
                 }
             }
-            let value = source[i] + 0.68 * edge + 0.17 * relief;
+            let x = (i % SIDE) as i32;
+            let y = (i / SIDE) as i32;
+            let mut ridge = 0.;
+            for (dx, dy, w) in [
+                (-4, -1, 0.18),
+                (-2, -4, 0.21),
+                (1, -3, 0.17),
+                (4, -2, 0.11),
+                (-4, 3, 0.105),
+                (-1, 4, 0.09),
+                (2, 3, 0.07),
+                (4, 1, 0.065),
+            ] {
+                if !(0..SIDE as i32).contains(&(x + dx)) || !(0..SIDE as i32).contains(&(y + dy)) {
+                    continue;
+                }
+                let j = (y + dy) as usize * SIDE + (x + dx) as usize;
+                if distance[j].is_finite() {
+                    ridge += w * ((distance[i] - distance[j]) * 0.21).clamp(-1., 1.);
+                }
+            }
+            let mut value = source[i] + fine * edge + facet * relief + spray * ridge;
+            if matches!(family, 1..=5 | 7 | 10 | 11 | 13 | 15) {
+                // Narrow bands of reflected light break up the lower branches.
+                // Dark cavities remain dark even below a bright upper tier.
+                let lower = ((y as f32 - 42.) / 51.).clamp(0., 1.);
+                value += lower * (0.068 * edge + 0.047 * ridge + 0.03 * relief);
+            }
+            if matches!(family, 8 | 9) {
+                // Give the glints a vertical grain. Preserve gaps underneath
+                // each whip and catch a highlight on the sunny edge.
+                // Exposed arch tips receive light from the sky while
+                // hanging shoots cross progressively more cast shade.
+                let shade = ((y as f32 - 56.) / 52.).clamp(-0.6, 1.);
+                value -= 0.036 * shade;
+                let delta = |j: usize| {
+                    if distance[j].is_finite() {
+                        source[i] - source[j]
+                    } else {
+                        0.
+                    }
+                };
+                value += 0.18 * delta(i - 1) + 0.13 * delta(i + 1)
+                    - 0.14 * (delta(i - SIDE) + delta(i + SIDE));
+            }
             texel[0] = (a * value.clamp(0.035, 1.)).round() as u8;
         }
     }
 
-    // A cluster grows on the front of a leafy twig. Bake coverage, not RGB:
-    // at smaller scales petals, their host and the holes align at every mip.
+    // Upright racemes emerge from a branch. Each shares the twig's
+    // autumn cohort. A few buds can break the silhouette at the tip.
     pub(super) fn blossoms(&mut self) {
         let mut occupied = Vec::<(i32, i32)>::new();
-        for _ in 0..530 {
+        for _ in 0..396 {
             let x = self.random.range(10., 118.) as i32;
-            let y = self.random.range(6., 113.) as i32;
+            let y = self.random.range(14., 113.) as i32;
             let i = (y * SIDE as i32 + x) as usize;
             let host = self.pixels[AREA + i];
-            if host[3] < 164
-                || host[0] < 71
+            if host[3] < 162
+                || host[0] < 60
                 || occupied
                     .iter()
-                    .any(|&(u, v)| (u - x).pow(2) + (v - y).pow(2) < 35)
+                    .any(|&(u, v)| (u - x).pow(2) + (v - y).pow(2) < 48)
             {
                 continue;
             }
             occupied.push((x, y));
             let z = self.depth[AREA + i];
-            let yaw = self.random.range(0., TAU);
-            let buds = self.random.range(3., 8.) as usize;
+            let lean = self.random.range(-1.86, 1.86);
+            let length = self.random.range(3.54, 6.8);
+            let buds = self.random.range(5., 9.) as usize;
+            let phase = self.random.range(0., TAU);
+            let cohort = f32::from(host[1]) / f32::from(host[3]);
             for j in 0..buds {
-                let (s, c) = (yaw + j as f32 * GOLDEN).sin_cos();
-                let radius = self.random.range(0.62, 1.56);
-                let reach = if j == 0 {
-                    0.
-                } else {
-                    self.random.range(1.0, 3.8)
-                };
-                let u = x as f32 + reach * c;
-                let v = y as f32 + reach * s * 0.85;
+                let t = j as f32 / (buds - 1) as f32;
+                let (s, c) = (phase + j as f32 * GOLDEN).sin_cos();
+                let wide = 1. - t * 0.70;
+                let r = self.random.range(0.68, 1.31) * (1. - 0.36 * t);
+                let u = x as f32 + lean * t + c * wide * 1.94;
+                let v = y as f32 - t * length + s * 0.48;
                 for dy in -2..=2 {
                     for dx in -2..=2 {
                         let (px, py) = (u.round() as i32 + dx, v.round() as i32 + dy);
-                        let index = (py * SIDE as i32 + px) as usize;
-                        let a = self.pixels[AREA + index][3];
-                        if a == 0 || (self.depth[AREA + index] - z).abs() > 10. {
+                        if !(2..126).contains(&py) || !(2..126).contains(&px) {
                             continue;
                         }
-                        let d = (px as f32 - u).hypot(py as f32 - v);
-                        let amount = (radius + 0.42 - d).clamp(0., 1.) * f32::from(a);
+                        let index = (py * SIDE as i32 + px) as usize;
+                        if self.depth[AREA + index] > z + 3.5 + t * 3. {
+                            continue;
+                        }
+                        let dist = (px as f32 - u).hypot(py as f32 - v);
+                        let cov = (r + 0.58 - dist).clamp(0., 1.);
+                        if cov < 0.06 {
+                            continue;
+                        }
+                        let incident =
+                            (0.44 + 0.42 * t - 0.18 * (px as f32 - u) + 0.09 * s).clamp(0.18, 0.92);
+                        self.pixel(px, py, z + 1. + t * 3., [incident, cohort, 0.18], cov, true);
+                        let cover = self.pixels[AREA + index][3];
+                        let amount = (cov * 255.).round() as u8;
                         let texel = &mut self.pixels[index][1];
-                        *texel = (*texel).max(amount.round() as u8);
+                        *texel = (*texel).max(amount.min(cover));
                     }
                 }
             }

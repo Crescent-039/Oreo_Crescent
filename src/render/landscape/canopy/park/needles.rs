@@ -1,135 +1,125 @@
-//! Whorled spruce, deciduous redwood and swamp cypress, and mature pines
-//! whose lower branches have died back below a high, irregular table.
+//! Spruces, redwoods and swamp cypress carry tiered sprays along the whole
+//! leader. An umbrella pine retains only a broad, exposed table of boughs.
 use super::{GOLDEN, Pt, Seedling, TAU};
 
 impl Seedling {
     pub(super) fn spire(&mut self, family: usize, form: usize) {
-        let (top, clear, radius, lean, whorls) = match family {
+        let (top, first, radius, lean, whorls) = match family {
             6 => [
-                (111., 35., 32., -3., 14),
-                (101., 32., 31., 2., 12),
-                (73., 25., 19., -1., 10),
-                (122., 36., 32., -2., 16),
+                (104., 14., 29., 0., 18),
+                (94., 15., 25., -2., 18),
+                (69., 12., 17.6, 0., 17),
+                (116., 15., 27., 2., 19),
             ],
             10 => [
-                (115., 33., 25., -2., 17),
-                (124., 28., 17., 4., 18),
-                (104., 22., 21., -3., 15),
-                (112., 37., 29., 3., 13),
+                (117., 22., 22.1, 0., 17),
+                (123., 27., 17.8, 2., 16),
+                (98., 17., 22.3, -1., 19),
+                (111., 26., 26., -3., 15),
             ],
             11 => [
-                (95., 27., 31., 0., 13),
-                (85., 24., 35., -3., 12),
-                (108., 30., 27., 3., 14),
-                (104., 32., 36., -5., 11),
+                (104., 26., 28.2, 2., 18),
+                (94., 23., 30.5, -2., 19),
+                (111., 32., 26.5, 0., 19),
+                (107., 33., 33., 6., 16),
             ],
             _ => unreachable!(),
         }[form];
         let spruce = family == 6;
-        let flared = family == 11;
-        let mut stem = self.trunk(clear, if flared { 3.77 } else { 2.62 }, false);
+        let long = family == 10;
+        let mut stem = self.trunk(first, if family == 11 { 2.45 } else { 2.14 }, false);
         let axis = stem;
         let mut yaw = self.random.range(0., TAU);
         for h in 0..whorls {
             let t = h as f32 / whorls as f32;
-            let base = axis.offset(lean * t, 0., (top - clear) * t);
-            let r = 2.18 - 1.89 * t;
-            self.limb(stem, base, r + 0.19, r, false, [0.51, 0., 0.09]);
+            let base = axis.offset(lean * t, 0., (top - first) * t);
+            let r = 1.9 - 1.59 * t;
+            self.limb(stem, base, r + 0.19, r, false, [0.57, 0., 0.09]);
             stem = base;
-            let taper = if flared {
-                0.81
-            } else if spruce {
-                0.87
-            } else {
-                0.68
-            };
-            let skirt = if !spruce && h == 0 { 0.71 } else { 1. };
-            let spread = radius * (1. - t).powf(taper) * skirt * self.random.range(0.88, 1.09);
-            let n = if h > whorls - 3 {
-                5
-            } else if flared {
-                9
-            } else {
-                7
-            };
+            let taper = if long { 0.87 } else { 0.73 };
+            let spread = radius * (1. - t).powf(taper) * (1. - 0.21 * t * t * t);
+            let arms = if spruce { 9 } else { 8 - (3. * t) as i32 };
             yaw += GOLDEN;
-            for k in 0..n {
-                let rot = yaw + k as f32 * TAU / n as f32 + self.random.range(-0.33, 0.33);
-                let len = spread * self.random.range(0.65, 1.19);
-                let bend = if spruce {
-                    -0.24
-                } else if flared {
-                    0.02
+            for k in 0..arms {
+                let rot = yaw + (k as f32 + self.random.range(-0.23, 0.23)) * TAU / arms as f32;
+                let len = spread * self.random.range(0.55, 1.18);
+                let sag = if spruce {
+                    self.random.range(0.02, 0.32)
                 } else {
-                    0.20
+                    self.random.range(-0.14, 0.23)
                 };
-                let up = bend + self.random.range(-0.18, 0.11) + t * 0.19;
-                let light = (0.66 + t * 0.44 - rot.cos() * 0.19) * self.random.range(0.76, 1.21);
-                let flush = self.random.range(0.11, 1.);
+                let bend = if spruce { 0.16 } else { 0.127 };
+                let sun = (0.69 + t * 0.38 - rot.cos() * 0.13) * self.random.range(0.67, 1.32);
+                let cohort = self.random.range(0.12, 0.98);
                 let mut branch = base;
-                let n = (len / 3.) as usize + 3;
-                let hook = if spruce {
-                    1.8
-                } else if flared {
-                    3.8
-                } else {
-                    2.5
-                };
-                // The underside of the skirt rises over the buttress
-                // roots. Leave room for pendulous shoots on the outer tips.
-                let up = if spruce {
-                    up.max((0.49 * len + 12.0 - base.2 - hook) / len)
-                } else {
-                    up
-                };
-                for j in 1..=n {
-                    let f = j as f32 / n as f32;
-                    let p = base.step(rot, len * f, len * f * up + hook * f * f);
+                for j in 1..=5 {
+                    let f = j as f32 / 5.;
+                    let drop = bend * f.powi(4) - sag * f * (1.70 - 0.65 * f);
+                    let mut p = base.step(rot, len * f, len * drop);
+                    // The nearest skirt of a low spruce just grazes the
+                    // ground without protruding past the collar gutter.
+                    let collar = if spruce { 9.2 } else { 16.2 };
+                    p.2 = p.2.max(collar + 0.54 * p.1);
                     self.limb(
                         branch,
                         p,
-                        0.86 - f * 0.52,
-                        0.70 - f * 0.57,
+                        0.82 - f * 0.58,
+                        0.68 - f * 0.55,
                         false,
-                        [0.48, 0., 0.23],
+                        [0.53, 0., 0.2],
                     );
                     branch = p;
-                    let size = self.random.range(1.82, 3.28) * (1. - 0.35 * t);
-                    let angle = rot + if j % 2 == 0 { 1.28 } else { -1.28 };
-                    let down = if spruce { -1. } else { 0.35 };
-                    let tip = p.step(angle, size * 1.15, down * size);
-                    let l = light * (0.71 + 0.53 * f);
-                    self.limb(p, tip, 1.17, 0.16, true, [l * 0.51, flush, 0.26]);
-                    self.spray(tip, angle, size, down, l, flush);
-                    self.spray(p, rot, size, 0.38, l * 0.94, flush);
-                    if j == n && spruce && t < 0.62 {
-                        let tail = tip.offset(0., 0., -size * 1.5);
-                        self.limb(tip, tail, 1.31, 0.07, true, [l * 0.63, flush, 0.18]);
+                    let size = (1.50 + 0.085 * len).clamp(1.46, 3.76) * (1. - 0.29 * t * t * t);
+                    for side in [-1., 1.] {
+                        let width = (len * 0.30).clamp(2.5, 7.9) * (1. - f * 0.56);
+                        let elbow = p.step(
+                            rot + side * 0.96,
+                            1.21 * width,
+                            self.random.range(-1.8, 2.54) + if spruce { -1.9 + f } else { 0.95 },
+                        );
+                        let grade = sun * (0.85 + 0.28 * f);
+                        self.limb(p, elbow, 0.44, 0.11, true, [grade * 0.65, cohort, 0.29]);
+                        for g in 0..3 {
+                            let lift = if spruce {
+                                self.random.range(-1.37, 0.42)
+                            } else {
+                                self.random.range(0.34, 1.72)
+                            };
+                            let node = p.towards(elbow, 0.46 * g as f32);
+                            let c = node.offset(0., 0., lift);
+                            let reach = size * self.random.range(0.74, 1.18);
+                            self.flush(c, reach, grade * (1. + 0.12 * lift), cohort, 0.73);
+                            let needle = node.step(
+                                rot + side * self.random.range(0.15, 1.86),
+                                reach * 0.72,
+                                reach
+                                    * if spruce {
+                                        self.random.range(-1.35, -0.25)
+                                    } else {
+                                        self.random.range(-0.65, 1.17)
+                                    },
+                            );
+                            self.limb(node, needle, 0.43, 0.04, true, [grade * 0.48, cohort, 0.20]);
+                        }
                     }
                 }
             }
         }
-        let leader = axis.offset(lean, 0., top - clear);
-        self.limb(stem, leader, 0.77, 0.26, false, [0.54, 0., 0.15]);
-        self.spray(leader, yaw, 2.93, 1.17, 1.14, 0.83);
+        let leader = axis.offset(lean, 0., top - first);
+        self.limb(stem, leader, 0.59, 0.23, false, [0.56, 0., 0.15]);
+        for i in 0..11 {
+            let tuft = leader.offset(0., 0., i as f32 * 0.47 - 4.7);
+            self.flush(tuft, 2.60 - i as f32 * 0.13, 1.2, 0.82, 0.62);
+        }
     }
 
-    pub(super) fn pine_table(&mut self, umbrella: bool, form: usize) {
-        let (height, spread, depth, lean, fork) = if umbrella {
-            [
-                (92., 38., 25., 3., false),
-                (84., 33., 21., -12., false),
-                (103., 30., 34., 5., true),
-                (75., 38., 24., -2., true),
-            ]
-        } else {
-            [
-                (109., 30., 49., -2., false),
-                (99., 30., 39., 11., false),
-                (95., 22., 42., 0., true),
-                (112., 30., 46., -6., false),
-            ]
-        }[form];
+    pub(super) fn umbrella(&mut self, form: usize) {
+        let (height, spread, depth, lean, fork) = [
+            (92., 38., 25., 3., false),
+            (84., 33., 21., -12., false),
+            (103., 30., 34., 5., true),
+            (75., 38., 24., -2., true),
+        ][form];
         let base = self.trunk(if fork { 8. } else { 19. }, 3.15, false);
         let yaw = self.random.range(0., TAU);
         for side in 0..if fork { 2 } else { 1 } {
@@ -141,7 +131,7 @@ impl Seedling {
                 1.
             };
             let h = height - side as f32 * 13.;
-            let ox = lean + if umbrella { s * 9. } else { s * 13. };
+            let ox = lean + s * 9.;
             let pole = Pt(ox * 0.79, base.1 + s * 3., h - depth - 7.);
             let elbow = base.towards(pole, 0.55).offset(
                 if form == 1 { -lean * 0.68 } else { s * 2. },
@@ -163,18 +153,8 @@ impl Seedling {
                 let point = pole.offset(ox * 0.21 * q, 0., depth * q);
                 self.limb(stem, point, 1.7 - q, 1.56 - q, false, [0.59, 0., 0.21]);
                 stem = point;
-                let reach = spread
-                    * self.random.range(0.67, 1.09)
-                    * if umbrella {
-                        (1. - q).powf(0.47)
-                    } else {
-                        0.65 + 0.32 * (q * 4.58).sin()
-                    };
-                let shelf = if umbrella {
-                    h - depth * q * 0.37 - self.random.range(0., 10.)
-                } else {
-                    stem.2 + self.random.range(4., 12.)
-                };
+                let reach = spread * self.random.range(0.67, 1.09) * (1. - q).powf(0.47);
+                let shelf = h - depth * q * 0.37 - self.random.range(0., 10.);
                 let arm = stem.step(rot, reach * 0.70, (shelf - stem.2) * 0.52);
                 let bend = stem.step(rot, reach * 0.39, -2.);
                 self.bow(stem, bend, arm, [1.24 - q * 0.49, 0.68], 0.54);

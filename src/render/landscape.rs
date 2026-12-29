@@ -174,6 +174,9 @@ fn uniforms(
         (s.seed / 257) as f32 / 256.0,
     ]);
     sky.write(&mut u, s, frame, homes, w.palette);
+    // homes[0].zw describes the planting atlas. Layer bindings stay
+    // fragment-only even when a vertex selects the fixed shadow quad.
+    u[35] = u8::from(canopy::projects_tile_shadows(s)) as f32;
     if let Some(cover) = cover {
         u[atmosphere::COVER_CLOCK..atmosphere::DETAILS].copy_from_slice(&cover.clock_uniform());
     }
@@ -502,12 +505,16 @@ impl Landscape {
         )
     }
 
+    pub(super) fn paints_ground(&self) -> bool {
+        !self.style.keep_ground
+    }
+
     pub(crate) fn has_trails(&mut self, live: impl Fn(u64) -> bool) -> bool {
-        self.wakes.active(live)
+        self.paints_ground() && self.wakes.active(live)
     }
 
     pub(crate) fn replaces_ring(&mut self, id: u64, xy: [i32; 2]) -> bool {
-        self.wakes.replace_ring(id, xy)
+        self.paints_ground() && self.wakes.replace_ring(id, xy)
     }
 
     pub(crate) fn revision(&self, camera: crate::render::batch::CameraUniform) -> u64 {
@@ -571,7 +578,7 @@ impl Landscape {
         let contacts = contacts.inspect(|contact| {
             self.sky.transit.observe(*contact, frame);
             match *contact {
-                Contact::Wake(id, pos, _) => self.wakes.add(id, pos, frame),
+                Contact::Wake(id, pos, _) if !self.style.keep_ground => self.wakes.add(id, pos, frame),
                 Contact::Splash(id, pos) => self.sky.impact(id, pos, frame),
                 _ => {}
             }
@@ -651,7 +658,8 @@ impl Landscape {
         tiles: (&'a wgpu::Buffer, u32),
     ) {
         let plants = self.style.has_vegetation();
-        let pools = self.style.scars
+        let pools = self.paints_ground()
+            && self.style.scars
             && self.style.craters > 0
             && self.style.weathering > 0
             && self.weather.wet > 43
@@ -674,7 +682,9 @@ impl Landscape {
             pass.draw(0..6 * 14, 0..plumes);
         }
         if plants {
-            self.pipeline.vegetation(pass, tiles.1);
+            let blend_print = canopy::has_print_plane(&self.style)
+                && self.cover.as_ref().is_some_and(|cover| cover.transferring_print());
+            self.pipeline.vegetation(pass, tiles.1, blend_print);
         }
     }
 
