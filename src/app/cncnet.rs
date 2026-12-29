@@ -562,6 +562,15 @@ impl App {
         state.external_launch.begin(progress);
         #[cfg(not(target_arch = "wasm32"))]
         if matches!(&request.game, SpawnGame::Skirmish(_))
+            && std::env::var_os("OREO_STUDIO_PREVIEW").is_some_and(|v| v == "1")
+            && std::env::var_os("OREO_STORY_LAB").is_some_and(|v| v == "1")
+            && std::env::var_os("OREO_STUDIO_CAMPAIGN").is_none()
+            && std::env::var_os("OREO_STUDIO_PROBE").is_none()
+        {
+            state.external_launch.rehearsal = Some(crate::app::ui_modules::Rehearsal::open()?);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(&request.game, SpawnGame::Skirmish(_))
             && Self::spawn_hidden_window_requested()
             && std::env::var_os("OREO_STUDIO_PREVIEW").is_some_and(|v| v == "1")
             && std::env::var_os("OREO_STUDIO_PROBE").is_some_and(|v| v == "1")

@@ -193,6 +193,8 @@ impl SpawnActionTimers {
 #[derive(Default)]
 pub(crate) struct ExternalLaunch {
     pub(super) trial: super::studio_trial::Recorder,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) rehearsal: Option<crate::app::ui_modules::Rehearsal>,
     /// External offline launch: returning from the session closes the
     /// process for its client.
     external: bool,

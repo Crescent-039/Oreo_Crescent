@@ -134,8 +134,9 @@ fn run() -> anyhow::Result<Option<serde_json::Value>> {
                     .parse()?
             }
             Some(
-                op @ ("--inspect" | "--check" | "--apply" | "--maps" | "--play" | "--run"
-                | "--suite" | "--export" | "--describe" | "--flow-worker" | "--job-worker"),
+                op @ ("--inspect" | "--check" | "--story-check" | "--apply" | "--maps" | "--play"
+                | "--run" | "--suite" | "--export" | "--describe" | "--flow-worker"
+                | "--job-worker"),
             ) => {
                 ensure!(
                     action.replace(op.to_owned()).is_none(),
@@ -154,7 +155,7 @@ fn run() -> anyhow::Result<Option<serde_json::Value>> {
                 println!(
                     "OreoStudio [--mod Mods/Name] [--new] [--game Oreo.exe] [--no-open]\n\
                     Player: --campaign FILE.oreopak [--game Oreo.exe] [--serve | --rpc FILE]\n\
-                    Automation: --json [--describe | --inspect | --check [--draft FILE] | --apply --draft FILE | --maps | --play ID [--frames 180] | --run ID --draft FILE | --scenario FILE [--draft FILE] | --suite [--draft FILE] | --export]\n\
+                    Automation: --json [--describe | --inspect | --story-check | --check [--draft FILE] | --apply --draft FILE | --maps | --play ID [--frames 180] | --run ID --draft FILE | --scenario FILE [--draft FILE] | --suite [--draft FILE] | --export]\n\
                     Forge: --rpc FILE | --serve (stdio JSON-RPC) | --listen PORT (localhost). Optional --data PATH. Import: --unpack PACKAGE --mod NEW_DIRECTORY.\n\
                     FILE can be - for stdin. --play runs a muted, hidden test. GUI Play asks for a map."
                 );
@@ -341,6 +342,11 @@ fn run() -> anyhow::Result<Option<serde_json::Value>> {
         Ok(data)
     }
     let mut result = match op {
+        "--story-check" => {
+            let (report, cost) = vera20k_core::sim::gameplay_sdk::story_check::validate(&root)
+                .map_err(anyhow::Error::msg)?;
+            json!({"report": report, "initCost": cost})
+        }
         "--flow-worker" => project::forge::flow::worker(&workspace)?,
         "--job-worker" => project::forge::jobs::work(workspace, data_dir)?,
         "--suite" => {

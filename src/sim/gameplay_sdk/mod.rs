@@ -19,6 +19,8 @@ pub(crate) mod mode;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod presentation;
 pub mod scene;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod story_check;
 pub use manifest::Manifest;
 use serde_json::Value;
 use std::{collections::BTreeMap, fmt::Write as _, fs, io::Read as _, path::Path};

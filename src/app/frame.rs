@@ -470,6 +470,21 @@ impl App {
         // A tick the simulation thread ran since the last pass ends here,
         // before anything in this pass reads or routes its result.
         sim_tick::finish_threaded_frame(state);
+        // Observe only a complete offline tick. Outside a private workshop
+        // rehearsal this incurs neither filesystem access nor input polling.
+        #[cfg(not(target_arch = "wasm32"))]
+        if state.external_launch.rehearsal.is_some() {
+            if crate::app::ui_modules::Rehearsal::service(state) {
+                run.exit();
+                return RuntimeServiceResult {
+                    quit_requested: true,
+                    ..Default::default()
+                };
+            }
+            if state.persistence.pending_load.is_some() {
+                return RuntimeServiceResult::default();
+            }
+        }
         let mut main_tick_admitted = false;
         // GScreen Input reads the current native frame parity but does not
         // advance it. Hidden background service still owns Input while the

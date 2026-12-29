@@ -2,6 +2,7 @@
 //! The HUD keeps no simulation borrow, even across a lent simulation tick.
 pub(crate) mod developer;
 mod observed;
+pub(crate) mod rehearsal;
 #[cfg(all(test, tests_app))]
 mod tests;
 use super::ClientView;

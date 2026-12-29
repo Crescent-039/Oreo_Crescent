@@ -418,6 +418,26 @@ unsafe extern "C" fn dispatch(
     .map_or(ERROR, i64::from)
 }
 
+/// Load only the generated SDK declarations, with an empty reply stream.
+/// A host lookup, mutation or RNG draw has no backing game and cannot be
+/// satisfied. No scenario start, player input, timer or frame is dispatched.
+pub fn check_gameplay_init(bytes: &[u8], budget: u64) -> Result<u64, String> {
+    let src = bytes
+        .strip_prefix(crate::NATIVE_LUA_TAG)
+        .filter(|s| s.starts_with(crate::GAMEPLAY_HEADER) && s.len() <= 1024 * 1024)
+        .ok_or("expected a bundled Gameplay SDK script")?;
+    let mut vm = Lua::new(Arc::new(Sections::default()))?;
+    vm.run(
+        src,
+        Export::Init,
+        budget.min(5_000_000),
+        &[],
+        None,
+        Some(&[]),
+    )
+    .map_err(|e| format!("SDK registration: {e:?}"))
+}
+
 impl Lua {
     pub fn new(sections: Arc<Sections>) -> Result<Self, String> {
         // SAFETY: dispatch obeys the synchronous callback contract above.

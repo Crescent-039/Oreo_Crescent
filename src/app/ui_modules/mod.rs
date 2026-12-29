@@ -73,6 +73,8 @@ mod gameplay;
 mod hud_delivery;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use gameplay::developer::InspectorControls;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use gameplay::rehearsal::Rehearsal;
 pub(crate) mod host;
 pub(crate) mod local;
 pub(crate) mod paint;
