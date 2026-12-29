@@ -301,7 +301,8 @@ impl Landscape {
         } else {
             None
         };
-        let (data, falls, scarps) = field::build(terrain, theater, &style);
+        let (plants, outlines) = canopy::texture(device, queue, &style);
+        let (data, falls, scarps) = field::build(terrain, theater, &style, &outlines);
         let base_layers = if horizon.is_some() {
             6
         } else {
@@ -424,7 +425,7 @@ impl Landscape {
             map.create_view(&Default::default()),
             material,
             materials::sea(device, queue),
-            canopy::texture(device, queue, &style),
+            plants,
         ];
         let bindings = Self::bind(
             device,

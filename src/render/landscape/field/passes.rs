@@ -1,6 +1,9 @@
 //! Relief markers for the navigable cut between a pair of cliff shoulders.
 //! They never modify cells in the simulation, ore, movement costs or height.
+use super::super::canopy::Outlines;
 use super::{GROUND, GroundSample};
+use crate::map::landscape::Tree;
+use std::collections::BTreeSet;
 
 // The ramp between two shoulders is normally two lanes wide. Accept
 // hand-authored wider passages, but not arbitrary parallel mountain ranges.
@@ -64,18 +67,31 @@ pub(super) fn mark(cells: &mut [GroundSample], width: usize) {
 /// Walk toward the camera in isometric diagonals. An adult crown can
 /// cover a lane from as far as six 15-pixel steps below it, especially
 /// when the tree is rooted on the higher landing. Keep low cover there.
-/// This changes only the adult-tree strength in the presentation plane.
-pub(super) fn clear_sight(cells: &[GroundSample], w: usize, habitat: &mut [u8]) {
+/// Named specimens have no jitter. Test their exact planted silhouette
+/// instead of applying the adult forest's fixed six-step exclusion.
+pub(super) fn clear_sight(
+    cells: &[GroundSample],
+    w: usize,
+    habitat: &mut [u8],
+    trees: &[Tree],
+    outlines: &Outlines,
+) {
     if w == 0 {
         return;
     }
     let level = |c: GroundSample| 2 * i32::from(c.height) + super::centre_step(c.slope);
+    let project =
+        |x: usize, y: usize, c: GroundSample| (x as i32 - y as i32, 2 * (x + y) as i32 - level(c));
+    let mut lanes = BTreeSet::new();
     for (i, &pass) in cells.iter().enumerate() {
         if pass.pass < 176 {
             continue;
         }
         let x = i % w;
         let y = i / w;
+        if !trees.is_empty() {
+            lanes.insert(project(x, y, pass));
+        }
         // A six-level change across the opening may project a higher
         // landing over the cut. Jitter adds up to one diagonal of reach.
         for dx in 0usize..=6 {
@@ -89,14 +105,35 @@ pub(super) fn clear_sight(cells: &[GroundSample], w: usize, habitat: &mut [u8]) 
                     continue;
                 }
                 let at = 2 * (dx + dy) as i32 + level(pass) - level(c);
-                if (-1..=12).contains(&at) {
-                    // A named root stores its scale, not forest density, in R.
-                    if crate::map::landscape::Tree::is_habitat(habitat[root * 4 + 1]) {
-                        habitat[root * 4 + 1] = 0;
-                    }
+                if (-1..=12).contains(&at) && !Tree::is_habitat(habitat[root * 4 + 1]) {
                     habitat[root * 4] = 0;
                 }
             }
+        }
+    }
+    if lanes.is_empty() {
+        return;
+    }
+    for tree in trees {
+        let [x, y] = tree.at.map(usize::from);
+        if x >= w || y >= cells.len() / w {
+            continue;
+        }
+        let i = y * w + x;
+        let mask = &mut habitat[4 * i..4 * i + 4];
+        if mask[1] != tree.habitat() {
+            continue;
+        }
+        let (col, row) = project(x, y, cells[i]);
+        // 113 px at 150%, plus the half-tile core. Index after projection
+        // so a distant tree on a high terrace is still tested.
+        if (-3..=3).any(|dx| {
+            let x = col + dx;
+            lanes
+                .range((x, row - 23)..=(x, row + 2))
+                .any(|&(_, r)| outlines.covers(tree, dx, row - r))
+        }) {
+            mask[..2].fill(0);
         }
     }
 }
@@ -151,6 +188,46 @@ mod tests {
     }
 
     #[test]
+    fn planted_pass_uses_actual_foliage_scale_and_projected_height() {
+        let outlines = Outlines::sample();
+        let mut cells = vec![
+            GroundSample {
+                kind: GROUND,
+                ..Default::default()
+            };
+            16 * 16
+        ];
+        cells[2 * 16 + 2].pass = 255;
+        let mut check = |x: u16, y: u16, height: i16, id: &str, scale: u8, hidden: bool| {
+            let tree = Tree {
+                id: id.parse().unwrap(),
+                at: [x, y],
+                scale,
+            };
+            let i = usize::from(y * 16 + x);
+            cells[i].height = height;
+            let mut plane = vec![0u8; cells.len() * 4];
+            let root = [scale, tree.habitat(), 178, 66];
+            plane[4 * i..4 * i + 4].copy_from_slice(&root);
+            clear_sight(&cells, 16, &mut plane, &[tree], &outlines);
+            let expected = if hidden { [0, 0, 178, 66] } else { root };
+            assert_eq!(
+                plane[4 * i..4 * i + 4],
+                expected,
+                "{id} {scale}% at {x},{y} level {height}"
+            );
+        };
+        check(6, 6, 0, "GWT10B", 150, true);
+        check(6, 6, 0, "GWT10B", 100, false);
+        check(5, 5, 0, "GWT12B", 50, false);
+        check(3, 3, 0, "GWT12B", 150, true);
+        check(6, 8, 0, "GWT10B", 150, false);
+        check(8, 8, 0, "GWT10B", 150, false);
+        check(12, 12, 12, "GWT10B", 150, true);
+        check(12, 12, 12, "GWT12B", 150, false);
+    }
+
+    #[test]
     fn high_foreground_trees_can_cover_a_low_pass_across_several_cells() {
         let mut cells = vec![
             GroundSample {
@@ -166,7 +243,7 @@ mod tests {
         cells[at(4, 3)].bridge = true;
         cells[at(12, 11)].pass = 255;
         let mut habitat = vec![219; cells.len() * 4];
-        clear_sight(&cells, 13, &mut habitat);
+        clear_sight(&cells, 13, &mut habitat, &[], &Outlines::default());
         for (x, y) in [(7, 7), (3, 3), (4, 4), (12, 12)] {
             assert_eq!(
                 &habitat[at(x, y) * 4..at(x, y) * 4 + 4],

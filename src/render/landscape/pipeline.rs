@@ -74,8 +74,9 @@ impl Pipelines {
 }
 
 fn shader_source() -> String {
+    let spans = super::canopy::SPANS.map(|w| format!("{w}.")).join(",");
     let text = format!(
-        "{ZDEPTH_SHADER}\n{}\n{}",
+        "{ZDEPTH_SHADER}\nconst PARK_SPANS = array<f32,16>({spans});\n{}\n{}",
         include_str!("ramp.wgsl"),
         concat!(
             include_str!("marks.wgsl"),

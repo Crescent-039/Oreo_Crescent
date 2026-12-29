@@ -455,6 +455,7 @@ pub(super) fn build(
     terrain: &ResolvedTerrainGrid,
     theater: &TheaterData,
     style: &super::Surface,
+    outlines: &super::canopy::Outlines,
 ) -> (Vec<u8>, Vec<Ledge>, Option<Vec<u8>>) {
     let ids = TileIds::resolve(theater);
     let water = WaterTiles {
@@ -541,7 +542,7 @@ pub(super) fn build(
     if planes(style) == 4 {
         habitat::extend(&mut data, &cells, &coast, &roads, w, style);
         if style.has_trees() && style.slope_contrast > 0 {
-            passes::clear_sight(&cells, w, &mut data[w * h * 12..]);
+            passes::clear_sight(&cells, w, &mut data[w * h * 12..], &style.trees, outlines);
         }
         if !falls.is_empty() && style.has_vegetation() {
             falls::clear_roots(&cells, w, &mut data[w * h * 12..], &falls, style.seed);

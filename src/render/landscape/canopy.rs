@@ -9,6 +9,8 @@ mod deciduous;
 mod fracture;
 mod growth;
 mod park;
+mod sight;
+pub(super) use sight::{Outlines, SPANS};
 
 use std::f32::consts::TAU;
 const SIDE: usize = 128;
@@ -246,8 +248,7 @@ pub(super) fn maximum_span(style: &super::Surface) -> f32 {
     // 85 px natural crown with at most 1.187 maturity and a 113/110
     // species scale. Authored roots always sit at the tile centre.
     let natural = if style.forest > 0 { 104. } else { 0. };
-    let scale = style.trees.iter().map(|t| t.scale).max().unwrap_or(0);
-    (1.13 * f32::from(scale)).max(natural)
+    style.trees.iter().map(sight::span).fold(natural, f32::max)
 }
 
 pub(super) fn tile_view(view: [f32; 4], span: f32, cast: f32, falling: bool) -> [f32; 4] {
@@ -337,7 +338,7 @@ pub(super) fn texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     style: &super::Surface,
-) -> wgpu::TextureView {
+) -> (wgpu::TextureView, Outlines) {
     let active = style.has_vegetation();
     let count = layer_count(style);
     let side = if active { SIZE } else { 1 };
@@ -388,6 +389,7 @@ pub(super) fn texture(
             }
         }
     };
+    let mut outlines = Outlines::default();
     if active {
         if count == LAYERS + 1 {
             let mut timber = vec![0; PLANE * 4];
@@ -397,10 +399,14 @@ pub(super) fn texture(
             upload(0, page(0));
         }
         if count > LAYERS {
-            upload(count - LAYERS, page(64));
+            let park = page(64);
+            if style.slope_contrast > 0 && !style.trees.is_empty() {
+                outlines = Outlines::from_page(&park);
+            }
+            upload(count - LAYERS, park);
         }
     }
-    tex.create_view(&Default::default())
+    (tex.create_view(&Default::default()), outlines)
 }
 
 #[cfg(all(test, tests_render_a_r))]

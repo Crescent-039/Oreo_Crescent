@@ -9,10 +9,7 @@ fn evergreen_species(f:u32)->bool {
 }
 
 fn specimen_span(f:u32)->f32 {
-    if f==12u {return 76.;}
-    if f==4u || f==5u {return 98.;}
-    if f==9u || f==11u || f==16u {return 105.;}
-    return 113.;
+    return PARK_SPANS[f-1u];
 }
 
 // Share the same debris silhouettes as native trees, but keep the
