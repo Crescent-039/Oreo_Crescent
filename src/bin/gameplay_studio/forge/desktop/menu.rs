@@ -107,8 +107,9 @@ impl Menu {
             return Some(pic.clone());
         }
         if let Some(pkg) = &s.ws.package {
-            let bytes = pack::map_bytes(&pkg.image, &map).ok()?;
-            self.load(s, &map, &rev, bytes)
+            let id = focus.or(flow["stage"].as_str())?;
+            let bytes = pkg.preview_map(&s.ws.root, id, &map).ok()?;
+            self.load(s, &map, &rev, &bytes)
         } else {
             self.load(s, &map, &rev, &s.ws.map_bytes(&map).ok()?)
         }

@@ -24,6 +24,8 @@ pub(crate) const SPAWN_RESULT_FILE: &str = "spawn_result.json";
 pub(crate) struct ExternalLaunchReport {
     /// `won`, `lost`, `draw`, `disconnected`, `quit` or `failed`.
     pub(crate) result: &'static str,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    studio_story: std::collections::BTreeMap<String, i64>,
     pub(crate) exit_code: i32,
     pub(crate) mode: ExternalLaunchMode,
     /// Relay launches only.
@@ -82,6 +84,7 @@ impl ExternalLaunchReport {
             result,
             exit_code,
             mode: progress.mode,
+            studio_story: Default::default(),
             match_id: progress.match_id.clone(),
             source_index: progress.source_index,
             watch: progress.watch,
@@ -586,6 +589,7 @@ impl App {
                 .external_launch
                 .trial
                 .begin(dir, request.seed.context("Studio trial needs a seed")?)?;
+            state.external_launch.capture_story = true;
             if state.external_launch.trial.needs_single_step() {
                 state.diag.use_map_presentation_clock()?;
             }
@@ -775,6 +779,9 @@ impl App {
             external_launch.map(ExternalLaunch::progress),
             failure,
         );
+        if let Some(launch) = external_launch.filter(|_| report.result == "won") {
+            report.studio_story.clone_from(&launch.studio_story);
+        }
         report.network_quality = network_quality.and_then(|quality| quality.report());
         if let Some(parts) =
             rules_mismatch.or_else(|| external_launch.and_then(ExternalLaunch::rules_mismatch))
@@ -1106,6 +1113,8 @@ impl App {
         if !external_launch.is_external() && match_state.session_mode() != SessionMode::Wol {
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let capture = external_launch.capture_story && external_launch.result().is_none();
         external_launch.record_result(|| {
             // A watcher has no result: the followed player's is not its own.
             if crate::app::match_runtime::watching::active(match_state) {
@@ -1117,6 +1126,22 @@ impl App {
                 .map(|runtime| &runtime.simulation);
             running_match_result(result, &match_state.session, sim)
         });
+        // Sample once at the decision, while the committed simulation exists.
+        // Never use a later (possibly already torn down) score screen snapshot.
+        #[cfg(not(target_arch = "wasm32"))]
+        if capture
+            && matches!(external_launch.result(), Some(ExternalMatchResult::Won))
+            && let Some(rt) = match_state.sim_runtime.runtime()
+            && let Some(view) = rt.simulation.ext_modules().gameplay_view()
+            && !view.fields(-1).any(|(key, _)| key.ends_with(":disabled"))
+            && view.faults().next().is_none()
+        {
+            external_launch.studio_story = view
+                .fields(0)
+                .filter(|(key, _)| key.contains(":story."))
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect();
+        }
     }
 
     /// An external launch that cannot reach or finish its match ends the

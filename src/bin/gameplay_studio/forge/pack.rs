@@ -14,6 +14,7 @@ use vera20k_core::sim::gameplay_sdk::{
 };
 use vera20k_core::util::mod_package::identity;
 
+mod book;
 const MAGIC: &[u8; 8] = b"OREOPAK\x01";
 const INDEX: usize = 2 << 20;
 const EXTRA: usize = 10 << 20;
@@ -53,11 +54,17 @@ pub(crate) struct Build {
     pub(in super::super) image: Image,
     pub(in super::super) names: Vec<String>,
     pub(super) descriptor: Value,
+    book: Option<book::Book>,
 }
 
 impl Build {
     pub(super) fn verify_unchanged(&self, path: &Path) -> Result<()> {
-        open_file(path, Some(field(&self.descriptor, "id")?))
+        let bound = if self.book.is_some() {
+            book::MAX_BOOK
+        } else {
+            MAX
+        };
+        open_bounded(path, Some(field(&self.descriptor, "id")?), bound)
             .context("conflict: the campaign file changed, reopen it before playing")?;
         Ok(())
     }
@@ -80,7 +87,7 @@ impl Workspace {
             .file_stem()
             .and_then(|s| s.to_str())
             .filter(|s| valid_id(s).is_ok());
-        let package = decode(&root, expected)?;
+        let package = book::open(&root, expected)?;
         ensure!(
             package.descriptor["campaign"].is_object(),
             "此包未定义战役流程"
@@ -214,6 +221,9 @@ fn cache_chunk(root: &Path, key: &str, raw: &[u8]) -> Result<(PathBuf, usize, bo
     Ok((p, data.len(), false))
 }
 pub(super) fn hash_file(file: &mut File) -> Result<String> {
+    hash_bounded(file, MAX)
+}
+fn hash_bounded(file: &mut File, limit: usize) -> Result<String> {
     file.rewind()?;
     let mut sha = Sha256::new();
     let mut temp = vec![0; 65536];
@@ -224,20 +234,23 @@ pub(super) fn hash_file(file: &mut File) -> Result<String> {
             break;
         }
         n += count;
-        ensure!(n <= MAX, "package exceeds limit");
+        ensure!(n <= limit, "package exceeds limit");
         sha.update(&temp[..count]);
     }
     file.rewind()?;
     Ok(digest_hex(sha.finalize()))
 }
 fn open_file(path: &Path, expected: Option<&str>) -> Result<(String, File)> {
+    open_bounded(path, expected, MAX)
+}
+fn open_bounded(path: &Path, expected: Option<&str>, limit: usize) -> Result<(String, File)> {
     let metadata = plain(path)?;
     ensure!(
-        metadata.is_file() && metadata.len() <= MAX as u64,
+        metadata.is_file() && metadata.len() <= limit as u64,
         "package size"
     );
     let mut f = File::open(path)?;
-    let id = hash_file(&mut f)?;
+    let id = hash_bounded(&mut f, limit)?;
     if let Some(key) = expected {
         ensure!(id == key, "package checksum mismatch")
     }
@@ -368,6 +381,7 @@ pub(super) fn decode(path: &Path, expected: Option<&str>) -> Result<Build> {
         image,
         names,
         descriptor,
+        book: None,
     })
 }
 

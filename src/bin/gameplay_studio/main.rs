@@ -172,7 +172,10 @@ fn run() -> anyhow::Result<Option<serde_json::Value>> {
                 && !init
                 && input.is_none()
                 && data_dir.is_none()
-                && matches!(action.as_deref(), None | Some("forge" | "--flow-worker")),
+                && matches!(
+                    action.as_deref(),
+                    None | Some("forge" | "--flow-worker" | "--story-check")
+                ),
             "--campaign only supports player and flow operations"
         );
         let dir = std::env::current_exe()?
@@ -203,6 +206,9 @@ fn run() -> anyhow::Result<Option<serde_json::Value>> {
                 "use --rpc or --serve for a campaign"
             );
             return project::forge::run(entry, ws, None);
+        }
+        if action.as_deref() == Some("--story-check") {
+            return Ok(Some(project::forge::flow::check_parts(&ws)?));
         }
         if action.as_deref() == Some("--flow-worker") {
             return Ok(Some(project::forge::flow::worker(&ws)?));

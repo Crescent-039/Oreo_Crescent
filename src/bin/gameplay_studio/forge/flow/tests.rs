@@ -23,6 +23,7 @@ fn setup() -> (tempfile::TempDir, Workspace) {
 fn receipt(outcome: Outcome) -> ResultData {
     ResultData {
         outcome,
+        story: vec![],
         frames: 30,
         reason: String::new(),
     }
@@ -336,4 +337,123 @@ fn gameplay_studio_menu_lists_slot_outcomes_without_adopting_the_ui_preference()
     assert_eq!(rows["slots"][1]["cleared"], 1);
     assert!(rows["slots"][2]["error"].is_string());
     assert_eq!(fs::read(&file).unwrap(), b"unfinished");
+}
+
+fn branching() -> Value {
+    let mut s = spec();
+    s["story"] = json!({"variables":{
+        "doctorSaved":{"title":"林医生获救","default":false},
+        "trucks":{"title":"抵达车队","default":0,"min":0,"max":3}},
+        "endings":[{"id":"safe","title":"归航","when":[{"key":"doctorSaved","value":true}]},
+                   {"id":"lost","title":"长夜"}]});
+    s["stages"][1]["when"] = json!([{"key":"trucks","op":"ge","value":2}]);
+    s["stages"][1]["finale"] = json!(true);
+    s["stages"][1]["hidden"] = json!(true);
+    let mut branch = s["stages"][1].clone();
+    branch["id"] = json!("secret");
+    branch["requires"] = json!(["intro"]);
+    branch["when"][0]["op"] = json!("lt");
+    s["stages"].as_array_mut().unwrap().push(branch);
+    s
+}
+
+#[test]
+fn gameplay_studio_flow_story_is_typed_scoped_and_fail_closed() -> Result<()> {
+    let c = Campaign::read(&serde_json::to_vec(&branching())?)?;
+    let read = |v: &Value| c.story.reported("user.main", v);
+    let valid =
+        json!({"user.main:story.doctorSaved":1,"user.main:story.trucks":3,"other:story.trucks":9});
+    assert_eq!(read(&valid)?, vec![1, 3]);
+    for (key, v) in [
+        ("trucks", json!(4)),
+        ("trucks", json!(true)),
+        ("trucks", json!(-1)),
+        ("doctorSaved", json!(2)),
+        ("unknown", json!(0)),
+        ("trucks", Value::Null),
+    ] {
+        let mut bad = valid.clone();
+        bad[format!("user.main:story.{key}")] = v;
+        assert!(read(&bad).is_err());
+    }
+    assert!(read(&json!({"other:story.doctorSaved":1,"user.main:story.trucks":3})).is_err());
+    for (key, v) in [
+        ("key", json!("missing")),
+        ("value", json!(true)),
+        ("op", json!("run")),
+    ] {
+        let mut bad = branching();
+        bad["stages"][1]["when"][0][key] = v;
+        assert!(Campaign::read(&serde_json::to_vec(&bad)?).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn gameplay_studio_flow_story_survives_retry_reopen_and_alternate_replay() -> Result<()> {
+    let c = Campaign::read(&serde_json::to_vec(&branching())?)?;
+    for (count, doctor, selected, ending) in [(3, 1, "end", "safe"), (1, 0, "secret", "lost")] {
+        let mut a = Profile::new(&c, "story");
+        assert_eq!(
+            a.response(&c, "r", true)?["stages"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        for outcome in [
+            Outcome::Lost,
+            Outcome::Draw,
+            Outcome::Quit,
+            Outcome::Failed,
+            Outcome::Interrupted,
+        ] {
+            let t = a.begin("r")?;
+            a.finish(
+                &c,
+                &t,
+                ResultData {
+                    story: vec![1, 3],
+                    ..receipt(outcome)
+                },
+            )?;
+            assert_eq!(
+                a.context(&c)?["story"],
+                json!({"doctorSaved":false,"trucks":0})
+            );
+        }
+        let settle = |a: &mut Profile, row: Vec<i32>| -> Result<()> {
+            let ticket = a.begin("r")?;
+            a.finish(
+                &c,
+                &ticket,
+                ResultData {
+                    story: row,
+                    ..receipt(Outcome::Won)
+                },
+            )?;
+            a.validate(&c, "story")
+        };
+        settle(&mut a, vec![doctor, count])?;
+        let mut a: Profile = serde_json::from_slice(&serde_json::to_vec(&a)?)?;
+        a.validate(&c, "story")?;
+        assert_eq!(a.context(&c)?["story"]["trucks"], 0);
+        assert_eq!(a.context(&c)?["replay"], true);
+        settle(&mut a, vec![1 - doctor, 0])?;
+        let v = a.response(&c, "r", true)?;
+        assert_eq!(v["credits"], 5);
+        assert_eq!(v["next"], selected);
+        assert_eq!(v["story"]["trucks"], count);
+        assert_eq!(v["stages"].as_array().unwrap().len(), 2);
+        a.change(&c, &json!({"action":"next"}))?;
+        assert_eq!(a.context(&c)?["story"]["trucks"], count);
+        settle(&mut a, vec![doctor, 0])?;
+        assert_eq!(a.response(&c, "r", true)?["ending"]["id"], ending);
+        assert_eq!(a.response(&c, "r", true)?["canAdvance"], false);
+        a.change(&c, &json!({"action":"select","id":"intro"}))?;
+        settle(&mut a, vec![1 - doctor, 3])?;
+        assert_eq!(a.response(&c, "r", true)?["ending"]["id"], ending);
+        assert_eq!(a.response(&c, "r", true)?["cleared"], 2);
+    }
+    Ok(())
 }

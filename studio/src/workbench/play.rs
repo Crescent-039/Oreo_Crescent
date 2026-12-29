@@ -551,7 +551,7 @@ impl Desk {
                         "当前档案",
                         "PROGRESS",
                         if flow["finished"] == true {
-                            "已全部通关"
+                            flow["ending"]["title"].as_str().unwrap_or("已通关")
                         } else {
                             title(&flow["stages"], stage)
                         },
@@ -562,6 +562,20 @@ impl Desk {
                         &format!("{} / {}", flow["cleared"], arr(&flow["stages"]).len()),
                         "已首通关卡数。",
                     );
+                    if let Some(rows) = flow["story"].as_object() {
+                        for (name, v) in rows {
+                            let value = match v.as_bool() {
+                                Some(true) => "是".into(),
+                                Some(false) => "否".into(),
+                                None => v.to_string(),
+                            };
+                            p.fact(
+                                s(&flow["storyVariables"][name]["title"]),
+                                &value,
+                                "剧情进度仅在首次胜利时更新。",
+                            );
+                        }
+                    }
                     if last.is_object() {
                         p.fact("上次结果", result(last), s(&last["reason"]));
                         p.fact(
@@ -618,7 +632,7 @@ impl Desk {
                 };
                 p.list(
                     if flow["finished"] == true {
-                        "任务序列    /    全部通关"
+                        "任务序列    /    战役完成"
                     } else {
                         "任务序列"
                     },
@@ -639,8 +653,13 @@ impl Desk {
                         "已解锁"
                     };
                     let title_text = format!(
-                        "{:02}    {}{}",
+                        "{:02}    {}{}{}",
                         i + 1,
+                        o["volume"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .map(|v| format!("{v} · "))
+                            .unwrap_or_default(),
                         s(&o["title"]),
                         if o["tutorial"] == true {
                             "   ·   教学"
@@ -693,6 +712,14 @@ impl Desk {
                         "首次胜利自动领取，相同关卡重试不会重复获得。",
                     );
                     let mut body = s(&o["briefing"]).to_owned();
+                    if let Some(ending) = flow["ending"]["title"].as_str() {
+                        body = format!("战役结局  ·  {ending}\n\n{body}");
+                    }
+                    if o["completed"] == true
+                        && flow["story"].as_object().is_some_and(|m| !m.is_empty())
+                    {
+                        body += "\n\n重玩将还原首次出战前的剧情，保留当前战役进度。";
+                    }
                     if last["stage"] == id && !running {
                         p.ui.settlement = format!(
                             "上局{}    /    {} 帧    /    +{} 补给",
@@ -706,7 +733,30 @@ impl Desk {
                         }
                     }
                     if o["unlocked"] != true {
-                        body += &format!("\n\n需要通关\n{}", needs(o, "requires", &flow["stages"]));
+                        if !arr(&o["requires"]).is_empty() {
+                            body +=
+                                &format!("\n\n需要通关\n{}", needs(o, "requires", &flow["stages"]));
+                        }
+                        for rule in arr(&o["when"]) {
+                            let key = s(&rule["key"]);
+                            let op = match s(&rule["op"]) {
+                                "ne" => "≠",
+                                "ge" => "≥",
+                                "le" => "≤",
+                                "gt" => ">",
+                                "lt" => "<",
+                                _ => "=",
+                            };
+                            let value = match rule["value"].as_bool() {
+                                Some(true) => "是".into(),
+                                Some(false) => "否".into(),
+                                None => rule["value"].to_string(),
+                            };
+                            body += &format!(
+                                "\n{} {op} {value}",
+                                s(&flow["storyVariables"][key]["title"])
+                            );
+                        }
                     }
                     p.body(&body);
                     if !running && o["unlocked"] == true {

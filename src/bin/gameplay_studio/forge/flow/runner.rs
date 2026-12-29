@@ -81,7 +81,7 @@ pub(super) fn start(ws: &Workspace, p: &Value) -> Result<Value> {
     Ok(reply)
 }
 
-fn report(input: &Value, map: &str) -> Result<ResultData> {
+fn report(input: &Value, map: &str, campaign: Option<&Campaign>) -> Result<ResultData> {
     let match_result = &input["report"];
     ensure!(
         input["running"] == false
@@ -117,6 +117,12 @@ fn report(input: &Value, map: &str) -> Result<ResultData> {
     Ok(ResultData {
         outcome,
         frames,
+        story: match (outcome, campaign) {
+            (Outcome::Won, Some(c)) => {
+                c.story.reported(&c.plugin, &match_result["studio_story"])?
+            }
+            _ => Vec::new(),
+        },
         reason: reason.to_owned(),
     })
 }
@@ -132,6 +138,8 @@ fn battle(
     let plugin = &s.campaign.plugin;
     if let Some(pkg) = &ws.package {
         use vera20k_core::sim::gameplay_sdk::compiled;
+        let (image, names) = pkg.stage(&ws.root, &s.slot.profile.stage)?;
+        s.image = image;
         let rules = compiled::campaign_match(
             s.image
                 .files
@@ -165,21 +173,14 @@ fn battle(
                     })
                 })
                 .transpose()?;
-            let result = instance.play_compiled(
-                map,
-                n,
-                bytes,
-                &s.image,
-                None,
-                script.as_ref(),
-                pkg.names.clone(),
-            )?;
+            let result =
+                instance.play_compiled(map, n, bytes, &s.image, None, script.as_ref(), names)?;
             if script.is_some() {
                 *player = Some(result["probe"]["player"].clone());
             }
-            return report(&result, map);
+            return report(&result, map, Some(&s.campaign));
         }
-        instance.launch_compiled(map, launch, bytes, &s.image, None, None, pkg.names.clone())?;
+        instance.launch_compiled(map, launch, bytes, &s.image, None, None, names)?;
         return wait_for_match(ws, s, &mut instance, map);
     }
     let mut data = s.image.json(plugin, "data")?;
@@ -203,7 +204,7 @@ fn battle(
         } else {
             instance.play_test(map, n)?
         };
-        return report(&result, map);
+        return report(&result, map, Some(&s.campaign));
     }
     let doc = Document::read(&instance.root)?;
     instance.staged_check(&doc)?;
@@ -229,7 +230,7 @@ fn wait_for_match(
                 ws.package.is_none() || result["compiled"] == true,
                 "本局未载入指定成品包"
             );
-            return report(&result, map);
+            return report(&result, map, Some(&s.campaign));
         }
         thread::sleep(Duration::from_millis(150));
     }
@@ -289,6 +290,7 @@ pub(super) fn play(ws: &Workspace, p: &Value, launch: Launch) -> Result<Value> {
         Ok(report)
     });
     let receipt = verified.unwrap_or_else(|e| ResultData {
+        story: Vec::new(),
         outcome: Outcome::Failed,
         frames: 0,
         reason: format!("{e:#}"),
@@ -322,10 +324,10 @@ fn gameplay_studio_flow_only_trusts_healthy_completed_solo_matches() {
     let mut ok = json!({"ok":true,"healthy":true,"completed":true,"running":false,"map":"project/a.map",
         "report":{"result":"won","mode":"single","exit_code":10,"frames":82}});
     assert!(matches!(
-        report(&ok, "project/a.map").unwrap().outcome,
+        report(&ok, "project/a.map", None).unwrap().outcome,
         Outcome::Won
     ));
-    assert!(report(&ok, "project/b.map").is_err());
+    assert!(report(&ok, "project/b.map", None).is_err());
     for (key, value) in [
         ("exit_code", json!(0)),
         ("frames", json!(0)),
@@ -338,8 +340,8 @@ fn gameplay_studio_flow_only_trusts_healthy_completed_solo_matches() {
     ] {
         let mut rejected = ok.clone();
         rejected["report"][key] = value;
-        assert!(report(&rejected, "project/a.map").is_err(), "{key}");
+        assert!(report(&rejected, "project/a.map", None).is_err(), "{key}");
     }
     ok["healthy"] = json!(false);
-    assert!(report(&ok, "project/a.map").is_err());
+    assert!(report(&ok, "project/a.map", None).is_err());
 }

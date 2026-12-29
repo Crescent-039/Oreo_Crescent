@@ -19,6 +19,8 @@ pub(super) struct Campaign {
     pub subtitle: String,
     #[serde(default)]
     pub menu: Menu,
+    #[serde(default)]
+    pub story: story::Spec,
     pub stages: Vec<Stage>,
     pub difficulties: Vec<Difficulty>,
     #[serde(default)]
@@ -64,6 +66,14 @@ pub(super) struct Stage {
     pub reward: u32,
     /// Omission means a linear campaign. An empty array starts a branch.
     pub requires: Option<Vec<String>>,
+    #[serde(default)]
+    pub when: Vec<story::Condition>,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub finale: bool,
+    #[serde(default)]
+    pub volume: String,
     #[serde(default)]
     pub stats: Stats,
 }
@@ -114,7 +124,7 @@ pub(super) fn identifier(v: &str) -> Result<()> {
     Ok(())
 }
 
-fn text(v: &str, max: usize, required: bool) -> Result<()> {
+pub(super) fn text(v: &str, max: usize, required: bool) -> Result<()> {
     ensure!(
         (!required || !v.trim().is_empty())
             && v.chars().count() <= max
@@ -174,12 +184,22 @@ impl Campaign {
                 && flow.items.len() <= 64,
             "expected 1..128 stages, 1..16 difficulties and up to 64 items"
         );
+        flow.story.check()?;
         let mut declared = BTreeSet::new();
         let mut vars = BTreeSet::new();
         let mut previous: Option<String> = None;
         for stage in &mut flow.stages {
             identifier(&stage.id)?;
             text(&stage.title, 80, true)?;
+            text(&stage.volume, 48, false)?;
+            flow.story
+                .conditions(&stage.when)
+                .with_context(|| format!("stage {}", stage.id))?;
+            ensure!(
+                !declared.is_empty() || story::matches(&stage.when, &flow.story.defaults()),
+                "first stage {} is locked by initial story values",
+                stage.id
+            );
             text(&stage.objective, 160, true)?;
             text(&stage.briefing, 1024, false)?;
             content::safe(&stage.map)?;
@@ -304,6 +324,7 @@ pub(super) fn describe() -> Value {
                 "map":"sample/breakwater.map","reward":10}],
             "items":[{"id":"shield","title":"Shield","cost":10,"kind":"gear","stats":{"armor":2}}]
         }},
+        "story":{"variables":64,"endings":32,"commit":"first verified win only","conditions":"when[] requires all comparisons. Last ending is unconditional. finale closes the route."},
         "limits":{"stages":128,"items":64,"difficulties":16,"frames":[1,3600],"bytes":LIMIT,
             "identifier":"[a-z][a-z0-9_-]{0,47}","statsPerEntry":32,"statsDistinct":64,"stat":[-1000000,1000000]},
         "profile":"Project, flow.id, season (defaults to 1), slot (defaults to default). Choose a separate slot for tests.",

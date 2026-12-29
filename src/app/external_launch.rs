@@ -193,6 +193,10 @@ impl SpawnActionTimers {
 #[derive(Default)]
 pub(crate) struct ExternalLaunch {
     pub(super) trial: super::studio_trial::Recorder,
+    /// Only private, admitted Studio launches may return story projections.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) capture_story: bool,
+    pub(super) studio_story: std::collections::BTreeMap<String, i64>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) rehearsal: Option<crate::app::ui_modules::Rehearsal>,
     /// External offline launch: returning from the session closes the
@@ -228,6 +232,11 @@ impl ExternalLaunch {
     /// `progress`'s mode, match and seat, and nothing observed yet.
     pub(crate) fn begin(&mut self, progress: ExternalLaunchProgress) {
         self.external = true;
+        self.studio_story.clear();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.capture_story = progress.studio_debrief;
+        }
         self.progress = progress;
     }
 
@@ -284,6 +293,7 @@ impl ExternalLaunch {
 
     /// An online match starts: no earlier match's result may stand for it.
     pub(crate) fn clear_result(&mut self) {
+        self.studio_story.clear();
         self.result = None;
         self.winners = None;
         self.result_at = None;
