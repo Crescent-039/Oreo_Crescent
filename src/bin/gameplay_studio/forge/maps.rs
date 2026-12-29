@@ -38,6 +38,7 @@ use terrain::{Patch, Road};
 
 type Point = [u16; 2];
 const MAX_BYTES: usize = 8 << 20;
+const MISTWATER: &str = include_str!("../../../../examples/forge/maps/mistwater.json");
 const DUSK: &str = include_str!("../../../../examples/forge/maps/dusk.json");
 const EMERALD: &str = include_str!("../../../../examples/forge/maps/emerald.json");
 const WATERSHED: &str = include_str!("../../../../examples/forge/maps/watershed.json");
@@ -546,7 +547,8 @@ pub(super) fn describe() -> Value {
         "diagnostic":"Static planning only. Verify the actual map in simulations with the target mod and players.",
         "cartography":revision::describe(),
         "search":{"adjustStarts":"0 (fixed) or 1..12 cells. For explicit starts short of minBaseCells, try one local adjustment and rerun the original checks. Inspect attempts[].adjustments before applying."},
-        "examples":{"dusk":serde_json::from_str::<Value>(DUSK).unwrap_or(Value::Null),
+        "examples":{"mistwater":serde_json::from_str::<Value>(MISTWATER).unwrap_or(Value::Null),
+            "dusk":serde_json::from_str::<Value>(DUSK).unwrap_or(Value::Null),
             "emerald":serde_json::from_str::<Value>(EMERALD).unwrap_or(Value::Null),
             "watershed":serde_json::from_str::<Value>(WATERSHED).unwrap_or(Value::Null),
                     "range":serde_json::from_str::<Value>(RANGE).unwrap_or(Value::Null),

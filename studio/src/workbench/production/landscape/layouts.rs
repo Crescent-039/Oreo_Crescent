@@ -1,5 +1,4 @@
-//! Editing one recipe must not mutate the independent drafts behind the
-//! other two choices. A pending project edit always belongs to one draft.
+//! Each layout keeps its own draft. A pending project edit belongs to one draft.
 use super::*;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -8,6 +7,7 @@ pub(super) enum Layout {
     Free,
     Valley,
     Frontier,
+    Mistwater,
 }
 
 impl Composer {
@@ -38,6 +38,10 @@ impl Composer {
                 Layout::Frontier => (
                     "DuskFrontier",
                     include_str!("../../../../../examples/forge/maps/dusk.json"),
+                ),
+                Layout::Mistwater => (
+                    "Mistwater",
+                    include_str!("../../../../../examples/forge/maps/mistwater.json"),
                 ),
             };
             let draft: Value = serde_json::from_str(text)?;
@@ -73,8 +77,9 @@ impl Composer {
         d.composer = next;
         Ok(())
     }
-    pub(super) fn other_example(&self, desk: &Desk, p: &mut Page) {
-        if self.layout == Layout::Frontier {
+    pub(super) fn other_examples(&self, desk: &Desk, p: &mut Page) {
+        // The toolbar already offers Valley from Free, or a return to Free.
+        if matches!(self.layout, Layout::Frontier | Layout::Mistwater) {
             p.row(
                 desk,
                 "land/valley",
@@ -84,7 +89,8 @@ impl Composer {
                 "map",
                 "保留当前编辑，预览六人布局。切换后仍需确认才会写入工程。",
             );
-        } else {
+        }
+        if self.layout != Layout::Frontier {
             p.row(
                 desk,
                 "land/dusk",
@@ -93,6 +99,17 @@ impl Composer {
                 "切换布局",
                 "map",
                 "傍晚开局，四季循环。两岸各有一座村镇和一片高地。保留其他地图的未写入调整。",
+            );
+        }
+        if self.layout != Layout::Mistwater {
+            p.row(
+                desk,
+                "land/mist",
+                "雾岭水乡",
+                "6 人  ·  300 × 300  ·  山口、村镇与瀑布",
+                "切换布局",
+                "map",
+                "从晨雾中的河谷出发，沿山路穿过村镇和农田。切换后保留当前草稿。",
             );
         }
     }

@@ -158,20 +158,24 @@ impl Bench {
     fn piece(&self, x: i32, y: i32) -> i32 {
         let high = |u, v| self.top(x + u, y + v);
         if !high(0, 0) {
-            return if high(-1, -1) && !high(0, -1) && !high(-1, 0) {
-                12
-            } else {
-                0
+            // A lone NW corner needs a foot. At an inside turn the north
+            // and west faces share this low cell, but only one subtile can
+            // survive. Stamp the full-height foot after both half faces.
+            return match (high(-1, -1), high(0, -1), high(-1, 0)) {
+                (true, false, false) | (_, true, true) => 12,
+                _ => 0,
             };
         }
         match (!high(0, -1), !high(1, 0), !high(0, 1), !high(-1, 0)) {
             (true, false, false, true) => 29,
             (true, true, false, false) => 22,
-            (false, true, true, false) => 9,
             (false, false, true, true) => 2,
+            // Deep cuts can leave a one-cell neck. Its front edges still
+            // need faces even when the opposite edges are exposed too.
+            (_, true, true, _) => 9,
+            (_, true, false, _) => 18,
+            (_, false, true, _) => 8,
             (true, false, false, false) => 26,
-            (false, true, false, false) => 18,
-            (false, false, true, false) => 8,
             (false, false, false, true) => 38,
             _ if !high(-1, -1) => 33,
             _ if !high(1, -1) => 40,
@@ -244,6 +248,46 @@ impl Canvas<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_cliff_foot_covers_both_faces_without_replacing_straights() {
+        let foot = |nw, n, w| {
+            let bench = Bench {
+                rect: [0, 0, 1, 1],
+                gates: vec![],
+                high: vec![nw, n, w, false],
+            };
+            bench.piece(1, 1)
+        };
+        for nw in [true, false] {
+            assert_eq!(foot(nw, true, true), 12);
+            assert_eq!(foot(nw, true, false), 0);
+            assert_eq!(foot(nw, false, true), 0);
+        }
+        assert_eq!(foot(true, false, false), 12);
+        assert_eq!(foot(false, false, false), 0);
+    }
+
+    #[test]
+    fn narrow_ridges_keep_their_visible_cliff_faces() {
+        let ridge = |north_south, east_west| {
+            let mut high = vec![false; 9];
+            high[4] = true;
+            high[1] = north_south;
+            high[7] = north_south;
+            high[3] = east_west;
+            high[5] = east_west;
+            let bench = Bench {
+                rect: [0, 0, 2, 2],
+                gates: vec![],
+                high,
+            };
+            bench.piece(1, 1)
+        };
+        assert_eq!(ridge(true, false), 18);
+        assert_eq!(ridge(false, true), 8);
+        assert_eq!(ridge(false, false), 9);
+    }
 
     #[test]
     fn contours_have_unbroken_landings_and_no_disconnected_teeth() -> Result<()> {

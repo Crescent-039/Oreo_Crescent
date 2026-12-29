@@ -397,6 +397,53 @@ fn surfaces_are_optional_bounded_and_round_trip() -> Result<()> {
 
 #[test]
 #[ignore = "needs stock digital game data via OREO_FORGE_TEST_DATA"]
+fn mistwater_checks_passes_waterways_and_campaign_terrain() -> Result<()> {
+    let path =
+        PathBuf::from(std::env::var_os("OREO_FORGE_TEST_DATA").context("missing stock data")?);
+    let spec = describe()["examples"]["mistwater"].clone();
+    let (raw, report) = generate_with_data(&spec, Some(&path))?;
+    assert_eq!(report["ok"], true, "{}", report["issues"]);
+    assert_eq!(report["theater"], "TEMPERATE");
+    assert_eq!(report["players"], 6);
+    assert_eq!(report["economy"]["oreSpread"], 0);
+    assert_eq!(report["terrain"]["maxLevel"], 12);
+    let routes = report["routes"].as_array().context("routes")?;
+    assert_eq!(routes.len(), 15);
+    assert!(
+        routes
+            .iter()
+            .all(|r| r["lengths"].as_array().is_some_and(|v| v.len() >= 2))
+    );
+    let paths = report["paths"].as_array().context("paths")?;
+    assert_eq!(paths.iter().filter(|p| p["sea"] == true).count(), 2);
+    for (key, min, count) in [("bridgeCells", 1, 3), ("slopeCells", 4, 9)] {
+        assert_eq!(
+            paths
+                .iter()
+                .filter(|p| p[key].as_u64().unwrap_or(0) >= min)
+                .count(),
+            count,
+            "{key}"
+        );
+    }
+    let scenery = report["surface"]["scenery"].as_array().context("scenery")?;
+    assert_eq!(scenery.iter().filter(|s| s["kind"] == "falls").count(), 4);
+    assert!(scenery.iter().any(|s| s["kind"] == "rail"));
+
+    // The same packed hills and districts remain valid as a solo mission.
+    // Numbered waypoints in that mode are available to mission scripts.
+    let solo = std::str::from_utf8(&raw)?.replacen("MultiplayerOnly=1", "MultiplayerOnly=0", 1);
+    let campaign = analyze_with_data(solo.as_bytes(), Some(&path))?;
+    assert_eq!(campaign["ok"], true, "{}", campaign["issues"]);
+    assert_eq!(campaign["players"], 0);
+    assert_eq!(campaign["routes"], json!([]));
+    assert_eq!(campaign["surface"], report["surface"]);
+    assert_eq!(campaign["terrain"]["slopes"], report["terrain"]["slopes"]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs stock digital game data via OREO_FORGE_TEST_DATA"]
 fn dusk_layout_checks_routes_in_the_real_theater() -> Result<()> {
     let path =
         PathBuf::from(std::env::var_os("OREO_FORGE_TEST_DATA").context("missing stock data")?);

@@ -159,10 +159,16 @@ impl Composer {
         }
         self.draft["surface"]["biome"] = json!(key);
         if !self.existing() {
-            self.draft["theater"] = json!(if key == "tundra" { "SNOW" } else { "TEMPERATE" });
+            // Districts and massifs rely on temperate tiles even under snow.
+            let snow_tiles = key == "tundra"
+                && arr(&self.draft["districts"]).is_empty()
+                && !arr(&self.draft["terrain"])
+                    .iter()
+                    .any(|t| t["kind"] == "massif");
+            self.draft["theater"] = json!(if snow_tiles { "SNOW" } else { "TEMPERATE" });
             // A second click previews this style again. Never revert
             // explicitly edited densities or snow coverage on that click.
-            self.draft["landform"]["rocks"] = json!(if key == "tundra" {
+            self.draft["landform"]["rocks"] = json!(if snow_tiles {
                 0
             } else {
                 self.custom_rocks.unwrap_or(48)
@@ -667,7 +673,7 @@ impl Desk {
             } else {
                 "生成地形"
             },
-            "LANDSCAPE   /   16",
+            "LANDSCAPE   /   24",
             &format!("Maps/{}.map", c.name),
         );
         if !c.details && c.draft["surface"].is_object() {
@@ -745,7 +751,7 @@ impl Desk {
                 "选定一种地表后生成预览。",
             );
             if !existing {
-                c.other_example(self, p);
+                c.other_examples(self, p);
             }
             for (id, title, desc) in BIOMES {
                 p.row(
@@ -784,6 +790,10 @@ impl Desk {
             name,
             if preview {
                 "检查通过    ·    未写入"
+            } else if report["unchanged"] == true {
+                "地表设置相同    ·    无需写入"
+            } else if v["ok"] == false {
+                "检查未通过    ·    未写入"
             } else if existing {
                 "保留全部地形与单位"
             } else {
@@ -860,7 +870,7 @@ impl Desk {
             p.body(if single_player {
                 "示意图显示布局。保存后可在游戏内查看实际材质、车辙和季节效果。"
             } else {
-                "示意图显示布局。保存后可在工坊试玩中查看实际材质、车辙和季节效果。"
+                "示意图显示布局。写入后按 F5 试玩，查看坡面、浅滩、天气和战斗痕迹。"
             });
             pending(self, p, v);
             return;
@@ -881,7 +891,7 @@ impl Desk {
                         int(&c.draft["size"][0]),
                         int(&c.draft["size"][1])
                     ),
-                    "起点、三座桥和港口位置与路线检查绑定。自由布局可自定义尺寸。",
+                    "起点、桥梁和通行路线已固定。切换到自由布局可调整尺寸和人数。",
                 );
             } else {
                 p.fact_action(
@@ -925,10 +935,14 @@ impl Desk {
                 .find_map(|v| v["error"].as_str())
                 .or_else(|| report["issues"][0].as_str())
                 .unwrap_or("检查未通过，请调整配方。");
-            p.body(&format!(
-                "没有可用方案，未修改工程。可尝试增加尺寸、减少高台或更换种子。\n\n{}",
-                compact(cause, 300)
-            ));
+            let hint = if existing {
+                "请检查地图和地表设置。"
+            } else if c.authored() {
+                "可尝试减少高台或更换种子。"
+            } else {
+                "可尝试增加尺寸、减少高台或更换种子。"
+            };
+            p.body(&format!("{hint}\n\n{}", compact(cause, 300)));
             p.action(
                 "json/production",
                 "查看明细",
@@ -944,11 +958,17 @@ impl Desk {
             "land/preview",
             if existing {
                 "预览地表方案"
+            } else if c.attempts == 1 {
+                "生成预览"
             } else {
                 "生成并比较"
             },
             "map",
-            "使用游戏实际地形数据，重新读取地图检查起点与通路。",
+            if existing {
+                "预览地表设置，保留原有地图布局和任务。"
+            } else {
+                "使用游戏实际地形数据，重新读取地图检查起点与通路。"
+            },
         );
     }
     fn mark_dirty(&mut self, w: &Editor) {
@@ -963,7 +983,12 @@ impl Desk {
     fn preview_terrain(&mut self, w: &Editor) -> Result<()> {
         let args = self.composer.request(self.base())?;
         self.call("production.landscape", args)?;
-        w.set_feedback("正在拼接地图并核对起点、矿区和通路".into());
+        let status = if self.composer.existing() {
+            "正在读取地图并预览地表设置"
+        } else {
+            "正在生成地图并核对起点、矿区和通路"
+        };
+        w.set_feedback(status.into());
         Ok(())
     }
 }
@@ -1003,13 +1028,14 @@ impl Studio {
                 d.mark_dirty(w);
                 w.set_feedback("已更新地表细节。请重新预览，确认后再写入。".into());
             }
-            "layout" | "dusk" | "valley" | "frontier" => {
-                if k == "frontier" {
+            "layout" | "dusk" | "valley" | "frontier" | "mist" | "mistwater" => {
+                if matches!(k, "frontier" | "mistwater") {
                     d.composer = Composer::create(d, false)?;
                 }
                 match k {
                     "layout" => Composer::switch_layout(d)?,
                     "valley" => Composer::switch_to(d, Layout::Valley)?,
+                    "mist" | "mistwater" => Composer::switch_to(d, Layout::Mistwater)?,
                     _ => Composer::switch_to(d, Layout::Frontier)?,
                 }
                 d.mark_dirty(w);
@@ -1161,6 +1187,73 @@ mod tests {
             Composer::switch_layout(&mut d).unwrap();
             assert_eq!(d.composer.draft["surface"]["sunShadows"], 44);
         }
+    }
+
+    #[test]
+    fn mistwater_keeps_four_drafts_and_temperate_tiles_under_snow() -> Result<()> {
+        let mut d = maps();
+        d.overview["index"]["maps"] = json!(["mistwater.map", "MISTWATER01.map"]);
+        d.composer = Composer::create(&d, false)?;
+        d.composer.update("/players", "5")?;
+        Composer::switch_to(&mut d, Layout::Mistwater)?;
+        let spec: Value = serde_json::from_str(include_str!(
+            "../../../../examples/forge/maps/mistwater.json"
+        ))?;
+        let req = d.composer.request("rev1")?;
+        assert_eq!(req["name"], "Mistwater02");
+        assert_eq!(req["attempts"], 1);
+        assert_eq!(req["spec"], spec);
+        for field in ["/players", "/size/0", "/size/1", "bridges"] {
+            assert!(d.composer.update(field, "4").is_err());
+        }
+        d.composer.update("/landform/rocks", "62")?;
+        d.composer.update("/surface/waterMotion", "71")?;
+        d.composer.choose("tundra")?;
+        let snow = d.composer.request("rev1")?;
+        assert_eq!(snow["spec"]["theater"], "TEMPERATE");
+        assert_eq!(snow["spec"]["landform"]["rocks"], 62);
+        assert_eq!(snow["spec"]["surface"]["biome"], "tundra");
+        for key in ["terrain", "starts", "districts", "constraints"] {
+            assert_eq!(snow["spec"][key], spec[key]);
+        }
+        Composer::switch_to(&mut d, Layout::Frontier)?;
+        d.composer.update("/surface/waterMotion", "39")?;
+        Composer::switch_to(&mut d, Layout::Valley)?;
+        d.composer.update("/surface/waterMotion", "40")?;
+        Composer::switch_layout(&mut d)?;
+        assert_eq!(d.composer.draft["players"], 5);
+        Composer::switch_to(&mut d, Layout::Mistwater)?;
+        assert_eq!(d.composer.shelved.len(), 3);
+        assert_eq!(d.composer.request("rev1")?, snow);
+        Composer::switch_to(&mut d, Layout::Valley)?;
+        assert_eq!(d.composer.draft["surface"]["waterMotion"], 40);
+        Composer::switch_to(&mut d, Layout::Frontier)?;
+        assert_eq!(d.composer.draft["surface"]["waterMotion"], 39);
+        Ok(())
+    }
+
+    #[test]
+    fn campaign_preview_keeps_details_without_multiplayer_hints() -> Result<()> {
+        use slint::Model;
+        let mut d = maps();
+        d.info = json!({"map":"project/Alps.map","base":"rev1","sha256":"old",
+            "surface":{"biome":"meadow","seed":77}});
+        d.composer = Composer::create(&d, true)?;
+        assert!(Composer::switch_to(&mut d, Layout::Mistwater).is_err());
+        d.info = json!({"ok":true,"candidate":"draft","report":{"players":0}});
+        let mut page = Page::default();
+        d.terrain_editor(&mut page);
+        let view = page.finish();
+        assert!(!view.image_title.contains("起点") && !view.body.contains("F5"));
+        assert!(view.facts.iter().any(|row| row.key == "land/details"));
+        assert!(
+            !view
+                .facts
+                .iter()
+                .any(|row| row.title == "矿量差" || row.title == "可建面积下限")
+        );
+        assert!(!view.rows.iter().any(|row| row.key.starts_with("land/")));
+        Ok(())
     }
 
     #[test]

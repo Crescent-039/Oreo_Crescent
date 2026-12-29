@@ -232,6 +232,34 @@ fn desktop_emerald_valley() -> Result<()> {
             .any(|b| b.key == "land/frontier")
     );
     snapshot(window, "dusk-project")?;
+    assert!(
+        w.get_work()
+            .buttons
+            .iter()
+            .any(|b| b.key == "land/mistwater")
+    );
+    window.set_size(PhysicalSize::new(1080, 680));
+    snapshot(window, "mistwater-project")?;
+    // Hit the rightmost map shortcut at the minimum editor width.
+    pointer(window, 702., 120., true);
+    wait(|p| {
+        p.heading == "雾岭水乡" && p.has_image && p.actions.iter().any(|a| a.key == "prod/apply")
+    });
+    assert_eq!(w.get_work().caption, "LANDSCAPE   /   24");
+    assert!(w.get_work().rows.iter().any(|r| r.key == "land/valley"));
+    assert!(!w.get_work().rows.iter().any(|r| r.key == "land/mist"));
+    snapshot(window, "mistwater-narrow")?;
+    window.set_size(PhysicalSize::new(1366, 810));
+    snapshot(window, "mistwater-preview")?;
+    act("select", "biome/tundra");
+    wait(|p| {
+        p.side_heading == "积雪苔原"
+            && p.has_image
+            && p.actions.iter().any(|a| a.key == "prod/apply")
+    });
+    assert!(!root.join("Maps/Mistwater.map").exists());
+    act("do", "land/back");
+    wait(|p| p.buttons.iter().any(|b| b.key == "land/frontier"));
     act("do", "land/frontier");
     wait(|p| {
         p.heading == "暮色边境" && p.has_image && p.actions.iter().any(|b| b.key == "prod/apply")
@@ -272,6 +300,10 @@ fn desktop_emerald_valley() -> Result<()> {
     act("do", "land/options");
     act("do", "land/layout");
     wait(|p| p.heading == "生成地形" && p.has_image && p.rows.iter().any(|r| r.key == "land/dusk"));
+    assert!(w.get_work().rows.iter().any(|r| r.key == "land/mist"));
+    act("select", "land/mist");
+    wait(|p| p.heading == "雾岭水乡" && p.has_image);
+    assert!(w.get_work().rows.iter().any(|r| r.key == "land/dusk"));
     act("select", "land/dusk");
     wait(|p| p.heading == "暮色边境" && p.has_image);
     act("do", "land/details");
