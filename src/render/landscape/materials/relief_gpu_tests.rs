@@ -62,6 +62,8 @@ fn grains_respond_to_zoom_and_lighting_without_moving_native_depth() {
     let page = texture(1, 1, 1);
     write(&page, &[80, 109, 64, 255]);
     let page_view = page.create_view(&Default::default());
+    let seams = texture(1, 1, 1);
+    let seam_view = seams.create_view(&Default::default());
     let dummy = texture(1, 1, 1).create_view(&Default::default());
     let tile = batch.create_zdepth_bind_group_on_device(device, &page_view, &dummy);
     let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -73,7 +75,7 @@ fn grains_respond_to_zoom_and_lighting_without_moving_native_depth() {
         device,
         &pipes.ground.get_bind_group_layout(2),
         [
-            &dummy, &map, &atlas, &dummy, &dummy, &dummy, &dummy, &dummy, &map, &dummy, &dummy,
+            &dummy, &map, &atlas, &dummy, &dummy, &dummy, &dummy, &seam_view, &map, &dummy, &dummy,
         ],
         &params,
     );
@@ -90,7 +92,7 @@ fn grains_respond_to_zoom_and_lighting_without_moving_native_depth() {
     let cv = color.create_view(&Default::default());
     let rv = receiver.create_view(&Default::default());
     let dv = depth.create_view(&Default::default());
-    let draw = |zoom, budget, azimuth, prior| {
+    let render = |zoom, budget, azimuth, prior, wear| {
         let mut view = camera(size);
         view.camera_pos = [28., 163.];
         view.zoom = zoom;
@@ -98,6 +100,7 @@ fn grains_respond_to_zoom_and_lighting_without_moving_native_depth() {
         let mut values = [0f32; atmosphere::FLOATS];
         values[..4].copy_from_slice(&[1., 1., 0., 0.]);
         values[7] = 8.;
+        values[27] = wear;
         values[atmosphere::DETAILS] = 1.;
         values[atmosphere::SUN - 2..atmosphere::SUN].copy_from_slice(&[azimuth, 0.55]);
         values[atmosphere::SUN + 2] = 1.;
@@ -129,6 +132,7 @@ fn grains_respond_to_zoom_and_lighting_without_moving_native_depth() {
         let reads = [&color, &receiver, &depth].map(|t| gpu.read(&mut encoder, t));
         gpu.finish(encoder, &reads, size)
     };
+    let draw = |zoom, budget, azimuth, prior| render(zoom, budget, azimuth, prior, 0.);
     let visible = u16::MAX;
     let changed = |a: &[u8], b: &[u8]| {
         a.chunks_exact(4)
@@ -162,4 +166,45 @@ fn grains_respond_to_zoom_and_lighting_without_moving_native_depth() {
     );
     assert!(draw(0.66, 1., 1.4, visible) == draw(0.66, 0., 1.4, visible));
     assert!(draw(2.5, 1., 1.4, 32000) == draw(2.5, 0., 1.4, 32000));
+    // Exercise both axes, single and paired centres, plus a hedge and
+    // ditch. Line colour must not change the receiver class or native Z.
+    let selected = |code: u8, wear, z| {
+        let mut marked = data;
+        for texel in &mut marked[0] {
+            texel[3] |= code << 3;
+        }
+        write(&field, bytemuck::cast_slice(&marked));
+        render(2.5, 1., 1.4, z, wear)
+    };
+    let blank = selected(0, 1., visible);
+    let hidden = selected(0, 1., 32000);
+    for code in [4, 6, 10, 13, 16, 19, 20, 23] {
+        let painted = selected(code, 1., visible);
+        assert!(changed(&blank[0], &painted[0]) > 36, "empty accent {code}");
+        assert!(blank[1] == painted[1] && blank[2] == painted[2]);
+        assert!(hidden == selected(code, 1., 32000));
+        if code >= 10 {
+            assert!(near == selected(code, 0., visible));
+        }
+    }
+
+    // Change only the cellular crack mask. On level packed ground the
+    // final colour and depth must stay identical. A cliff must respond.
+    write(&page, &[95, 81, 67, 255]);
+    let surface = |kind: u8, joint: u8| {
+        let mut flat = data;
+        flat[0].fill([128, 128, 188, kind]);
+        flat[1].fill([255, 255, 0, 255]);
+        write(&field, bytemuck::cast_slice(&flat));
+        write(&seams, &[127, 127, 127, joint]);
+        render(2.5, 1., 1.4, visible, 0.9)
+    };
+    assert!(
+        surface(1, 0) == surface(1, 255),
+        "cliff joints leaked onto flat ground"
+    );
+    assert!(
+        changed(&surface(2, 0)[0], &surface(2, 255)[0]) > 70,
+        "cliff joint control had no effect"
+    );
 }

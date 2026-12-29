@@ -507,6 +507,9 @@ pub(super) fn build(
     slopes::antialias(surface, shape, w);
     project(&mut data, &cells, w);
     apply_scenery(&mut data, &mut cells, w, style);
+    if style.wear > 0 {
+        trails::mark_wheelways(&cells, &coast, w, &mut data[..w * h * 4]);
+    }
     let falls = falls::prepare(&mut data, &mut cells, w, style);
     if planes(style) == 4 {
         habitat::extend(&mut data, &cells, &coast, &roads, w, style);

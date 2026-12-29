@@ -76,7 +76,9 @@ fn rock_exposure(base:vec3f, p:vec2f, world:vec2f, art:vec3f, terrain:vec4f, sha
     let crest=smoothstep(0.015,0.41,terrain.b-above+warp.x*0.14)*rough;
     let toe=saturate(1.5*(above-terrain.b)+0.93*shape.a);
     let fan=toe*smoothstep(0.04,0.39,above+terrain.g)*smoothstep(0.02,0.16,max(terrain.b,terrain.g));
-    let bank=max(face,exposed*rough*0.58);
+    // Roughness also marks packed sand on level trails. Reserve long
+    // vertical joints for an actual wall or an inclined outcrop.
+    let bank=max(face,exposed*rough*0.58*steep);
     let relief=geo.finish.x;
     let erosion=geo.finish.z;
     let wall=world+vec2f(0.28*warp.y,warp.x*0.56+warp.y*0.23);
@@ -234,7 +236,7 @@ fn biotope(base:vec3f, kind:u32, p:vec2f, art:vec3f, terrain:vec4f, edges:vec4f,
         }
     }
     if (geo.finish.x>0. || geo.finish.z>0.) &&
-       (face>0. || terrain.b>0.02 || terrain.g>0.02) {
+       (face>0. || terrain.g>0.02 || (terrain.b>0.02 && shape.a>0.02)) {
         color=rock_exposure(color,p,world,art,terrain,shape,grass,soil,stone,frost,warp,
                             rain,snow,face,masks.y,fine);
     }
