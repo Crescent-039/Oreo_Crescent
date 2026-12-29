@@ -2,6 +2,9 @@
 //! scroll, GPU refresh rate and Studio screenshot cadence are independent.
 use super::{Surface, Weather};
 use std::collections::{HashSet, VecDeque};
+#[cfg(all(test, tests_render_a_r))]
+mod gpu_tests;
+
 const RINGS: usize = 24;
 const LIFETIME: u32 = 76;
 
@@ -79,6 +82,20 @@ pub(super) fn phase(s: &Surface, frame: u32) -> f32 {
 fn blend(a: f32) -> f32 {
     let p = a.clamp(0., 1.);
     p * p * (3. - 2. * p)
+}
+
+// A cold pool forms overnight, hangs on after sunrise, then burns off.
+// A shorter, weaker evening inversion starts as the valley cools. The two
+// lobes meet continuously at midnight, even for a fixed authored sun.
+fn cold_pool([west, sun]: [f32; 2], wet: f32, snow: f32, wind: f32) -> f32 {
+    let morning = blend(0.5 - west);
+    let warm_up = 1. - blend((sun - 0.18) / 0.72);
+    let cool_down = 1. - blend((sun - 0.04) / 0.59);
+    let twilight = blend((sun + 0.72) / 0.78);
+    let inversion = morning * warm_up + (1. - morning) * cool_down * 0.64;
+    let damp_night = 0.28 * blend((wet - 0.56) / 0.44);
+    let supply = (0.58 + 0.42 * wet) * (1. - 0.28 * snow);
+    (damp_night + (inversion - damp_night) * twilight) * supply * (1. - 0.46 * wind)
 }
 
 pub(super) fn year(pos: f32) -> [f32; 4] {
@@ -170,7 +187,7 @@ impl WeatherFrame {
         let gust = if extreme { 1.0 } else { pct(s.gusts) };
         let breeze = pct(s.wind);
         let front = 0.5 + 0.32 * (time * 0.172).sin() + 0.18 * (time * 0.333 + 1.72).sin();
-        let strength = if extreme {
+        let squall = if extreme {
             0.95
         } else {
             gust * blend((front - 0.32) * 1.96)
@@ -192,7 +209,7 @@ impl WeatherFrame {
             }
             _ => 0.,
         };
-        let sun = solar_arc(s, frame).cos();
+        let (west, sun) = solar_arc(s, frame).sin_cos();
         let night = blend((0.31 - sun) / 1.09);
         let horizon = blend(1. - sun.abs() * 2.1);
         output[10..32].copy_from_slice(&[
@@ -202,7 +219,7 @@ impl WeatherFrame {
             pct(s.understory),
             breeze,
             gust,
-            strength,
+            squall,
             rain,
             snowfall,
             pct(s.clouds).max(if extreme { 0.73 } else { 0.0 }),
@@ -242,16 +259,24 @@ impl WeatherFrame {
             pct(s.contact_fx),
             pct(s.detail_budget),
         ]);
-        // Dry air needs no second screen pass. Overcast reduces the
-        // sun shafts, but spray, spindrift and dust have their own tint.
+        // A squall mixes out the inversion. Use the actual climate, so
+        // autumn rain and spring thaw can replenish it after the front.
         let volume = pct(s.air_depth) * pct(s.strength);
-        let fog = volume * (horizon * (1.0 - 0.38 * night) + rain * 0.52 + snowfall * 0.42).min(1.);
+        let mixing = (0.61 * breeze + 0.62 * squall).min(1.);
+        let pool = cold_pool([west, sun], output[5], output[4], mixing);
+        let fog = if s.weather == Weather::Sandstorm {
+            0.
+        } else {
+            volume * (pool * (1. - 0.72 * (rain + snowfall)) + rain * 0.48 + snowfall * 0.36)
+        };
         let dust = if s.weather == Weather::Sandstorm {
             volume * (0.83 + 0.17 * front)
         } else {
             0.
         };
-        let heat = if matches!(s.biome, super::Biome::Volcanic | super::Biome::Badlands) {
+        let heat = if matches!(s.biome, super::Biome::Volcanic | super::Biome::Badlands)
+            && s.weather != Weather::Sandstorm
+        {
             volume
                 * blend((sun - 0.32) * 1.7)
                 * (1. - rain.max(snowfall)).max(0.)
@@ -367,6 +392,99 @@ mod tests {
         assert_eq!(layers(Weather::Blizzard, 0, 0, 0), [true, true]);
         assert_eq!(layers(Weather::Sandstorm, 0, 0, 0), [true, true]);
         assert_eq!(layers(Weather::Clear, 0, 3600, 900), [true, true]);
+    }
+
+    fn weather_at(style: &Surface, frame: u32) -> [f32; FLOATS] {
+        super::super::uniforms(
+            style,
+            super::super::climate(style, frame),
+            &WeatherFrame::default(),
+            frame,
+            &[[0.; 2]; 8],
+            None,
+        )
+    }
+
+    #[test]
+    fn morning_mist_pools_then_lifts_as_the_sun_climbs() {
+        let mut style = Surface {
+            day_cycle: 10000,
+            air_depth: 100,
+            moisture: 96,
+            ..Default::default()
+        };
+        let fog = |s: &Surface, f| weather_at(s, f)[HAZE];
+        let dawn = fog(&style, 7500);
+        let late = fog(&style, 8400);
+        assert!(dawn > fog(&style, 2500) && dawn > late && late > 0.35);
+        assert!(fog(&style, 5000) > 0. && fog(&style, 5000) < dawn);
+        assert_eq!(fog(&style, 0), 0.);
+        style.wind = 100;
+        assert!(fog(&style, 7500) < dawn * 0.8);
+        style.wind = 0;
+        style.moisture = 0;
+        assert!(fog(&style, 7500) < dawn * 0.7);
+        style.moisture = 96;
+        style.day_offset = 75;
+        style.day_cycle = 0;
+        assert_eq!(fog(&style, u32::MAX), dawn);
+        style.strength = 50;
+        style.air_depth = 50;
+        assert_eq!(fog(&style, 0), dawn * 0.25);
+        style.air_depth = 0;
+        assert!(!Passes::for_frame(&weather_at(&style, 0)).precipitation);
+    }
+
+    #[test]
+    fn season_and_solar_wraps_leave_no_jump_in_air_density() {
+        let s = Surface {
+            day_cycle: 3600,
+            period: 7200,
+            weather: Weather::Seasons,
+            precipitation: 100,
+            moisture: 84,
+            wind: 57,
+            gusts: 100,
+            air_depth: 100,
+            ..Default::default()
+        };
+        let mut prior = weather_at(&s, 0);
+        for frame in 1..=s.period {
+            let u = weather_at(&s, frame);
+            for k in [17, 18, 20, 21, HAZE] {
+                assert!((0.0..=1.0).contains(&u[k]), "frame {frame}, lane {k}");
+                assert!((u[k] - prior[k]).abs() < 0.025, "frame {frame}, lane {k}");
+            }
+            prior = u;
+        }
+    }
+
+    #[test]
+    fn disabling_scattering_keeps_precipitation_but_not_dust_or_lightning() {
+        for weather in [Weather::Storm, Weather::Blizzard, Weather::Sandstorm] {
+            let mut s = Surface {
+                weather,
+                biome: super::super::Biome::Badlands,
+                air_depth: 100,
+                ..Default::default()
+            };
+            let full = weather_at(&s, 83);
+            assert!(Passes::for_frame(&full).precipitation);
+            assert_eq!(full[HAZE + 3], 0.);
+            if weather == Weather::Sandstorm {
+                assert!(full[HAZE + 1] > 0. && full[HAZE] == 0.);
+            } else if weather == Weather::Storm {
+                assert_eq!(full[HAZE + 2], 1.);
+            }
+            s.air_depth = 0;
+            let dry = weather_at(&s, 83);
+            assert_eq!(dry[HAZE..HAZE + 4], [0.; 4]);
+            assert_eq!(dry[17..20], full[17..20]);
+            assert_eq!(
+                Passes::for_frame(&dry).precipitation,
+                weather != Weather::Sandstorm
+            );
+        }
     }
 
     #[test]

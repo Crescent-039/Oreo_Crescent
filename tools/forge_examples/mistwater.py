@@ -155,6 +155,19 @@ def candidate(call, folder):
     (folder / "overview.png").write_bytes(base64.b64decode(report["preview"]["pngBase64"],
                                                             validate=True))
     levels = elevations(raw, report["items"]["cells"])
+    # Separate the blocking rock from the visual river marker. Do not
+    # sacrifice the original waterline to get a convincing waterfall.
+    for line in report["surface"]["scenery"]:
+        if line["kind"] != "falls":
+            continue
+        x, y = line["from"]
+        u, v = line["to"]
+        dx, dy = int(x == u), int(y == v)
+        for i in range(max(abs(x-u), abs(y-v)) + 1):
+            a = x + i * ((u > x) - (u < x))
+            b = y + i * ((v > y) - (v < y))
+            require([levels[a-d*dx, b-d*dy] for d in range(6)] == [0, 0, 0, 0, 4, 4],
+                    f"Broken ledge above the pool at {a}, {b}")
     inspect_terrain(spec, report, levels)
     tx = plan(call, chosen["base"], [chosen["edit"]])
     audit = call("project.probe", dict(tx, method="map.analyze", params=dict(map=MAP)))
@@ -255,7 +268,7 @@ def playability(call, folder, tx, digest, starts, levels):
 
 # The camera controller exists only in the private review mod. Trial actors
 # are instruments, separate from the standard skirmish and its 25 replays.
-VIEWS = {"falls": [153, 206], "village": [269, 326], "farm": [256, 351],
+VIEWS = {"falls": [154, 212], "village": [269, 326], "farm": [256, 351],
          "freight": [370, 274], "bridge": [298, 306], "ramp": [209, 267],
          "summit": [234, 267]}
 HOLD = 24

@@ -183,6 +183,7 @@ impl PlannedObjects {
         direction: [f32; 2],
         light: f32,
         power: f32,
+        mut casters: Option<&mut crate::render::solar_voxel::Casters>,
     ) {
         use crate::render::draw_state::FX_SHADOW;
         let contact = 1. - power * (0.51 - 0.15 * light);
@@ -204,6 +205,29 @@ impl PlannedObjects {
                 }
             }
             if !shadow {
+                continue;
+            }
+            let body = pieces.iter().any(|p| {
+                p.instance.draw_state.fx_flags & FX_SHADOW == 0
+                    && p.instance.alpha > 0.
+                    && matches!(
+                        p.target,
+                        ObjectTexture::UnitAtlasPage(_) | ObjectTexture::UnitPosePage(_)
+                    )
+            });
+            if body
+                && casters
+                    .as_deref_mut()
+                    .is_some_and(|c| c.admit(parent.parent.id))
+            {
+                // Only a faint contact patch remains. The actual geometric
+                // silhouette replaces the older camera-space extension.
+                for p in pieces
+                    .iter_mut()
+                    .filter(|p| p.instance.draw_state.fx_flags & FX_SHADOW != 0)
+                {
+                    p.instance.alpha *= 1. - 0.69 * power;
+                }
                 continue;
             }
             for p in pieces {

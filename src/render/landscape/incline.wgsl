@@ -36,7 +36,8 @@ fn hillside(base:vec3f, rise:vec2f, bend:f32, p:vec2f, kind:u32, snow:f32,
         let furrow=vec2f(0.101,0.277);
         let nx=textureSampleLevel(geo_material,geo_sampler,uv*furrow+geo.drift.xy,1,lod+0.82).a;
         let ny=textureSampleLevel(geo_material,geo_sampler,uv.yx*furrow+geo.drift.xy,1,lod+0.82).a;
-        let grit=mix(ny,nx,rise.x*rise.x/max(0.0001,dot(rise,rise)));
+        let along_x=rise.x*rise.x/max(0.0001,dot(rise,rise));
+        let grit=mix(ny,nx,along_x);
         let ribs=smoothstep(0.23,0.64,grit+0.29*(stone.a-0.5));
         let crop=smoothstep(0.45,0.74,grit+0.37*(soil.a-0.5)+0.12*brow);
         let loam=mix(soil.rgb*vec3f(1.04,1.01,0.94),stone.rgb*vec3f(1.04,0.98,0.89),
@@ -44,6 +45,27 @@ fn hillside(base:vec3f, rise:vec2f, bend:f32, p:vec2f, kind:u32, snow:f32,
         let wear=slope*(0.14+0.32*crop)*(1.-0.91*snow);
         col=mix(col,loam,wear*strength);
         col*=1.+slope*(ribs-0.52)*0.17*strength*(1.-0.78*snow);
+        // Two fixed downhill directions, blended by grade. Reuse both
+        // furrow samples to meander and interrupt the fine runnels.
+        let resolved=smoothstep(0.37,1.34,camera.zoom/geo.detail.y);
+        let erode=grain_lod()*resolved*geo.finish.z*slope*(1.-snow)*strength;
+        if erode>0. {
+            let wet=geo.climate.y*geo.scars.y;
+            let tracks=fract(uv.yx*1.47+vec2f(nx,ny)*1.19+0.29*soil.a)-0.5;
+            let width=0.084+0.053*wet+0.047*toe;
+            let sides=abs(tracks);
+            let cuts=1.-smoothstep(vec2f(0.009),vec2f(width),sides);
+            let lips=1.-smoothstep(vec2f(0.017),vec2f(0.095),abs(sides-width));
+            let overhang=sun.yx*inverseSqrt(0.64+dot(sun,sun));
+            let wall=clamp(tracks/width,vec2f(-1.),vec2f(1.))*overhang*lips;
+            let visible=smoothstep(0.23,0.68,grit+0.24*(stone.a-0.5)+0.13*brow);
+            let groove=mix(cuts.y,cuts.x,along_x);
+            let shelf=mix(lips.y,lips.x,along_x);
+            let apron=toe*visible*shelf;
+            let light=mix(wall.y,wall.x,along_x)*geo.sun.z;
+            col*=1.+erode*visible*(0.207*light-(0.16+0.16*wet)*groove);
+            col=mix(col,soil.rgb*(1.04-0.32*wet),erode*apron*0.39);
+        }
     }
     // The slope always has a readable silhouette, even under overcast
     // light or snow. Preserve existing road markings and vertical TMPs.

@@ -192,6 +192,8 @@ fn uniforms(
 
 pub(crate) struct Landscape {
     style: Surface,
+    motion_cap: u8,
+    applied_cap: u8,
     decals: interactions::InitialDecals,
     pub(crate) cover: Option<underfoot::GroundCover>,
     pipeline: pipeline::Pipelines,
@@ -267,16 +269,28 @@ impl Landscape {
 
         let vegetation = style.forest != 0 || style.understory != 0;
         let planes = field::planes(&style);
-        let layers = planes + u32::from(vegetation);
+        let ordinary_layers = planes + u32::from(vegetation);
         if size.contains(&0)
             || size.into_iter().max().unwrap_or(0) > u32::from(crate::map::landscape::MAX_GRID_SIDE)
             || size[0].max(size[1]).max(materials::SIZE) > device.limits().max_texture_dimension_2d
             || (vegetation && device.limits().max_texture_dimension_2d < canopy::SIZE)
-            || device.limits().max_texture_array_layers < layers
+            || device.limits().max_texture_array_layers < ordinary_layers
         {
             log::warn!("OreoTerrain skipped: projected field {size:?} outside device limits");
             return None;
         }
+        // Keep the habitat and sparse vegetation state at their fixed
+        // indices. On flat maps there is no horizon texture or sampling.
+        let horizon = if device.limits().max_texture_array_layers >= 6 {
+            field::horizon::prepare(terrain, style.sun_shadows)
+        } else {
+            None
+        };
+        let layers = if horizon.is_some() {
+            6
+        } else {
+            ordinary_layers
+        };
         let texture = |label, extent| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -303,7 +317,7 @@ impl Landscape {
                 ..field_size
             },
         );
-        let data = field::build(terrain, theater, &style);
+        let (data, falls) = field::build(terrain, theater, &style);
         let cover = vegetation.then(|| {
             let habitat = &data[(3 * 4 * size[0] * size[1]) as usize..];
             underfoot::GroundCover::new(size, habitat, &profile.cover)
@@ -324,6 +338,23 @@ impl Landscape {
             field_size,
         );
         drop(data);
+        if let Some(sectors) = horizon {
+            let mut dst = map.as_image_copy();
+            dst.origin.z = 5;
+            queue.write_texture(
+                dst,
+                &sectors,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4 * size[0]),
+                    rows_per_image: Some(size[1]),
+                },
+                wgpu::Extent3d {
+                    depth_or_array_layers: 1,
+                    ..field_size
+                },
+            );
+        }
         let mut marks = marks::History::new(size);
         let atlas = marks::Atlas::new(device, &mut marks);
         let decals = interactions::InitialDecals::new();
@@ -365,7 +396,7 @@ impl Landscape {
                 &placeholder
             }
         };
-        let pipeline = pipeline::create(device, batch);
+        let pipeline = pipeline::create(device, batch, &falls);
         let base_views = [
             water.clone(),
             map.create_view(&Default::default()),
@@ -391,6 +422,8 @@ impl Landscape {
         );
         Some(Self {
             style,
+            motion_cap: 100,
+            applied_cap: 100,
             decals,
             cover,
             sky,
@@ -456,6 +489,16 @@ impl Landscape {
         self.revisions.visible(camera)
     }
 
+    /// The fixed recipe still controls baked materials, marks and trees.
+    pub(crate) fn limit_motion(&mut self, timer: &super::gpu_timer::GpuTimer) {
+        self.motion_cap = timer.landscape_cap(self.last.is_none());
+    }
+
+    /// What this frame actually uses, even if no simulation tick advanced.
+    pub(crate) fn applied_motion_cap(&self) -> u8 {
+        self.applied_cap
+    }
+
     pub(crate) fn update(
         &mut self,
         queue: &wgpu::Queue,
@@ -481,6 +524,12 @@ impl Landscape {
             }
         });
         if self.last == Some(frame) {
+            if self.applied_cap != self.motion_cap {
+                self.applied_cap = self.motion_cap;
+                let cut = f32::from(100 - self.applied_cap) / 100.;
+                let offset = 4 * (atmosphere::TRANSIT + 2) as u64;
+                queue.write_buffer(&self.constants, offset, bytemuck::bytes_of(&cut));
+            }
             if self.style.reflections > 0 {
                 contacts.for_each(drop);
             }
@@ -537,7 +586,11 @@ impl Landscape {
         }
         // Animate above the terrain cache. Only changes to ground or
         // its quantized weather and season should invalidate TerrainPicture.
-        let u = uniforms(&self.style, w, &self.sky, frame, homes, self.cover.as_ref());
+        let mut u = uniforms(&self.style, w, &self.sky, frame, homes, self.cover.as_ref());
+        // Commit the GPU and CPU reflection scales together, even on a
+        // paused camera pan. Unused transit padding, no changed bind layout.
+        self.applied_cap = self.motion_cap;
+        u[atmosphere::TRANSIT + 2] = f32::from(100 - self.applied_cap) / 100.;
         self.passes = atmosphere::Passes::for_frame(&u);
         queue.write_buffer(&self.constants, 0, bytemuck::cast_slice(&u));
         if frame % 30 == 0 && log::log_enabled!(log::Level::Debug) {
@@ -599,20 +652,30 @@ impl Landscape {
         }
     }
 
+    pub(crate) fn falls_visible(&self, camera: crate::render::batch::CameraUniform) -> bool {
+        self.pipeline.falls_visible(camera)
+    }
+
     pub(crate) fn draw_water<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
         batch: &'a BatchRenderer,
         atlas: &'a wgpu::BindGroup,
-        tiles: (&'a wgpu::Buffer, u32),
+        tiles: Option<(&'a wgpu::Buffer, u32)>,
+        falls: bool,
     ) {
-        pass.set_pipeline(&self.pipeline.water);
         pass.set_bind_group(0, batch.camera_bind_group(), &[]);
         pass.set_bind_group(1, atlas, &[]);
         pass.set_bind_group(2, &self.bindings, &[]);
-        pass.set_vertex_buffer(0, tiles.0.slice(..));
-        pass.draw(0..6, 0..tiles.1);
-        if self.style.shore_detail != 0 {
+        if let Some((buffer, count)) = tiles {
+            pass.set_pipeline(&self.pipeline.water);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..6, 0..count);
+        }
+        if falls {
+            self.pipeline.waterfalls(pass);
+        }
+        if tiles.is_some() && self.style.shore_detail != 0 {
             self.pipeline.spray(pass, self.sky.splash_count());
         }
     }

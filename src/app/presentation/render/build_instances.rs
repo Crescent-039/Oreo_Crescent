@@ -246,8 +246,23 @@ pub(super) fn build_world_instances(
     cursor: &crate::app::input::cursor::CursorTargets,
     mut visual: Option<&mut crate::app::studio_trial::Visual>,
 ) -> WorldInstances {
+    let tactical_rect = crate::app::input::camera::tactical_viewport_px(
+        platform,
+        renderer,
+        &frontend.screen,
+        &match_state.match_presentation,
+        settings,
+    );
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-    live_buildings::begin(renderer, &match_state.sim_runtime, &match_state.match_presentation);
+    {
+        let tactical = renderer.frame_to_composition(&frontend.screen, tactical_rect);
+        live_buildings::begin(
+            renderer,
+            &match_state.sim_runtime,
+            &match_state.match_presentation,
+            tactical,
+        );
+    }
     let breakup = config.game_config().is_none_or(|c| c.graphics.vxl_breakup);
     let hover = cursor.hover;
     let terrain_started = Instant::now();
@@ -562,13 +577,7 @@ pub(super) fn build_world_instances(
         .zip(match_state.sim_runtime.frame())
         .map(|(runtime, frame)| {
             let presentation = &match_state.match_presentation;
-            let (x, y, width, height) = crate::app::input::camera::tactical_viewport_px(
-                platform,
-                renderer,
-                &frontend.screen,
-                &match_state.match_presentation,
-                settings,
-            );
+            let (x, y, width, height) = tactical_rect;
             let local_owner = crate::app::input::commands::preferred_local_owner_name(match_state)
                 .and_then(|name| runtime.simulation.interner().get(&name));
             instances::DisplayEffectInputs {
@@ -1022,6 +1031,7 @@ pub(super) fn build_world_instances(
             .as_mut()
             .and_then(|a| a.landscape.as_mut())
         {
+            surface.limit_motion(renderer.gpu.timer());
             super::surface_contacts::update(
                 surface,
                 &match_state.sim_runtime,

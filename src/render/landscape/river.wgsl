@@ -1,12 +1,20 @@
+// The feeder and its aerated pool use the receiving water's palette.
+fn river_shallow()->vec3f {
+    return select(vec3f(0.27,0.51,0.45),vec3f(0.20,0.50,0.50),geo.climate.z==4.);
+}
+fn river_channel()->vec3f {
+    return select(vec3f(0.107,0.289,0.277),vec3f(0.046,0.13,0.216),geo.climate.z==4.);
+}
+
 // Geodesic drainage is encoded in the final two channels of the physical
 // plane. Advect two patches out of phase so texture stretch never accumulates.
-fn river_sample(p:vec2f,cell:vec2f)->vec3f {
+fn river_sample(_projected:vec2f,cell:vec2f)->vec3f {
     // A stationary map may have only the three terrain control layers.
     if geo.sea.x==0. {return vec3f(0.);}
+    // The fourth plane is never projected. Reducing ShoreDetail must
+    // not move a raised river's current onto a neighbouring bank.
     let dims=vec2f(textureDimensions(geo_field));
-    let base=clamp(p/dims,vec2f(0.0005),vec2f(0.9995));
-    let physical=clamp(cell,vec2f(0.5),dims-0.5)/dims;
-    let uv=select(base,physical,geo.finish.w>0.);
+    let uv=clamp(cell,vec2f(0.5),dims-0.5)/dims;
     let tex=textureSampleLevel(geo_field,geo_sampler,uv,3,0.);
     // R is reed or forest density on land. Only allow a wake in open
     // water, where the interpolated habitat code is zero.
@@ -20,14 +28,50 @@ fn river_swirl(p:vec2f,time:f32,velocity:vec2f)->vec4f{
     let b=fract(a+0.5);
     let p1=sea_tex(stamp-speed*a,0.45);
     let p2=sea_tex(stamp-speed*b,0.45);
-    return mix(p2,p1,1.-abs(a*2.-1.));
+    // Zero slope when either phase restarts, including slow bank water.
+    let fade=1.-abs(a*2.-1.);
+    return mix(p2,p1,mix(fade,fade*fade*(3.-2.*fade),motion_quality()));
+}
+
+// Compress only the final, unresolved layer over a bar. The wider
+// cross-section, outer-bank acceleration and pier eddies are precomputed.
+fn surface_velocity(river:vec3f,deep:f32)->vec2f {
+    let bed=1.-smoothstep(0.01,0.42,deep);
+    let drag=motion_quality()*bed*(0.32+0.23*geo.sky.w);
+    return river.xy*(1.-drag);
+}
+
+// Palm-sized cobbles share a single stationary footprint across the wet
+// strand. Their contact shade, chipped shoulders and quartz caps are larger
+// than the gravel. Only the submerged samples receive optical displacement.
+fn strand_stones(base:vec3f,p:vec2f,bank:vec4f,wet:f32)->vec3f {
+    let bar=smoothstep(0.21,0.71,0.42*bank.z+0.39*bank.w+0.34*(1.-bank.y));
+    let edge=1.-smoothstep(0.61,1.93,abs(bank.x));
+    let strength=geo.finish.w*edge*bar;
+    if strength<0.016 {return base;}
+    let g=mat2x2f(vec2f(1.83,0.87),vec2f(-0.87,1.83))*p+geo.drift.xy*49.;
+    let n=geo_grain(floor(g));
+    if n.z>0.22+0.48*bar+0.22*geo.detail.w {return base;}
+    let q=fract(g)-0.5-0.26*(n.xy-0.5);
+    let size=0.19+0.15*n.y;
+    let spot=vec2f(q.x+q.y*(n.z-0.5)*0.73,q.y*(1.03+0.49*n.x))/size;
+    let r=length(spot)+0.24*(bank.w-0.5);
+    let core=1.-smoothstep(0.81,1.,r);
+    let shadow=1.-smoothstep(0.75,1.24,length(spot-vec2f(0.18,0.17)));
+    let cap=saturate(0.72-0.46*spot.x-0.49*spot.y-0.25*r);
+    let vein=1.-smoothstep(0.02,0.19,abs(spot.x+0.59*spot.y-0.26));
+    let stone=mix(vec3f(0.265,0.277,0.244),vec3f(0.641,0.562,0.432),n.x);
+    let body=stone*(0.52+0.91*cap+0.19*vein*n.y-0.22*wet);
+    let quartz=0.17*wet*smoothstep(0.89,1.,cap);
+    let settled=mix(base*(1.-0.48*shadow),body+quartz,core);
+    return mix(base,settled,strength);
 }
 
 // Rooted tufts below the surface. The current pulls the tips downstream
 // while the roots stay fixed in the refracted bed. Fade subpixel blades.
 fn river_weeds(base:vec3f,bed:vec2f,flow:vec2f,habitat:f32)->vec3f {
     let abundance=geo.sea.z*geo.finish.w*smoothstep(0.34,0.83,habitat)
-        *smoothstep(0.30,0.85,camera.zoom);
+        *smoothstep(0.30,0.85,camera.zoom)*(1.-0.76*geo.sky.w);
     if abundance<=0. {return base;}
     let g=vec2f(bed.x-bed.y,bed.x+bed.y)*0.88+geo.drift.yx;
     let n=geo_grain(floor(g));
@@ -44,6 +88,43 @@ fn river_weeds(base:vec3f,bed:vec2f,flow:vec2f,habitat:f32)->vec3f {
     let leaf=mix(vec3f(0.03,0.115,0.085),vec3f(0.38,0.51,0.16),h*(0.63+0.33*n.y));
     let strength=shape*smoothstep(0.,0.09,h)*(1.-smoothstep(0.82,1.,h));
     return mix(base,leaf,strength*abundance);
+}
+
+// A few rooted pads in sheltered shallows. Sisters in the same clump
+// rotate independently around their stems. White buds open in warm weather.
+fn river_lilies(base:vec3f,p:vec2f,b:vec4f,line:f32,flow:vec2f,energy:f32)->vec3f {
+    let shelter=(1.-smoothstep(0.34,0.77,length(flow)))*(1.-saturate(energy*2.));
+    let growth=geo.sea.z*geo.finish.w*smoothstep(0.21,0.71,view_detail())
+        *shelter*(1.-geo.sky.w)*(1.-0.76*geo.air.x);
+    let edge=smoothstep(0.043,0.24,-line)*(1.-smoothstep(1.06,1.63,-line));
+    if growth*edge<0.019 || geo.climate.z==3. || geo.climate.z==4. {return base;}
+    let world=vec2f(p.x-p.y,p.x+p.y);
+    let grid=world*0.51+geo.drift.yx*59.;
+    let n=geo_grain(floor(grid));
+    let stand=smoothstep(0.31,0.72,0.59*b.z+0.39*b.w+0.31*b.y);
+    if n.z>0.09+0.47*stand {return base;}
+    let root=fract(grid)-0.5-0.25*(n.xy-0.5);
+    let t=geo.drift.z;
+    var color=base;
+    for (var k=0;k<3;k++){
+        let a=f32(k)*2.39996+n.x*6.283;
+        let unit=vec2f(cos(a),sin(a));
+        let sway=sin(1.47*t+6.*n.y+a)*0.012;
+        let pad=root-unit*(0.117+0.023*n.y+sway);
+        let local=vec2f(dot(unit,pad),dot(vec2f(-unit.y,unit.x),pad))/(0.114-0.018*f32(k));
+        let radius=length(local*vec2f(1.,1.17));
+        let notch=smoothstep(0.,0.24,local.x)*(1.-smoothstep(0.02,0.17,abs(local.y)-local.x*0.21));
+        let leaf=(1.-smoothstep(0.74,1.,radius))*(1.-notch);
+        let rim=1.-smoothstep(0.,0.29,abs(radius-0.73));
+        let shade=1.-smoothstep(0.75,1.26,length(local-vec2f(0.26,0.12)));
+        let green=mix(vec3f(0.17,0.381,0.125),vec3f(0.51,0.46,0.127),geo.sky.z);
+        let tip=green*(0.64+0.25*n.y+0.31*rim+0.37*local.x);
+        color=mix(color*(1.-0.53*shade),tip,leaf);
+    }
+    let core=length(root*vec2f(1.,0.85));
+    let bud=(1.-smoothstep(0.036,0.079,core))*smoothstep(0.27,0.68,n.y)*(1.-geo.sky.z);
+    let pollen=mix(vec3f(0.93,0.68,0.21),vec3f(0.985,0.897,0.84),smoothstep(0.,0.04,core));
+    return mix(base,mix(color,pollen,bud),saturate(growth*1.36)*edge);
 }
 
 // Turbulence splits at exposed stones. Resolve the wake in a local basis
@@ -118,6 +199,36 @@ fn river_fish(p:vec2f,deep:f32,level:f32,t:f32)->f32{
     return school*smoothstep(0.23,0.68,deep)*(1.-smoothstep(4.6,5.5,max(abs(at.x),abs(at.y))));
 }
 
+// Only the category byte is stored in physical coordinates on plane zero.
+// The height and coast fields have already been projected for shading.
+fn waterway_open(cell:vec2i)->bool {
+    return (u32(round(textureLoad(geo_field,cell,0,0).a*255.))&7u)==5u;
+}
+
+// Both endpoints have already been admitted by the caller. Check intervening
+// cells only. As for bridge wakes, a diagonal needs one open orthogonal edge.
+// A 3.6-cell impact disk spans at most seven crossings, a spill wing at most
+// five. There is no traversal for the common same-cell or adjacent contact.
+fn waterway_clear(origin:vec2f,destination:vec2f)->bool {
+    var at=vec2i(floor(origin));
+    let goal=vec2i(floor(destination));
+    let extent=abs(goal-at);
+    if extent.x+extent.y<2 {return true;}
+    let dir=select(vec2i(-1),vec2i(1),goal>=at);
+    // Compare (2*i+1)/dx and (2*j+1)/dy by cross multiplication.
+    var cuts=extent.yx;
+    for (var k=0;k<7;k++) {
+        if cuts.x==cuts.y && !waterway_open(at+vec2i(dir.x,0)) &&
+            !waterway_open(at+vec2i(0,dir.y)) {return false;}
+        let advance=select(vec2i(0),vec2i(1),cuts<=cuts.yx);
+        at+=advance*dir;
+        if all(at==goal) {return true;}
+        if !waterway_open(at) {return false;}
+        cuts+=2*advance*extent.yx;
+    }
+    return false;
+}
+
 // The primary wave loses energy as its circumference increases. Returning
 // water generates a second, slower front, and the disturbed bed settles
 // downstream. Only pay for the close-up pattern inside this event's disk.
@@ -128,13 +239,14 @@ fn water_contact(p:vec2f,noise:f32,flow:vec2f,grain:vec4f)->vec3f{
         let splash=geo.splashes[i];
         let delta=p-splash.xy;
         if dot(delta,delta)>12.96 {continue;}
+        if !splash_visible((splash_world(splash)-camera.camera_pos)*camera.zoom) {continue;}
+        if !waterway_clear(splash.xy,p) {continue;}
         let a=splash.z;
         let life=1.-a;
         let r=length(delta);
         let x=r-(0.16+2.96*sqrt(a))+(noise-0.5)*0.125;
         let crest=exp(-x*x*58.)+0.56*exp(-pow(abs(x+0.31),2.)*92.);
         let old=select(0.,crest*life*life,r<=3.4);
-        if !splash_visible((splash_world(splash)-camera.camera_pos)*camera.zoom) {continue;}
         if geo.finish.w<=0. {
             response.x=max(response.x,old);
             continue;

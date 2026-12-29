@@ -4,6 +4,10 @@ use crate::assets::{asset_manager::AssetManager, picture_file::decode_dds};
 use crate::map::landscape::{Biome, Surface};
 
 mod grains;
+mod relief;
+
+#[cfg(all(test, tests_render_a_r))]
+mod relief_gpu_tests;
 
 pub(super) const SIZE: u32 = 512;
 pub(super) const LEVELS: u32 = 10;
@@ -158,8 +162,16 @@ fn derivative(src: &[u8], packed: &mut [u8], channel: usize, gain: f32) {
     };
     for y in 0..width {
         for x in 0..width {
-            let dx = lum(x + 1, y) - lum(x + width - 1, y);
-            let dy = lum(x, y + 1) - lum(x, y + width - 1);
+            // A Sobel footprint limits false ridges from a single bright
+            // fleck. The neighbouring row and column also wrap for DDS.
+            let left = x + width - 1;
+            let up = y + width - 1;
+            let tl = lum(left, up);
+            let tr = lum(x + 1, up);
+            let bl = lum(left, y + 1);
+            let br = lum(x + 1, y + 1);
+            let dx = (tr + br - tl - bl) * 0.25 + (lum(x + 1, y) - lum(left, y)) * 0.5;
+            let dy = (bl + br - tl - tr) * 0.25 + (lum(x, y + 1) - lum(x, up)) * 0.5;
             let start = (y * width + x) * 4 + channel;
             packed[start] = (128. + dx * gain).round() as u8;
             packed[start + 1] = (128. + dy * gain).round() as u8;
@@ -205,12 +217,17 @@ pub(super) fn upload(
     assets: &AssetManager,
     style: &Surface,
 ) -> wgpu::TextureView {
+    let micro = relief::enabled(style);
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Landscape · base, earth, stone, snow"),
         size: wgpu::Extent3d {
             width: SIZE,
             height: SIZE,
-            depth_or_array_layers: if style.relief > 0 { 6 } else { 4 },
+            depth_or_array_layers: if style.relief > 0 {
+                6 + u32::from(micro)
+            } else {
+                4
+            },
         },
         mip_level_count: LEVELS,
         sample_count: 1,
@@ -253,6 +270,9 @@ pub(super) fn upload(
             }
         }
         upload_mips(queue, &tex, index as u32, data);
+    }
+    if micro {
+        upload_mips(queue, &tex, 6, relief::bake(style));
     }
     tex.create_view(&Default::default())
 }
@@ -351,6 +371,23 @@ pub(super) fn minify(data: &mut Vec<u8>, side: usize) {
 #[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::*;
+    #[test]
+    fn packed_normals_wrap_albedo_and_leave_the_other_layer_intact() {
+        let mut src = vec![32; (SIZE * SIZE * 4) as usize];
+        let mut slopes = vec![64; src.len()];
+        src[..3].fill(96);
+        derivative(&src, &mut slopes, 2, 1.);
+        let right = 4 * (SIZE - 1) as usize;
+        let bottom = right * SIZE as usize;
+        assert_eq!(&slopes[..4], &[64, 64, 128, 128]);
+        assert_eq!(&slopes[right..right + 4], &[64, 64, 160, 128]);
+        assert_eq!(&slopes[bottom..bottom + 4], &[64, 64, 128, 160]);
+        assert_eq!(&slopes[4..8], &[64, 64, 96, 128]);
+        src[3] = 255;
+        derivative(&src, &mut slopes, 0, 1.);
+        assert!(slopes.chunks_exact(4).all(|p| p[..2] == p[2..]));
+    }
+
     #[test]
     fn filtering_preserves_tile_period_and_color() {
         for step in [2, 4, 16, 64] {

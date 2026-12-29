@@ -299,6 +299,7 @@ pub(crate) fn beam_response(
         ],
     });
     let mut source = include_str!("../building_receiver.wgsl").replace("@group(3)", "@group(2)");
+    source.push_str(include_str!("../column_trace.wgsl"));
     source.push_str(include_str!("../beam_illumination.wgsl"));
     source.push_str(
         r#"

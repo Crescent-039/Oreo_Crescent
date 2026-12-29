@@ -1,3 +1,61 @@
+// The water pass keeps its existing submerged gravel treatment. Resolve
+// exposed stones in world space, preserving the original centres at all
+// zooms. Fade subpixel highlights before the silhouette.
+fn land_gravel(col:vec3f, p:vec2f, weight:f32, close:f32) -> vec3f {
+    if weight<=0. {return col;}
+    let pixels=camera.zoom/geo.detail.y;
+    let resolved=smoothstep(0.26,0.79,pixels);
+    if resolved<=0. {return col;}
+    if close<=0. {return mix(col,geo_pebbles(col,p,weight),resolved);}
+    let g=p*4.65;
+    let h=geo_grain(floor(g));
+    if h.x>=weight {return col;}
+    let local=fract(g)-0.5;
+    let inset=1.-smoothstep(0.404,0.50,max(abs(local.x),abs(local.y)));
+    let q=local-(h.yz-0.5)*0.45;
+    let size=0.13+0.10*h.y;
+    let aa=clamp(0.062/pixels,0.026,0.12);
+    let face=q*vec2f(1.,1.30);
+    let d=length(face);
+    let level=close*geo.finish.x;
+    let shape=1.-smoothstep(size-mix(0.055,aa,level),size+mix(0.07,aa,level),d);
+    let density=mix(1.,inset*smoothstep(h.x,h.x+0.053,weight),level);
+    let axis=solar_axis();
+    let ray=axis*inverseSqrt(0.49+dot(axis,axis));
+    let diffuse=-dot(face,ray)/size;
+    let tone=0.90+0.52*h.z;
+    let shade=mix(tone-2.2*(q.x+q.y),clamp(tone+0.76*diffuse*geo.sun.z,0.38,1.62),level);
+    let foot=length(face-ray*(0.068*level));
+    let contact=(1.-smoothstep(size-aa,size+0.086+aa,foot))*(1.-shape);
+    let stone=col*vec3f(0.87,0.87,0.89)*shade;
+    let base=col*(1.-contact*level*0.38);
+    return mix(col,mix(base,stone,shape*0.86),density*resolved);
+}
+
+// A compacted grit band crosses the road mask. The ditch on its outside
+// holds dark sediment in rain while the highest grains stay exposed.
+// The original markings and TMP shadows remain visible through the verge.
+fn road_margin(col:vec3f, art:vec3f, kind:u32, soil:vec4f, stone:vec4f,
+               dist:f32, rain:f32, amount:f32, grains:vec4f) -> vec3f {
+    if amount<=0. {return col;}
+    let road=kind==3u || kind==6u;
+    let luma=dot(art,vec3f(0.28,0.57,0.15));
+    let stripe=smoothstep(0.47,0.69,luma);
+    let lane=select(1.,(1.-stripe)*smoothstep(0.08,0.24,luma),road);
+    let crest=smoothstep(0.041,0.39,grains.z);
+    let sink=saturate(-grains.z+grains.w*3.);
+    let offset=dist+0.24*(soil.a-0.5)+0.15*(stone.a-0.5)+0.058*sink-0.081*crest;
+    let outside=1.-smoothstep(0.54,0.85,abs(dist));
+    let grit=1.-smoothstep(0.041,0.30,abs(offset-0.064));
+    let drain=1.-smoothstep(0.04,0.215,abs(offset-0.326));
+    let aggregate=mix(soil.rgb,stone.rgb,0.31+0.52*crest);
+    let gravel=aggregate*(0.93+0.19*crest-0.34*rain);
+    let packed=soil.rgb*vec3f(0.87,0.80,0.76)*(1.-rain*(0.19+0.31*sink));
+    let ditch=mix(col,packed,drain*(0.12+0.43*rain+0.16*sink));
+    let fringe=mix(ditch,gravel,grit*(0.21+0.57*crest));
+    return mix(col,fringe,amount*outside*lane);
+}
+
 // Mown turns at the parcel edge, small missing stalks and rough furrows.
 // All detail is anchored to the land. Avoid a high contrast line at each
 // cell boundary and fade rows that would alias at the current view scale.
@@ -23,8 +81,8 @@ fn farmland(base:vec3f,p:vec2f,mask:f32,grass:vec4f,soil:vec4f,frost:vec3f,
     let stalk=geo_grain(floor(field*vec2f(15.,12.))).g;
     // Blend the two signals, never their phase. A gradual change of UV
     // direction between distant plots would pinch the outer rows.
-    let stripe=mix(furrow(pos.y,stalk,noise.y),furrow(pos.x,stalk,noise.y),
-                   smoothstep(0.89,0.955,mask));
+    let orientation=smoothstep(0.89,0.955,mask);
+    let stripe=mix(furrow(pos.y,stalk,noise.y),furrow(pos.x,stalk,noise.y),orientation);
     let seed=stripe.y;
     let cut=smoothstep(0.23,0.48,seed+0.19);
     let growth=(0.16+0.84*head)*(0.78+0.22*cut);
@@ -39,11 +97,14 @@ fn farmland(base:vec3f,p:vec2f,mask:f32,grass:vec4f,soil:vec4f,frost:vec3f,
     let loam=soil.rgb*vec3f(1.02,0.99,0.81)*(0.73+0.42*soil.a);
     let planting=growth*mix(0.59,row,close)*(1.-0.65*geo.sky.w);
     let tops=mix(loam,blade,planting);
-    let light=1.+close*((stalk-0.5)*0.19+0.071*stripe.z);
+    let axis=solar_axis();
+    let incidence=mix(axis.y,axis.x,orientation)*inverseSqrt(0.64+dot(axis,axis));
+    let slope=mix(0.071,0.23*incidence*geo.sun.z,geo.finish.x);
+    let light=1.+close*((stalk-0.5)*0.19+slope*stripe.z);
     let iced=saturate(snow*(1.05-0.16*planting)+snow*noise.y*0.17);
     // Even a continuous blanket follows the tilled ridges. Compress
     // their contrast in winter and keep both slopes inside the snow range.
-    let relief=close*head*(0.086*(row-0.61)+0.039*stripe.z+0.054*(seed-0.5));
+    let relief=close*head*(0.086*(row-0.61)+0.55*slope*stripe.z+0.054*(seed-0.5));
     let frozen=frost*(0.972+relief);
     let wheat=mix(tops*light*(1.-0.26*rain),frozen,iced);
     return mix(base,wheat,area*geo.cover_clock.w);

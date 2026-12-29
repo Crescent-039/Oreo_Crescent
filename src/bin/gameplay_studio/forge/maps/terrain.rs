@@ -52,6 +52,9 @@ pub(super) enum Patch {
         rect: [u16; 4],
         ramps: Vec<Side>,
     },
+    Crag {
+        rect: [u16; 4],
+    },
     Massif {
         rect: [u16; 4],
         #[serde(default = "massif::one")]
@@ -269,6 +272,7 @@ impl Canvas<'_> {
             Patch::Water { rect } => self.water(bounds(rect)?),
             Patch::Hill { rect, levels } => self.hill(bounds(rect)?, levels),
             Patch::Plateau { rect, ref ramps } => self.plateau(bounds(rect)?, ramps),
+            Patch::Crag { rect } => self.crag(bounds(rect)?),
             Patch::Massif {
                 rect,
                 tiers,
@@ -424,6 +428,35 @@ impl Canvas<'_> {
             !ramps.is_empty() && ramps.len() == sides.len(),
             "provide 1..4 distinct ramp sides"
         );
+        self.cliff_ring([l, t, r, b], sides)
+    }
+
+    // Two opposing edges meet along the spine. Wider rectangles would leave
+    // a stranded strip of walkable ground between them.
+    fn crag(&mut self, rect: [i32; 4]) -> Result<()> {
+        let [l, t, r, b] = rect;
+        ensure!((r - l).min(b - t) == 1, "crag needs a two-cell short side");
+        ensure!(
+            !self.stock.ground(LandType::Rock).0,
+            "crag requires Rock to block wheeled movement in the loaded rules"
+        );
+        self.cliff_ring(rect, BTreeSet::new())?;
+        // The east and south faces extend past the high rectangle. Verify
+        // the low corner too, since different theaters can redirect a set.
+        for y in t..=b + 1 {
+            for x in l..=r + 1 {
+                let c = &self.map.cells[self.index(x, y)?];
+                let z = if x <= r && y <= b { 4 } else { 0 };
+                ensure!(
+                    c.z == z && self.stock.terrain(c)? == (LandType::Rock, 0),
+                    "incomplete crag at {x},{y}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn cliff_ring(&mut self, [l, t, r, b]: [i32; 4], sides: BTreeSet<Side>) -> Result<()> {
         let cliff = i32::from(self.ids.cliffs.cliff_set.context("theater lacks cliffs")?);
         let cx = (l + r + 1) / 2;
         let cy = (t + b + 1) / 2;

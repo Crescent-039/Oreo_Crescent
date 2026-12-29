@@ -1,5 +1,6 @@
 //! Cell-centred terrain data. The shader samples the categorical channel
 //! with textureLoad and interpolates the continuous channels independently.
+pub(super) mod horizon;
 use crate::map::resolved_terrain::{ResolvedTerrainCell, ResolvedTerrainGrid};
 use crate::map::rmg::TileIds;
 use crate::map::theater::{TheaterData, TilesetBounds};
@@ -8,6 +9,10 @@ use crate::rules::terrain_rules::LandType;
 
 // Values are shared with landscape.wgsl. No "special" terrain is repainted
 // simply because its gameplay land type happens to be Clear.
+/// Immutable vertex attributes for one matched spring: site, grade
+/// and the length of the flat apron between a recessed cliff and water.
+pub(super) type Ledge = [f32; 9];
+mod falls;
 mod habitat;
 mod parcels;
 mod passes;
@@ -384,7 +389,7 @@ fn apply_scenery(data: &mut [u8], cells: &mut [GroundSample], w: usize, style: &
             Feature::Drain => 2,
             Feature::Hedge => 3,
             Feature::Quay => 4,
-            Feature::Falls => 5,
+            Feature::Falls => continue, // Resolve the complete ledge against the water below.
         } * 2
             + u8::from(line.from[0] == line.to[0]);
         for [x, y] in line.cells() {
@@ -395,7 +400,6 @@ fn apply_scenery(data: &mut [u8], cells: &mut [GroundSample], w: usize, style: &
             let i = y * w + x;
             let c = &mut cells[i];
             let valid = match line.kind {
-                Feature::Falls => matches!(c.kind, ROCK | SHORE | SEA | GROUND),
                 Feature::Quay => matches!(c.kind, GROUND | SHORE | PAVEMENT),
                 _ => matches!(c.kind, GROUND | PAVEMENT | DIRT),
             };
@@ -424,7 +428,7 @@ pub(super) fn build(
     terrain: &ResolvedTerrainGrid,
     theater: &TheaterData,
     style: &super::Surface,
-) -> Vec<u8> {
+) -> (Vec<u8>, Vec<Ledge>) {
     let ids = TileIds::resolve(theater);
     let water = WaterTiles {
         open: theater.water_surface_tiles(),
@@ -503,10 +507,14 @@ pub(super) fn build(
     slopes::antialias(surface, shape, w);
     project(&mut data, &cells, w);
     apply_scenery(&mut data, &mut cells, w, style);
+    let falls = falls::prepare(&mut data, &mut cells, w, style);
     if planes(style) == 4 {
         habitat::extend(&mut data, &cells, &coast, &roads, w, style);
         if style.forest > 0 && style.slope_contrast > 0 {
             passes::clear_sight(&cells, w, &mut data[w * h * 12..]);
+        }
+        if !falls.is_empty() && (style.forest != 0 || style.understory != 0) {
+            falls::clear_roots(&cells, w, &mut data[w * h * 12..], &falls, style.seed);
         }
     }
     if log::log_enabled!(log::Level::Debug) {
@@ -516,7 +524,7 @@ pub(super) fn build(
     log::info!(
         "Landscape map {w}x{h} [protected,ground,rock,road,shore,water,paved,dirt] {counts:?}"
     );
-    data
+    (data, falls)
 }
 
 #[cfg(all(test, tests_render_a_r))]

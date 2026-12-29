@@ -1,7 +1,10 @@
 //! An additional fragment entry point only compiled for opted-in maps.
 //! It shares the base TMP draw's coverage, vertex ABI, light and depth.
+mod ledge_bounds;
+
+use self::ledge_bounds::LedgeBounds;
 use crate::render::batch::{
-    BatchRenderer, SPRITE_INSTANCE_ATTRIBUTES, SpriteInstance, ZDEPTH_SHADER,
+    BatchRenderer, CameraUniform, SPRITE_INSTANCE_ATTRIBUTES, SpriteInstance, ZDEPTH_SHADER,
 };
 
 pub(super) struct Pipelines {
@@ -10,6 +13,7 @@ pub(super) struct Pipelines {
     pub(super) water: wgpu::RenderPipeline,
     pub(super) basins: wgpu::RenderPipeline,
     spray: wgpu::RenderPipeline,
+    falls: Option<Falls>,
     pub(super) airborne: wgpu::RenderPipeline,
     pub(super) shade: wgpu::RenderPipeline,
     pub(super) crown: wgpu::RenderPipeline,
@@ -25,7 +29,33 @@ pub(super) struct Pipelines {
     pub(super) mask: Option<wgpu::RenderPipeline>,
 }
 
+struct Falls {
+    pipe: wgpu::RenderPipeline,
+    instances: wgpu::Buffer,
+    bounds: Vec<LedgeBounds>,
+}
+
 impl Pipelines {
+    pub(super) fn falls_visible(&self, camera: CameraUniform) -> bool {
+        self.falls
+            .as_ref()
+            .is_some_and(|f| f.bounds.iter().any(|bounds| bounds.overlaps(camera)))
+    }
+
+    pub(super) fn waterfalls<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        if let Some(falls) = &self.falls {
+            // One draw for every ledge. Pool, runout, shoulder, feeder
+            // and flight, mist and spray. Keep in sync with vs_falls.
+            const STRIPS: u32 = 24;
+            pass.set_pipeline(&falls.pipe);
+            pass.set_vertex_buffer(0, falls.instances.slice(..));
+            pass.draw(
+                0..6 * (3 + 5 * STRIPS + 1 + 64),
+                0..falls.bounds.len() as u32,
+            );
+        }
+    }
+
     pub(super) fn spray<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, count: u32) {
         if count > 0 {
             // One uniform event per instance. The first eight quads form
@@ -76,6 +106,8 @@ fn shader_source() -> String {
             "\n",
             include_str!("splash.wgsl"),
             "\n",
+            include_str!("falls.wgsl"),
+            "\n",
             include_str!("transit.wgsl"),
             "\n",
             include_str!("haze.wgsl"),
@@ -112,6 +144,8 @@ fn terrain_and_water_validate_as_one_shader_module() {
         "fs_tide_mask",
         "vs_spray",
         "fs_spray",
+        "vs_falls",
+        "fs_falls",
         "vs_plume",
         "fs_plume",
         "fs_landscape",
@@ -138,7 +172,11 @@ fn terrain_and_water_validate_as_one_shader_module() {
     }
 }
 
-pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines {
+pub(super) fn create(
+    device: &wgpu::Device,
+    batch: &BatchRenderer,
+    ledges: &[super::field::Ledge],
+) -> Pipelines {
     let tex = |binding, view_dimension| wgpu::BindGroupLayoutEntry {
         binding,
         visibility: if matches!(binding, 1 | 3 | 6) {
@@ -219,6 +257,13 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
                 step_mode: wgpu::VertexStepMode::Instance,
                 attributes: &SPRITE_INSTANCE_ATTRIBUTES,
             })];
+            let fall_attributes =
+                wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32];
+            let falls = [Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<super::field::Ledge>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &fall_attributes,
+            })];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(layout),
@@ -227,6 +272,8 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
                     entry_point: Some(vertex),
                     buffers: if matches!(vertex, "vs_spray" | "vs_plume") {
                         &[]
+                    } else if vertex == "vs_falls" {
+                        &falls
                     } else {
                         &instances
                     },
@@ -252,6 +299,7 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
                             "fs_crown"
                                 | "fs_foliage"
                                 | "fs_spray"
+                                | "fs_falls"
                                 | "fs_plume"
                                 | "fs_timber_receiver"
                         ) {
@@ -305,6 +353,28 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
         true,
         blend,
     );
+    let falls = (!ledges.is_empty()).then(|| {
+        use wgpu::util::DeviceExt;
+        let pipe = make(
+            "Waterfall shelves and spray",
+            &pipeline_layout,
+            "vs_falls",
+            "fs_falls",
+            batch.target_format(),
+            true,
+            blend,
+        );
+        let instances = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Waterfall ledges"),
+            contents: bytemuck::cast_slice(ledges),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        Falls {
+            pipe,
+            instances,
+            bounds: ledges.iter().copied().map(LedgeBounds::project).collect(),
+        }
+    });
     let spray = make(
         "Water impact columns and spray",
         &pipeline_layout,
@@ -485,6 +555,7 @@ pub(super) fn create(device: &wgpu::Device, batch: &BatchRenderer) -> Pipelines 
         water,
         basins,
         spray,
+        falls,
         airborne,
         shade,
         crown,

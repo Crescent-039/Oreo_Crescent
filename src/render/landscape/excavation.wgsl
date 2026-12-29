@@ -40,7 +40,8 @@ fn broken_lip(rgb:vec3f, base:vec3f, p:vec2f, s:Survey, kind:u32, snow:f32, wet:
     if max(floor_cut,rim)<0.004 || kind==2u || kind==5u {return rgb;}
     let x=p+geo.drift.xy;
     let noise=sea_tex(x*0.38,0.29);
-    let grains=geo_grain(floor(x*23.49));
+    let fine=smoothstep(0.52,1.32,camera.zoom);
+    let grains=mix(vec3f(0.5),geo_grain(floor(x*23.49)),fine);
     let lip=smoothstep(0.021,0.47,rim*1.44+floor_cut*0.57)
         *(1.-smoothstep(0.27,0.84,floor_cut));
     let cut=smoothstep(0.054,0.81,floor_cut);
@@ -83,6 +84,25 @@ fn broken_lip(rgb:vec3f, base:vec3f, p:vec2f, s:Survey, kind:u32, snow:f32, wet:
     let fragments=lip*(0.36+0.43*shape);
     var col=mix(rgb,shoulder*light,fragments);
     col=mix(col,center*(0.74+0.35*noise.b+0.17*grains.x),cut*0.48);
+    // The shoulders shed aggregate onto the shallower shelf. Existing
+    // depressions control the sediment line, including overlaps between
+    // blasts. The snow, water and hot core still cover it downstream.
+    let resolve=grain_lod()*amount*geo.finish.x*(1.-s.water)*(1.-frost)*(1.-s.cover.g);
+    if resolve>0. {
+        let steep=smoothstep(0.008,0.14,1.-dot(s.material_normal,vec3f(0.,0.8660254,0.5)));
+        let spread=0.16*(noise.g-0.5)+0.09*(grains.z-0.5);
+        let level=floor_cut+spread-0.077*s.grains.z;
+        let exposed=smoothstep(0.031,0.158,floor_cut)*(1.-smoothstep(0.38,0.71,level));
+        let seam=1.-smoothstep(0.021,0.109,abs(level-0.227));
+        let face=clamp(0.85+0.33*s.cut_face+0.19*noise.b,0.5,1.26);
+        let vein=select(soil*vec3f(1.12,0.99,0.85),stone*vec3f(0.92,0.86,0.79),hard || outcrop);
+        let scarp=seam*steep*exposed*(1.-0.62*joint);
+        col=mix(col,vein*face*(1.-0.27*wet),resolve*scarp*0.48);
+        let settled=smoothstep(0.16,0.47,level)*(1.-smoothstep(0.61,0.92,level));
+        let sediment=settled*(1.-0.88*steep)*smoothstep(0.18,0.73,noise.r+0.25*s.grains.w);
+        let deposit_color=mix(center,vein,0.28+0.11*wet)*(0.80+0.24*facet-0.29*wet);
+        col=mix(col,deposit_color,resolve*sediment*(0.32+0.24*wet));
+    }
     // Contact shade protects small hollows from flattening at noon.
     return col*(1.-energy*(s.occlusion*0.33+joint*lip*0.20+cut*0.12));
 }

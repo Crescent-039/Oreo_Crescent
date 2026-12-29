@@ -396,6 +396,117 @@ fn surfaces_are_optional_bounded_and_round_trip() -> Result<()> {
 }
 
 #[test]
+fn falls_do_not_imply_a_terrain_stamp() -> Result<()> {
+    let mut spec = flat();
+    let (_, base) = generate(&spec)?;
+    spec["surface"] = json!({"scenery":[{"kind":"falls","from":[56,55],"to":[56,51]}]});
+    let (_, marked) = generate(&spec)?;
+    for key in ["terrain", "starts", "routes", "economy", "items"] {
+        assert_eq!(marked[key], base[key], "{key}");
+    }
+    spec["terrain"] = json!([{"kind":"crag","rect":[51,50,2,7]}]);
+    assert!(recipe(&spec).is_ok());
+    spec["terrain"][0]["ramps"] = json!([]);
+    assert!(recipe(&spec).is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs stock digital game data via OREO_FORGE_TEST_DATA"]
+fn crags_have_closed_ends_and_cannot_overlap_another_stamp() -> Result<()> {
+    let path =
+        PathBuf::from(std::env::var_os("OREO_FORGE_TEST_DATA").context("missing stock data")?);
+    let stock = Catalog::open(&path, "TEMPERATE")?;
+    let mut spec = flat();
+    spec["homeOre"] = json!(false);
+    spec["starts"] = json!([[36, 49], [74, 49]]);
+    let paint = |terrain: Value| -> Result<MapFile> {
+        let mut plan = spec.clone();
+        plan["terrain"] = terrain;
+        initial(&recipe(&plan)?, Some(&stock)).map(|(map, _)| map)
+    };
+    let vertical = json!({"kind":"crag","rect":[48,47,2,8]});
+    let map = paint(json!([vertical, {"kind":"crag","rect":[55,49,7,2]}]))?;
+    // Both neighbors are level zero. Only the SE foot should block wheels.
+    let grid = survey::Grid::from_map(&map, Some(&stock))?;
+    let route = |to| grid.connectivity([51, 55], to, None, &map, &stock);
+    assert_eq!(route([52, 55])?["wheelSteps"], 1);
+    assert_eq!(route([50, 55])?["wheelSteps"], Value::Null);
+    // This is the lower SE foot, one step outside both sides of the top.
+    assert!(paint(json!([vertical, {"kind":"green","rect":[50,55,1,1]}])).is_err());
+    for patch in [
+        json!({"kind":"crag","rect":[48,47,1,8]}),
+        json!({"kind":"crag","rect":[48,47,8,3]}),
+        json!({"kind":"plateau","rect":[48,47,2,8],"ramps":["W"]}),
+        json!({"kind":"plateau","rect":[48,47,12,12],"ramps":[]}),
+    ] {
+        assert!(paint(json!([patch])).is_err(), "{patch}");
+    }
+    Ok(())
+}
+
+fn check_mistwater_banks_and_summits(map: &MapFile, stock: &Catalog) -> Result<()> {
+    use vera20k_core::map::landscape::Feature;
+    let cells: BTreeMap<_, _> = map.cells.iter().map(|c| ([c.rx, c.ry], c)).collect();
+    let blocked: BTreeSet<_> = map
+        .overlays
+        .iter()
+        .map(|o| [o.rx, o.ry])
+        .chain(map.terrain_objects.iter().map(|t| [t.rx, t.ry]))
+        .collect();
+    let surface = Surface::parse(&map.ini)
+        .map_err(|e| anyhow!("surface: {e}"))?
+        .context("missing surface")?;
+    let mut spans = Vec::new();
+    for line in surface.scenery.iter().filter(|m| m.kind == Feature::Falls) {
+        let axis = usize::from(line.from[1] == line.to[1]);
+        spans.push((axis, line.cells().count()));
+        // Check every lane in the saved map, starting one cell downstream.
+        // The full receiving pool and both shore rows must remain intact.
+        for mut p in line.cells() {
+            p[axis] += 1;
+            for (land, z) in [
+                (LandType::Water, 0),
+                (LandType::Water, 0),
+                (LandType::Beach, 0),
+                (LandType::Rough, 0),
+                (LandType::Rock, 0),
+                (LandType::Rock, 4),
+                (LandType::Rock, 4),
+            ] {
+                let c = cells[&p];
+                assert_eq!((stock.terrain(c)?, c.z), ((land, 0), z), "{p:?}");
+                assert!(!blocked.contains(&p), "obstructed waterfall at {p:?}");
+                p[axis] -= 1;
+            }
+        }
+    }
+    assert_eq!(spans, [(0, 7), (0, 5), (1, 4), (1, 7)]);
+
+    // Test the four ascent orders on the saved cells, without changing
+    // which paths the generator reserves when distributing scenery.
+    let starts = start_list(map, 6)?;
+    let mut limits = Limits::default();
+    for (slot, to, height) in [
+        (0, [234, 267], 12),
+        (2, [236, 262], 12),
+        (3, [380, 355], 8),
+        (4, [109, 320], 8),
+    ] {
+        assert_eq!(cells[&to].z, height, "{to:?}");
+        limits.paths.push(PathCheck {
+            from: starts[slot],
+            to,
+            sea: false,
+            max_steps: None,
+        });
+    }
+    let report = survey::Grid::from_map(map, Some(stock))?.report(&[], &limits)?;
+    assert_eq!(report["ok"], true, "{}", report["issues"]);
+    Ok(())
+}
+
+#[test]
 #[ignore = "needs stock digital game data via OREO_FORGE_TEST_DATA"]
 fn mistwater_checks_passes_waterways_and_campaign_terrain() -> Result<()> {
     let path =
@@ -416,6 +527,13 @@ fn mistwater_checks_passes_waterways_and_campaign_terrain() -> Result<()> {
     );
     let paths = report["paths"].as_array().context("paths")?;
     assert_eq!(paths.iter().filter(|p| p["sea"] == true).count(), 2);
+    for row in [247, 307, 367] {
+        assert!(
+            paths
+                .iter()
+                .any(|p| p["from"][1] == row && p["bridgeCells"] == 17)
+        );
+    }
     for (key, min, count) in [("bridgeCells", 1, 3), ("slopeCells", 4, 9)] {
         assert_eq!(
             paths
@@ -433,6 +551,7 @@ fn mistwater_checks_passes_waterways_and_campaign_terrain() -> Result<()> {
     // Neither a road's centre line nor its shoulders can remove crops.
     let stock = Catalog::open(&path, "TEMPERATE")?;
     let map = MapFile::from_bytes(&raw)?;
+    check_mistwater_banks_and_summits(&map, &stock)?;
     let fields = map
         .cells
         .iter()

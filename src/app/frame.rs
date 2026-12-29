@@ -3061,7 +3061,6 @@ impl App {
             .as_ref()
             .and_then(|output| output.phases)
             .map(|phases| (phases, Instant::now()));
-        state.renderer.gpu.timer().end_frame(&mut encoder);
         // VERA's colour-vision filter is the last draw of every presented
         // frame, so the world, sidebar, menus, overlays and software cursor
         // are all covered. Every screenshot and capture readback above is
@@ -3071,6 +3070,8 @@ impl App {
             .renderer
             .gpu
             .encode_color_vision(&mut encoder, &output.texture);
+        // Include the final accessibility pass in the presentation budget.
+        state.renderer.gpu.timer().end_frame(&mut encoder);
         let submission = state.renderer.gpu.hand_off_frame(encoder, output);
         let presented_at = Instant::now();
         state

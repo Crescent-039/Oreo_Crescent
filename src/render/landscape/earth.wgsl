@@ -12,6 +12,7 @@ struct Survey {
     material_normal:vec3f,
     cut_face:f32,
     occlusion:f32,
+    grains:vec4f,
 };
 
 // Height here is cosmetic, in world pixels. Both slopes use map axes,
@@ -39,7 +40,89 @@ fn pit_fill(depth:f32,exposed:f32)->f32 {
             *smoothstep(0.03,0.45,level)*geo.scars.x;
 }
 
+// Surface layers and contact coordinates are independent. Only a resolved
+// close-up needs the extra atlas. Never vary cached ground by viewport size.
+fn grain_lod() -> f32 {
+    if textureNumLayers(geo_material)<=6u {return 0.;}
+    return smoothstep(0.30,0.77,geo.look.w)*smoothstep(1.,1.82,camera.zoom);
+}
+
+// Blend normal sources using continuous, projected masks. A transition
+// between grass and a rough LAT must not switch normals at a tile boundary.
+// Values are loam, rock, exposed fraction, and close-up contribution.
+fn ground_layers(kind:u32, rough:f32, edges:vec4f, close:f32) -> vec4f {
+    let dist=(edges.rga*255.-128.)/32.;
+    let trail=1.-smoothstep(0.11,0.43,edges.b);
+    let loam=max(trail*geo.sea.w,1.-smoothstep(-0.46,1.16,dist.y));
+    let stone=smoothstep(0.14,0.91,rough);
+    let apron=smoothstep(0.,0.62,dist.z)*smoothstep(0.12,0.94,dist.x);
+    let hard=kind==3u || kind==6u;
+    let solid=select(0.51+0.21*loam+0.34*stone,0.18,hard);
+    let face=select(solid,0.83,kind==2u);
+    return vec4f(loam,stone,apron*face,close);
+}
+
+// Positive height moves the point sampled by an isometric ray equally
+// along both map axes. Never shift a stamp, coastline, TMP, or depth test.
+fn grain_offset(height:f32) -> f32 {
+    return height*(0.8660254/30.)*(geo.detail.y/15.);
+}
+
+// XY slope, Z vertical world pixels, W loss of skylight and direct sun.
+// The low-cost path takes one filtered sample. A single bounded correction
+// follows the view ray on close-ups. Only recessed pixels need a sun probe.
+fn ground_grains(d:vec2f, layers:vec4f, ink:vec4f, film:vec4f, water:f32, sunlit:bool) -> vec4f {
+    let torn=geo.scars.x*saturate(ink.b*2.8+0.74*film.r+ink.a);
+    let frost=geo.climate.x*(1.-film.a);
+    let packed=saturate(0.57*ink.r+0.94*film.b+water);
+    let amplitude=layers.w*geo.finish.x*mix(layers.z,0.97,torn)
+        *(1.-packed)*(1.-0.74*frost)*(1.-0.19*geo.climate.y);
+    if amplitude<=0. {return vec4f(0.);}
+    let freq=clamp(geo.detail.y,0.67,1.64);
+    let pitch=freq*0.0523;
+    let uv=(d-geo.drift.xy)*(15.*pitch/geo.detail.y)+geo.drift.yx;
+    let lod=max(0.,log2(1.16*freq/max(camera.zoom,0.1)));
+    let texel=1./f32(textureDimensions(geo_material).x);
+    let unit=42.4264*texel/pitch;
+    var detail=textureSampleLevel(geo_material,geo_sampler,uv,6,lod);
+    let near=smoothstep(1.38,2.36,camera.zoom)*smoothstep(0.54,0.88,geo.look.w);
+    let z=clamp((detail.b*255.-128.)*(amplitude*unit/96.),-0.78,1.47);
+    let shift=z*(0.8660254/30.)*pitch;
+    if near>0. {
+        let probe=textureSampleLevel(geo_material,geo_sampler,uv+shift,6,lod);
+        detail=mix(detail,probe,near*0.78);
+    }
+    let slope=(detail.rg*255.-128.)*(amplitude/160.);
+    let h=clamp((detail.b*255.-128.)*(amplitude*unit/96.),-0.78,1.47);
+    var shade=detail.a*0.24;
+    if sunlit && near>0. && detail.a>0.12 {
+        let axis=solar_axis();
+        let length_xy=max(0.45,length(axis));
+        let ray=axis*(1.53*texel/length_xy);
+        let summit=textureSampleLevel(geo_material,geo_sampler,uv+shift-ray,6,lod).b;
+        let obstruction=(summit-detail.b)*(255./96.)-0.74/length_xy;
+        shade+=0.19*near*geo.sun.z*smoothstep(0.12,0.48,detail.a)*smoothstep(-0.19,0.61,obstruction);
+    }
+    return vec4f(slope,mix(z,h,0.64),amplitude*shade);
+}
+
+// Point lights reconstruct the same profile as the cached colour. Coarse
+// views skip the extra field reads. Surface colour already owns both taps.
 fn deposit(p:vec2f, kind:u32, ramp:u32, absolute:vec2f, d:vec2f) -> Survey {
+    var layers=vec4f(0.);
+    let close=grain_lod();
+    if close>0. && kind!=5u {
+        let dims=vec2f(textureDimensions(geo_field));
+        let uv=clamp(absolute,vec2f(0.5),dims-0.5)/dims;
+        let rough=textureSampleLevel(geo_field,geo_sampler,uv,0,0.).b;
+        let edges=textureSampleLevel(geo_field,geo_sampler,uv,1,0.);
+        layers=ground_layers(kind,rough,edges,close);
+    }
+    return survey_ground(p,kind,ramp,absolute,d,layers,false);
+}
+
+fn survey_ground(p:vec2f, kind:u32, ramp:u32, absolute:vec2f,
+                 base_uv:vec2f, layers:vec4f, sunlit:bool) -> Survey {
     var pos=p*geo.climate.w;
     let hard=kind==3u || kind==6u;
     let wall=kind==2u;
@@ -75,7 +158,7 @@ fn deposit(p:vec2f, kind:u32, ramp:u32, absolute:vec2f, d:vec2f) -> Survey {
             // A vertical cliff cannot hold a pool.
             water=select(pit_fill(ink.a,finish.a),0.,wall);
             height=mix(height,-0.52,water);
-            if sharp>0. {occlusion=lip_shadow(pos,height,crater,crater*ink.a)*(1.-water);}
+            if sunlit && sharp>0. {occlusion=lip_shadow(pos,height,crater,crater*ink.a)*(1.-water);}
             if sharp>0. && (ink.r+ink.b+ink.a)>0.001 {
                 let u=vec2f(0.82,0.);
                 let a=earth_height(geo_ink(pos+u.xy),crater)-earth_height(geo_ink(pos-u.xy),crater);
@@ -88,25 +171,37 @@ fn deposit(p:vec2f, kind:u32, ramp:u32, absolute:vec2f, d:vec2f) -> Survey {
     // should not catch small, unrelated grass bumps at the edge of the pit.
     let ray=solar_axis();
     let cut_face=clamp(dot(grad,ray)*3.2/max(length(ray),0.56),-1.,1.);
-    if sharp>0. {
-        // Seamless, prefiltered derivatives of the same four source layers,
-        // including user DDS art. No derivative of a sprite boundary.
+    var grains=vec4f(0.);
+    if sharp>0. && camera.zoom>0.29 {
+        // The second normal in each plane belongs to a different material.
+        // Soil's albedo swaps the map axes, so its gradient swaps them too.
         let scale=geo.detail.y;
         let lod=max(0.,log2(1.12*scale/max(0.1,camera.zoom)));
-        let rut=select(saturate(ink.r+ink.g*0.55),1.,kind==7u || kind==4u);
-        var detail=textureSampleLevel(geo_material,geo_sampler,d,4,lod).xy;
-        if hard || wall {
-            detail=textureSampleLevel(geo_material,geo_sampler,d*1.47,5,lod+0.4).xy;
-        } else if rut>0. {
-            let dirt=textureSampleLevel(geo_material,geo_sampler,d.yx*1.13,4,lod).wz;
-            detail=mix(detail,dirt,rut);
+        let trench=saturate(ink.r+ink.g*0.55+geo.scars.x*(ink.a+ink.b));
+        let bare=select(trench,1.,kind==7u || kind==4u);
+        let rut=max(bare,layers.x*layers.w);
+        let rock=select(layers.y*layers.w,1.,wall || hard);
+        if layers.w>0. {grains=ground_grains(base_uv,layers,ink,finish,water,sunlit);}
+        let d=base_uv+grain_offset(grains.z);
+        var detail=vec2f(128./255.);
+        if rock<1. {
+            if rut<1. {detail=textureSampleLevel(geo_material,geo_sampler,d,4,lod).xy;}
+            if rut>0. {
+                let dirt=textureSampleLevel(geo_material,geo_sampler,d.yx*1.13,4,lod).wz;
+                detail=mix(detail,dirt,rut);
+            }
+        }
+        if rock>0. {
+            let face=textureSampleLevel(geo_material,geo_sampler,d*1.47,5,lod+0.4).xy;
+            detail=mix(detail,face,rock);
         }
         if snow>0. {
             let frost=textureSampleLevel(geo_material,geo_sampler,d*0.87,5,lod).zw;
             detail=mix(detail,frost,snow*0.82*(1.-finish.a));
         }
         let strength=select(select(0.32,0.18,hard),0.54,wall);
-        grad+=(detail*2.-1.)*strength*(1.-water)*smoothstep(0.29,0.93,camera.zoom);
+        grad+=(detail*255.-128.)*(strength/127.)*(1.-water)*smoothstep(0.29,0.93,camera.zoom);
+        grad+=grains.xy;
     }
     // The smooth height field already supplies static hillside shade.
     // Only point/segment lights need the grade of the physical ramp.
@@ -128,27 +223,36 @@ fn deposit(p:vec2f, kind:u32, ramp:u32, absolute:vec2f, d:vec2f) -> Survey {
         }
     }
     let lift=((p.x-absolute.x)+(p.y-absolute.y))*15.;
-    return Survey(ink,finish,earth_normal(grad),lift+height*0.8660254,water,material_normal,cut_face,occlusion);
+    return Survey(ink,finish,earth_normal(grad),lift+(height+grains.z)*0.8660254,
+                  water,material_normal,cut_face,occlusion,grains);
 }
 
 // Broken clods have a bright upper face, an irregular chip and a short
 // contact shadow. Their locations survive a zoom change and a camera scroll.
 fn chips(col:vec3f, pos:vec2f, weight:f32, stone:vec3f, hard:bool)->vec3f {
-    if weight<0.025 || camera.zoom<0.37 {return col;}
+    let fine=smoothstep(0.34,0.92,camera.zoom);
+    if weight<0.012 || fine<=0. {return col;}
     let g=mat2x2f(vec2f(4.1,1.9),vec2f(-1.9,4.1))*pos+geo.drift.xy*9.6;
     let random=geo_grain(floor(g));
     let jitter=geo_grain(floor(g)+vec2f(4.,23.));
-    let local=fract(g)-0.5-(jitter.xy-0.5)*0.48;
+    let cell=fract(g)-0.5;
+    let local=cell-(jitter.xy-0.5)*0.48;
+    let inset=1.-smoothstep(0.404,0.50,max(abs(cell.x),abs(cell.y)));
     let size=0.054+random.y*0.158;
     let axis=normalize(vec2f(random.z-0.5,random.y-0.48)+vec2f(0.0007));
     let q=vec2f(dot(local,axis),dot(local,vec2f(-axis.y,axis.x))*(1.+0.59*jitter.z));
     let edge=max(abs(q.x)*0.96,abs(q.y)*1.12)+0.20*abs(q.x-q.y);
-    let block=1.-smoothstep(size*0.68,size+0.09,edge);
-    let shade=1.-smoothstep(size*0.48,size+0.14,length(local-vec2f(0.046,0.106)));
-    let cover=smoothstep(0.,0.11,weight)*(1.-smoothstep(weight*0.75,weight*0.75+0.21,random.x));
+    let aa=clamp(0.067/camera.zoom,0.032,0.135);
+    let block=1.-smoothstep(size-aa,size+aa,edge);
+    // Rotate the sun into the same frame as the debris pattern.
+    let ray=mat2x2f(vec2f(0.907,0.420),vec2f(-0.420,0.907))*solar_axis();
+    let sun=ray*inverseSqrt(0.43+dot(ray,ray));
+    let shade=1.-smoothstep(size*0.5,size+0.124,length(local-sun*0.116));
+    let cover=inset*fine*smoothstep(0.012,0.11,weight)*(1.-smoothstep(weight*0.75,weight*0.75+0.21,random.x));
     let clay=mix(stone,vec3f(0.46,0.308,0.175),select(0.57,0.03,hard));
-    let fresh=clay*(0.65+0.57*random.z+0.21*sign(-0.45*local.x-local.y))*(1.-0.18*geo.climate.y);
-    return mix(col*(1.-shade*cover*0.57),fresh,cover*block);
+    let facet=1.-2.*smoothstep(-aa,aa,dot(local,sun)+0.23*q.x);
+    let fresh=clay*(0.65+0.57*random.z+0.26*facet*geo.sun.z)*(1.-0.18*geo.climate.y);
+    return mix(col*(1.-shade*cover*(0.18+0.37*geo.sun.z)),fresh,cover*block);
 }
 
 fn weathered_ground(base:vec3f,s:Survey,soil:vec3f,stone:vec3f,snow_col:vec3f,kind:u32,
@@ -158,7 +262,8 @@ fn weathered_ground(base:vec3f,s:Survey,soil:vec3f,stone:vec3f,snow_col:vec3f,ki
     let gain=dot(s.material_normal,light)-dot(up,light);
     let shadow=clamp(gain,-0.58,0.23);
     let contrast=geo.finish.x;
-    let sun=1.+contrast*shadow*select(0.66,0.22,kind==2u);
+    let light_grain=clamp(0.134*s.grains.z-s.grains.w,-0.26,0.16);
+    let sun=(1.+contrast*shadow*select(0.66,0.22,kind==2u))*(1.+light_grain);
     var col=base;
     let t=s.mark;
     let film=s.cover;
@@ -176,10 +281,11 @@ fn weathered_ground(base:vec3f,s:Survey,soil:vec3f,stone:vec3f,snow_col:vec3f,ki
     let compact=mix(base*0.69,worn*(0.93-0.47*humidity),0.19+cut*0.78);
     col=mix(col,compact,saturate(t.r*1.46)*(1.-0.49*select(0.,1.,hard)));
     col=mix(col,soil*vec3f(0.56,0.51,0.46),t.r*humidity*(1.-select(0.,1.,rock))*0.60);
-    let grain2=geo_grain(floor(p*24.51)).x;
+    let resolved=smoothstep(0.47,1.36,camera.zoom);
+    let grain2=mix(0.5,geo_grain(floor(p*24.51)).x,resolved);
     // The pale, overturned lip follows the actual depression. A directional
     // reveal of subsoil breaks the silhouette on the sun-facing inside wall.
-    let grit=geo_grain(floor(p*10.65)).z;
+    let grit=mix(0.5,geo_grain(floor(p*10.65)).z,smoothstep(0.27,0.82,camera.zoom));
     let aspect=s.cut_face;
     let pit=t.a*crust;
     let wall=smoothstep(0.015,0.32,pit);

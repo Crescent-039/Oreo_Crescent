@@ -21,6 +21,7 @@ pub(crate) struct LightGrid {
     rows: usize,
     bins: Vec<Vec<[f32; 4]>>,
     models: Vec<u64>,
+    pub(crate) local_shadows: bool,
 }
 
 impl LightGrid {
@@ -33,6 +34,7 @@ impl LightGrid {
             rows,
             bins: vec![Vec::new(); columns * rows],
             models: Vec::new(),
+            local_shadows: false,
         }
     }
 
@@ -89,6 +91,7 @@ impl LightGrid {
             self.rows as f32,
         ];
         records[1][0] = tick as f32;
+        records[1][1] = f32::from(u8::from(self.local_shadows));
         for (i, bin) in self.bins.into_iter().enumerate() {
             let mask = self.models.get(i).copied().unwrap_or(0);
             records[i + 2] = [
@@ -166,6 +169,7 @@ fn scene_write(previous: &[[f32; 4]], next: &[[f32; 4]]) -> SceneWrite {
 pub(super) struct LiveData {
     pub(super) group: wgpu::BindGroup,
     pub(super) normals: wgpu::TextureView,
+    pub(super) silhouette: wgpu::TextureView,
     scene: wgpu::Texture,
     prior: Vec<[f32; 4]>,
     atlas: wgpu::TextureView,
@@ -198,11 +202,21 @@ impl LivePlane {
                     entry(0, wgpu::TextureSampleType::Float { filterable: false }),
                     entry(1, wgpu::TextureSampleType::Uint),
                     entry(2, wgpu::TextureSampleType::Uint),
+                    entry(3, wgpu::TextureSampleType::Float { filterable: false }),
                 ],
             });
         let placeholder = texture(gpu.device(), 1, 1, wgpu::TextureFormat::Rgba8Uint);
         let view = placeholder.create_view(&Default::default());
-        let data = Self::allocate(gpu, &layout, view.clone(), 1, None, view);
+        let data = Self::allocate(
+            gpu,
+            &layout,
+            view.clone(),
+            1,
+            None,
+            view,
+            texture(gpu.device(), 1, 1, wgpu::TextureFormat::R8Unorm)
+                .create_view(&Default::default()),
+        );
         Ok(Self {
             layout,
             data,
@@ -235,7 +249,15 @@ impl LivePlane {
         };
         match load() {
             Ok(atlas) => {
-                *data = Self::allocate(gpu, &self.layout, atlas, 1, Some(true), data.normals.clone());
+                *data = Self::allocate(
+                    gpu,
+                    &self.layout,
+                    atlas,
+                    1,
+                    Some(true),
+                    data.normals.clone(),
+                    data.silhouette.clone(),
+                );
                 true
             }
             Err(error) => {
@@ -286,6 +308,7 @@ impl LivePlane {
         rows: u32,
         loaded: Option<bool>,
         normals: wgpu::TextureView,
+        silhouette: wgpu::TextureView,
     ) -> LiveData {
         let scene = texture(
             gpu.device(),
@@ -293,10 +316,11 @@ impl LivePlane {
             rows,
             wgpu::TextureFormat::Rgba32Float,
         );
-        let group = Self::bind(gpu.device(), layout, &scene, &atlas, &normals);
+        let group = Self::bind(gpu.device(), layout, &scene, &atlas, &normals, &silhouette);
         LiveData {
             group,
             normals,
+            silhouette,
             scene,
             prior: Vec::new(),
             atlas,
@@ -310,6 +334,7 @@ impl LivePlane {
         scene: &wgpu::Texture,
         atlas: &wgpu::TextureView,
         normals: &wgpu::TextureView,
+        silhouette: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
         let view = scene.create_view(&Default::default());
         device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -328,6 +353,10 @@ impl LivePlane {
                     binding: 2,
                     resource: wgpu::BindingResource::TextureView(normals),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(silhouette),
+                },
             ],
         })
     }
@@ -341,17 +370,66 @@ impl LivePlane {
         {
             return;
         }
-        data.normals = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Visible model normals and lift"),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Uint,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        }).create_view(&Default::default());
-        data.group = Self::bind(device, &self.layout, &data.scene, &data.atlas, &data.normals);
+        data.normals = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("Visible model normals and lift"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Uint,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        data.group = Self::bind(
+            device,
+            &self.layout,
+            &data.scene,
+            &data.atlas,
+            &data.normals,
+            &data.silhouette,
+        );
+    }
+    // No second colour copy. This single R8 attachment is created only
+    // for a map with an admitted caster, and is cleared on each use.
+    pub(super) fn shadow_mask(
+        &mut self,
+        device: &wgpu::Device,
+        size: wgpu::Extent3d,
+    ) -> &wgpu::TextureView {
+        let data = &mut self.data;
+        if data.silhouette.texture().size() != size
+            || !data
+                .silhouette
+                .texture()
+                .usage()
+                .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+        {
+            data.silhouette = device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("Occupied VXL projection"),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::R8Unorm,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default());
+            data.group = Self::bind(
+                device,
+                &self.layout,
+                &data.scene,
+                &data.atlas,
+                &data.normals,
+                &data.silhouette,
+            );
+        }
+        &data.silhouette
     }
 
     pub(crate) fn update(
@@ -371,7 +449,15 @@ impl LivePlane {
         records.resize(rows as usize * WIDTH, [0.; 4]);
         let data = &mut self.data;
         if rows > data.scene.height() {
-            *data = Self::allocate(gpu, &self.layout, data.atlas.clone(), rows, data.loaded, data.normals.clone());
+            *data = Self::allocate(
+                gpu,
+                &self.layout,
+                data.atlas.clone(),
+                rows,
+                data.loaded,
+                data.normals.clone(),
+                data.silhouette.clone(),
+            );
         }
         // The only dynamic word in a stationary view is normally the
         // clock. Keep that texel live without re-uploading the whole grid.

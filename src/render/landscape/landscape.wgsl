@@ -16,13 +16,19 @@ struct SurfaceParams {
     sun:vec4f, // ground cast xy per height, daylight, grade contrast
     look:vec4f, // aerial perspective, hydrodynamics, transit particles, detail budget
     haze:vec4f, // valley fog, sandstorm, local lightning, heat
-    motion:vec4f, // active impulse and particle counts
+    motion:vec4f, // impulse count, particle count, live detail reduction, reserved
     impulses:array<vec4f,12>,
     puffs:array<vec4f,224>,
 };
 @group(2) @binding(1) var geo_field: texture_2d_array<f32>;
 @group(2) @binding(2) var geo_material: texture_2d_array<f32>;
 @group(2) @binding(5) var<uniform> geo: SurfaceParams;
+
+// The CPU uses the same capped budget to size the reflection target.
+// The static ground deliberately reads the authored geo.look.w instead.
+fn live_budget()->f32 {
+    return min(geo.look.w, 1.0-geo.motion.z);
+}
 
 // Live secondary details only. Do not drive the cached ground, season,
 // depth, footprint or foliage visibility with a viewport-dependent value.
@@ -31,7 +37,8 @@ fn view_detail()->f32 {
     let pixels=camera.screen_size.x*camera.screen_size.y;
     let load=smoothstep(2304000.,8294400.,pixels);
     let reach=smoothstep(0.27,0.91,camera.zoom);
-    return saturate(geo.look.w-0.27*load*(1.-smoothstep(0.81,1.,geo.look.w)))*reach;
+    let budget=live_budget();
+    return saturate(budget-0.27*load*(1.-smoothstep(0.81,1.,budget)))*reach;
 }
 
 fn geo_grain(grid:vec2f) -> vec3f {
@@ -50,6 +57,27 @@ fn geo_pebbles(col:vec3f, p:vec2f, weight:f32) -> vec3f {
     let shape=(1.0-smoothstep(size-0.055,size+0.07,d))*select(0.0,1.0,h.x<weight);
     let shade=0.90+0.52*h.z-2.2*(q.x+q.y);
     return mix(col,col*vec3f(0.87,0.87,0.89)*shade,shape*0.86);
+}
+
+// A single interpolated horizon read. The baked sectors are in the
+// unprojected map grid, so a cliff can shade a valley, not itself.
+fn valley_exposure(sectors:vec4f)->vec3f{
+    let arc=geo.scars.zw;
+    let angle=clamp(arc.x/max(0.01,length(arc)),-0.924,0.924);
+    let left=mix(sectors.x,sectors.y,smoothstep(-0.924,-0.383,angle));
+    let right=mix(sectors.z,sectors.w,smoothstep(0.383,0.924,angle));
+    let horizon=mix(left,right,smoothstep(-0.383,0.383,angle));
+    let indirect=0.25*dot(sectors,vec4f(1.));
+    let direct=smoothstep(0.69,1.28,horizon*(1.+0.54*length(arc)));
+    let shade=0.146*indirect+(0.068+0.255*geo.sun.z)*direct;
+    return vec3f(1.)-vec3f(1.,0.938,0.787)*shade;
+}
+
+fn valley_light(loc:vec2f)->vec3f{
+    if textureNumLayers(geo_field)<6u {return vec3f(1.);}
+    let uv=loc/vec2f(textureDimensions(geo_field));
+    let sector=textureSampleLevel(geo_field,geo_sampler,uv,5,0.);
+    return valley_exposure(sector);
 }
 
 fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
@@ -86,7 +114,12 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     // Low-frequency, periodic displacement shared by all four layers.
     let warp=material_warp(absolute);
     let q=absolute+warp*(0.79*geo.detail.z);
-    let d=q*(scale/15.0)+seed;
+    let close=grain_lod();
+    var layers=vec4f(0.);
+    if close>0. && kind!=5u {layers=ground_layers(kind,substrate,edges,close);}
+    let uv=q*(scale/15.0)+seed;
+    let survey=survey_ground(p,kind,(input.fx_flags>>24u)&31u,absolute,uv,layers,true);
+    let d=uv+grain_offset(survey.grains.z);
     let lod=max(0.0,log2(1.12*scale/max(0.1,camera.zoom)));
     let grass=textureSampleLevel(geo_material,geo_sampler,d,0,lod);
     let soil=textureSampleLevel(geo_material,geo_sampler,d.yx*1.13,1,lod);
@@ -162,7 +195,11 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
         albedo=mix(albedo,molten,lava_weight*(1.0-smoothstep(opening-0.09,opening+0.12,crack)));
     }
     let gravel=geo.detail.w*(0.12+0.62*substrate+0.34*paths+0.39*beach+0.23*slope);
-    albedo=geo_pebbles(albedo,absolute*scale+seed,gravel*(1.0-0.5*snow));
+    if kind==5u {
+        albedo=geo_pebbles(albedo,absolute*scale+seed,gravel*(1.0-0.5*snow));
+    } else {
+        albedo=land_gravel(albedo,absolute*scale+seed,gravel*(1.0-0.5*snow),close);
+    }
 
     let luma=dot(art,vec3f(0.28,0.57,0.15));
     // Repaint the exposed rock and retain the authored shadows on
@@ -211,6 +248,10 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     let flow_masks=vec4f(0.5+dot(rise,vec2f(0.137,0.044)),shape.gb,saturate(bend*0.62));
     albedo=biotope(albedo,kind,absolute,art,terrain_masks,edges,flow_masks,grass,soil,stone,snow_albedo,
         warp,vec4f(rain,snow,coast,background),vec4f(paths,rock_mask,soil_mask,scattered));
+    if close>0. && abs(signed.y)<0.86 && (kind==1u || kind==3u || kind==6u || kind==7u) {
+        let shoulder=close*geo.finish.x*geo.sea.w*(1.-snow)*smoothstep(0.13,0.68,coast);
+        albedo=road_margin(albedo,art,kind,soil,stone,signed.y,rain,shoulder,survey.grains);
+    }
     if kind!=3u && kind!=6u && kind!=5u {
         // Fade on both sides of a protected strip before a hard class
         // transition. The closest retained native pixels still meet.
@@ -230,7 +271,6 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     }
     albedo=hillside(albedo,rise,bend,absolute,kind,snow,soil,stone,warp,lod);
 
-    let survey=deposit(p,kind,(input.fx_flags>>24u)&31u,absolute,d);
     albedo=substrate_response(albedo,survey,kind,absolute,rain,snow,
         vec4f(loam,granite,puddles,flow_masks.a),vec3f(grass.a,soil.a,stone.a),rise);
     albedo=weathered_ground(albedo,survey,soil.rgb,stone.rgb,snow_albedo,kind,p,snow,rain,speck);
@@ -238,6 +278,7 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     if decoration!=0u {
         albedo=site_detail(albedo,decoration,p-input.map_cell,input.map_cell,warp.x,rain,snow,stone.rgb);
     }
+    albedo*=valley_light(p);
     return mix(art,saturate(albedo),geo.detail.x);
 }
 

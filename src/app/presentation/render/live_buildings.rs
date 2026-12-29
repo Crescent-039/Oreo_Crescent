@@ -9,6 +9,7 @@ pub(super) fn begin(
     renderer: &mut RendererState,
     match_state: &SimHost,
     presentation: &crate::app::presentation::state::MatchPresentationState,
+    tactical: [u32; 4],
 ) {
     if let Some(effects) = renderer.reshade.as_mut() {
         let sunlight = presentation
@@ -25,6 +26,15 @@ pub(super) fn begin(
         .and_then(|fx| fx.map_sun())
         .map(|[x, y, _, power]| [x * power, y * power]);
     renderer.unit_frame.models().borrow_mut().map_cast = cast;
+    if let Some(atlas) = presentation.unit_atlas.as_ref() {
+        let direction = renderer
+            .reshade
+            .as_ref()
+            .and_then(|fx| fx.map_sun())
+            .map(|[x, y, _, _]| [x, y]);
+        let camera = renderer.batch_renderer.camera_uniform();
+        atlas.projected_shadows().begin(direction, camera, tactical);
+    }
 }
 
 pub(super) fn update(
@@ -55,7 +65,20 @@ pub(super) fn update(
         let world_size = camera.screen_size.map(|pixels| pixels / camera.zoom);
         let mut grid = crate::render::live_light::LightGrid::new(camera.camera_pos, world_size);
         if let Some([sx, sy, light, power]) = effects.map_sun() {
-            planned_objects.project_voxels(&mut grid, [sx, 0.8660254 + sy * 0.5], light, power);
+            // The additive lighting pass owns local occlusion. Blocking an
+            // explosion must never darken the unlit scene beneath it.
+            grid.local_shadows = have_sources && effects.indexed_bloom_enabled();
+            let mut casters = presentation
+                .unit_atlas
+                .as_ref()
+                .map(|atlas| atlas.projected_shadows());
+            planned_objects.project_voxels(
+                &mut grid,
+                [sx, 0.8660254 + sy * 0.5],
+                light,
+                power,
+                casters.as_deref_mut(),
+            );
         }
         let mut active = crate::util::lookup_hash::LookupSet::default();
         let mut tick = 0;

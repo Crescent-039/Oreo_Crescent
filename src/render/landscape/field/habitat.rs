@@ -100,7 +100,7 @@ pub(super) fn extend(
     let eddies = flow
         .as_mut()
         .filter(|_| style.water_motion != 0)
-        .map(|f| eddies::bend(cells, w, f, style));
+        .map(|f| eddies::bend(cells, w, coast, f, style));
     let n = cells.len();
     let greenery = style.forest != 0 || style.understory != 0;
     let mut sites_map = vec![stands::Site::default(); n];

@@ -30,7 +30,7 @@ fn readable(color: &TextureView, depth: &TextureView) -> bool {
 
 impl Landscape {
     fn scale(&self) -> u32 {
-        if self.style.reflections >= 50 && self.style.detail_budget >= 43 {
+        if self.style.reflections >= 50 && self.style.detail_budget.min(self.applied_cap) >= 43 {
             2
         } else {
             4
@@ -185,6 +185,7 @@ impl Landscape {
     pub(crate) fn finish_world(
         &self,
         encoder: &mut wgpu::CommandEncoder,
+        timing: &crate::render::gpu_timer::GpuTimer,
         color: &TextureView,
         depth: &TextureView,
         batch: &BatchRenderer,
@@ -201,6 +202,9 @@ impl Landscape {
         if !reflect && !self.passes.light && !self.passes.precipitation {
             return;
         }
+        // This region includes reflection rays and their composite. Do not
+        // mark an empty region on a clear, dry frame with no sky work.
+        timing.phase(encoder, crate::render::gpu_timer::Phase::Air);
         let mut cached = self.mirror.cached.lock().unwrap_or_else(|e| e.into_inner());
         let bind = |pass: &mut wgpu::RenderPass<'_>| {
             pass.set_bind_group(0, batch.camera_bind_group(), &[]);

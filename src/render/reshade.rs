@@ -710,6 +710,20 @@ impl Effects {
         self.solar_lighting() || (emitting && self.indexed_bloom_enabled())
     }
 
+    // Availability of a compiled pipeline alone does not mean that it
+    // contributes a timing interval. Match the battlefield filter chain.
+    pub(crate) fn has_battlefield_passes(&self, lasers: bool, emitting: bool) -> bool {
+        (lasers && self.enabled(Stage::Laser))
+            || self.needs_model_surfaces(emitting)
+            || self.enabled(Stage::Custom)
+            || self.snow_visible()
+            || (self.tuning.cloud > 0. && self.enabled(Stage::Cloud))
+            || self
+                .qgr
+                .as_ref()
+                .is_some_and(|qgr| qgr.active(self.tuning, emitting))
+    }
+
     pub(crate) fn visual_normals(&self) -> &wgpu::TextureView {
         &self.live.data.normals
     }
@@ -883,16 +897,20 @@ impl Effects {
                 depth,
                 viewport,
                 surfaces,
-                // A pure solar frame can read the cheaper elevation plane.
-                // Retain per-pixel relief for bloom and custom receivers.
-                terrain.filter(|_| {
-                    self.live_lighting() || (!emitters.is_empty() && self.indexed_bloom_enabled())
+                // A solar-only frame needs canopy coverage, not a second
+                // material pass over all ground. Never change crown
+                // occlusion when a flash appears or vanishes.
+                terrain.and_then(|mut terrain| {
+                    terrain.foliage_only = !(self.live_lighting()
+                        || (!emitters.is_empty() && self.indexed_bloom_enabled()));
+                    (!terrain.foliage_only || self.sunlight.current.is_some()).then_some(terrain)
                 }),
             );
         }
         if let (Some(args), Some(mask)) = (self.sunlight.current, water) {
             let mut quad = custom_quad(viewport);
             quad.args = args;
+            quad.params[0] = if self.sunlight.silhouettes { 1. } else { 0. };
             self.encode(
                 Stage::Sunlight,
                 gpu,
@@ -1241,11 +1259,19 @@ mod tests {
         let batch = BatchRenderer::new(&gpu);
         let mut fx = Effects::load_for_developer(&gpu, &batch, Some(dir.path())).unwrap();
         fx.tuning.bloom = 0.;
+        fx.tuning.cloud = 0.;
+        fx.tuning.snow_density = 0.;
         fx.load_wgsl(&gpu, dir.path(), name).unwrap();
+        assert!(fx.has_battlefield_passes(false, false));
         assert!(fx.needs_model_surfaces(false));
         fx.disable_wgsl();
         assert!(!fx.needs_model_surfaces(false));
         assert!(!fx.needs_model_surfaces(true));
+        assert!(!fx.has_battlefield_passes(false, false));
+        assert!(!fx.has_battlefield_passes(false, true));
+        fx.tuning.bloom = 1.;
+        assert!(!fx.has_battlefield_passes(false, false));
+        assert!(fx.has_battlefield_passes(false, true));
     }
 
     #[test]
@@ -1485,6 +1511,8 @@ mod tests {
                     include_str!("reshade_filter.wgsl"),
                     "\n",
                     include_str!("building_receiver.wgsl"),
+                    "\n",
+                    include_str!("column_trace.wgsl"),
                     "\n",
                     include_str!("beam_illumination.wgsl"),
                     "\n",

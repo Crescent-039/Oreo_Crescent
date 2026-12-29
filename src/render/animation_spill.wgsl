@@ -54,7 +54,8 @@ fn IndexedNeoBloom(input: VeraPixel) -> @location(0) vec4f {
             // Let the edge glow wrap around, without washing out a wall
             // facing away from the visible source.
             transmission = mix(.36, 1., smoothstep(0., .65, facing));
-            let light = spill * (7.5 / (1. + 5. * power));
+            let passage=flash_transmission(world,height);
+            let light = spill * (7.5 / (1. + 5. * power))*passage;
             let diffuse = select(.28 + 1.65 * facing, .09 + 2.3 * facing, code != 0u);
             bounce += light * diffuse * (.12 + scene.rgb) * select(1.,.48,earth);
         }

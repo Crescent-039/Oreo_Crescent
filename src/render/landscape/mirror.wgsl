@@ -35,7 +35,7 @@ fn fs_mirror_record(input:SkyVertex)->@location(0) vec4f{
     // Cross the vertical mirror ray with the stored native Z of the
     // already-composed SHP/VXL meshes. Weight high-contrast hulls near
     // the water. Stop reading at the first opaque curtain of shroud.
-    let count=i32(round(mix(11.,18.,smoothstep(0.1,0.71,geo.look.w))));
+    let count=i32(round(mix(11.,18.,smoothstep(0.1,0.71,live_budget()))));
     for(var k=1;k<=count;k++){
         let step=f32(k)*18./f32(count);
         let d=step*3.+step*step*0.28;
@@ -88,7 +88,7 @@ fn fs_mirror_record(input:SkyVertex)->@location(0) vec4f{
 
 fn hull_scene(p:vec2i)->vec3f{
     let dims=vec2f(textureDimensions(mirror_color));
-    let scale=select(4.,2.,geo.sea.y>=0.5 && geo.look.w>=0.425);
+    let scale=select(4.,2.,geo.sea.y>=0.5 && live_budget()>=0.425);
     let uv=(vec2f(p)+0.5)/ceil(dims/scale);
     if scale<3. {
         return textureSampleLevel(mirror_color,geo_sampler,uv,0.).rgb;
@@ -111,7 +111,7 @@ fn fs_hull_plate(input:SkyVertex)->@location(0) vec4f{
         // The lower resolution plate filters a 2x2 or 4x4 source
         // footprint. Stop before this footprint crosses fog or wraps
         // around the repeating landscape sampler at a screen edge.
-        let r=select(2.,1.,geo.sea.y>=0.5 && geo.look.w>=0.425);
+        let r=select(2.,1.,geo.sea.y>=0.5 && live_budget()>=0.425);
         let lo=input.uv*dims-r;
         let hi=input.uv*dims+r;
         if any(lo<vec2f(0.)) || any(hi>dims) {return vec4f(0.);}
@@ -190,11 +190,17 @@ fn fs_reflection(input:VertexOutput)->FragOutput{
         let xy=vec2f(pos.x-pos.y,pos.x+pos.y);
         let broad=sea_tex(xy*vec2f(0.043,0.109)+geo.drift.xy+vec2f(t*0.009,t*0.043),0.);
         let channel=river_sample(pos,cell);
-        let flow=channel.xy;
+        let deep=bank_depth(b);
+        let flow=surface_velocity(channel,deep);
+        let speed=length(flow);
+        let ice=winter_edge(b,deep,speed,channel.z*motion_quality(),!hard);
         let scatter=motion_quality()*saturate(0.61*channel.z+0.23*geo.air.y+0.32*geo.air.x);
-        attenuation*=1.-0.49*winter_edge(b,bank_depth(b))-0.54*scatter;
+        // A slow eddy carries a compact image. Fast riffles break bright
+        // reflections into short facets before the wake and hull masks.
+        let broken=smoothstep(0.36,0.89,speed)*motion_quality();
+        attenuation*=1.-0.49*ice-0.54*scatter-0.13*broken;
         let drift=vec2f(flow.x-flow.y,flow.x+flow.y);
-        let shear=(broad.g-0.5)*drift*vec2f(6.,3.);
+        let shear=(broad.g-0.5)*drift*vec2f(6.,3.)*(1.+1.32*broken);
         let surface=(broad.rg-0.5)*vec2f(7.,9.)+shear;
         displacement+=detail*(surface-0.29*displacement)+scatter*(g.rg-0.5)*vec2f(11.,6.);
         facet=saturate(0.5+dot(broad.rg-0.5,vec2f(-0.52,0.81))+0.48*(g.g-0.5));
@@ -224,7 +230,7 @@ fn fs_reflection(input:VertexOutput)->FragOutput{
     let filter_color=vec3f(0.63,0.82,0.87)+detail*facet*vec3f(0.14,0.08,0.077);
     let tint=filter_color*color.rgb/color.a;
     let fade=select(smoothstep(0.,0.63,-line),0.81,hard);
-    let weight=geo.sea.y*geo.detail.x*0.69*fade*(1.-0.32*geo.air.x)*attenuation;
+    let weight=geo.sea.y*geo.detail.x*0.69*fade*(1.-0.32*geo.air.x)*saturate(attenuation);
     var result:FragOutput;
     result.color=vec4f(tint,weight*color.a);
     result.depth=tile_depth(input);

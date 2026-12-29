@@ -47,7 +47,10 @@ fn talus_chips(base:vec3f, world:vec2f, rock:vec3f, density:f32, fine:f32) -> ve
     let aa=0.047/max(0.45,camera.zoom);
     let cap=1.-smoothstep(r-aa,r+aa,d);
     let edge=1.-smoothstep(r,r+0.096,d);
-    let facet=1.28-0.58*smoothstep(-0.019,0.073,v.x*0.53+v.y)
+    let axis=geo.scars.zw;
+    let sun=axis*inverseSqrt(0.52+dot(axis,axis));
+    let light=mix(v.x*0.53+v.y,dot(v,sun),grain_lod());
+    let facet=1.28-0.58*smoothstep(-0.019,0.073,light)
                   +0.21*smoothstep(-0.12,0.05,v.x-v.y);
     let rubble=mix(base*(1.-edge*0.43),rock*facet,cap);
     return mix(base,rubble,fine*chance);
@@ -100,6 +103,18 @@ fn rock_exposure(base:vec3f, p:vec2f, world:vec2f, art:vec3f, terrain:vec4f, sha
     let drainage=max(bank,max(steep*0.34,fan));
     let grooves=erosion*drainage*(1.-snow)*smoothstep(0.23,0.78,slab.b+0.4*toe);
     color*=1.-grooves*(channel*(0.18+0.23*rain)+joint*0.13);
+    // Recess the wet joint between two strata and break the upper
+    // shelf into sun-facing flakes. Keep the original TMP silhouette.
+    let close=grain_lod()*relief*bank*(1.-snow);
+    if close>0. {
+        let axis=geo.scars.zw;
+        let facing=dot(axis,vec2f(0.31,0.87))*inverseSqrt(0.51+dot(axis,axis));
+        let offset=fract(phase+0.19)-0.5;
+        let split=smoothstep(0.13,0.73,slab.g+0.45*(stone.a-0.5));
+        let bevel=shelf*clamp(-offset*14.,-1.,1.)*facing;
+        let cavity=joint*(0.51+0.49*bed)+channel*bed*rain*erosion;
+        color*=1.+close*(0.29*bevel*geo.sun.z*split-0.18*cavity);
+    }
     let silt=1.-smoothstep(0.02,0.15,abs(run-0.155));
     color=mix(color,soil.rgb*(1.12-0.48*rain),silt*grooves*(0.14+0.37*fan));
     let ledges=saturate(crest*1.16+(shelf*0.52+0.45*joint*rain)*soil.a);

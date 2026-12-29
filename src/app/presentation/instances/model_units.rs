@@ -170,6 +170,7 @@ pub(crate) fn begin_model_frame(state: &mut AppState, camera_zoom: f32) {
 }
 
 /// The pose the unit's draw resolved for its voxel parts.
+#[derive(Clone, Copy)]
 pub(super) struct ModelUnitPose {
     /// The locomotor arm of a posed body (crash, flight pitch and roll,
     /// rocket pitch, ground rocking), if it is posed.

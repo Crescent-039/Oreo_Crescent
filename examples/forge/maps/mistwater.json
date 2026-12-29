@@ -41,7 +41,7 @@
     "cliffs": 7,
     "baseRadius": 15,
     "trees": 0,
-    "rocks": 82,
+    "rocks": 81,
     "spacing": 2,
     "river": {
       "bend": 21,
@@ -1042,6 +1042,42 @@
           "lanes": 3,
           "shift": 0
         }
+      ]
+    },
+    {
+      "kind": "crag",
+      "rect": [
+        151,
+        202,
+        2,
+        9
+      ]
+    },
+    {
+      "kind": "crag",
+      "rect": [
+        381,
+        446,
+        2,
+        7
+      ]
+    },
+    {
+      "kind": "crag",
+      "rect": [
+        216,
+        420,
+        6,
+        2
+      ]
+    },
+    {
+      "kind": "crag",
+      "rect": [
+        323,
+        123,
+        9,
+        2
       ]
     }
   ],

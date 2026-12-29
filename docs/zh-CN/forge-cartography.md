@@ -106,7 +106,7 @@ with connect(studio, data, project) as call:
 | --- | --- |
 | `removeTrees` | 矩形数组，如 `[[50,88,1,1]]`。只清除 `TREE01` 至 `TREE25` |
 | `removeOre` | 矩形数组，只清除矿石和宝石覆盖层。清理矩形必须完全位于区域内，每层最多 64 个 |
-| `terrain` | 最多 128 个 v1 地形操作。包括 `water`、`green`、`rough`、`sand`、`pave`、`hill`、`plateau`、`template` |
+| `terrain` | 最多 128 个 v1 地形操作。包括 `water`、`green`、`rough`、`sand`、`pave`、`hill`、`plateau`、`crag`、`massif`、`template` |
 | `roads` | 最多 128 条 v1 直线道路。使用 `from`、`to`，跨越一条水道时加 `bridge=true` |
 | `relocate` | 最多 256 个对象。用 `kind`、`type`、`from`、`to` 唯一匹配。保留原行的属主、任务、触发器、队伍和扩展列。禁止交换或重叠搬移 |
 | `objects` | 最多 512 个 v1 对象。类别包括 `building`、`unit`、`infantry`、`aircraft`、`ship`、`shipyard`、`tree`。使用已登记的原版类型，不支持 `transferToSlot` 和自定义 `footprint`。树只支持标准树种，移动树可组合清理与重植 |

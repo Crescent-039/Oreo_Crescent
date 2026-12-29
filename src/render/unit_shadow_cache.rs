@@ -53,8 +53,9 @@ impl UnitAtlas {
         stamp: impl FnOnce(&mut [u8]) -> bool,
     ) -> bool {
         if self
-            .shadow_masks
+            .shadows
             .borrow()
+            .composed
             .get(key)
             .is_some_and(|(filled, _)| *filled == flushes)
         {
@@ -72,8 +73,9 @@ impl UnitAtlas {
         self.resident
             .borrow_mut()
             .restage(&entry, sprite.palette_indices.clone());
-        self.shadow_masks
+        self.shadows
             .borrow_mut()
+            .composed
             .insert(key.clone(), (flushes, sprite.palette_indices));
         true
     }
@@ -81,8 +83,8 @@ impl UnitAtlas {
     /// The pool bytes `key`'s shadow image takes: its composed mask when one
     /// was retained, else its template.
     pub(crate) fn shadow_pool_bytes(&self, key: &UnitSpriteKey) -> Option<u32> {
-        let masks = self.shadow_masks.borrow();
-        let Some((_, mask)) = masks.get(key) else {
+        let shadows = self.shadows.borrow();
+        let Some((_, mask)) = shadows.composed.get(key) else {
             return self.pool_bytes(key);
         };
         let entry = self.get(key)?;

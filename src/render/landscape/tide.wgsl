@@ -86,6 +86,7 @@ fn bank_color(base:vec3f,soil:vec3f,rock:vec3f,p:vec2f,b:vec4f,biome:u32,snow:f3
         let minerals=mix(gravel,fine,deposit)*(1.-0.39*damp);
         let exposed=mix(bank,minerals,0.48-0.21*snow);
         bank=mix(bank,exposed*(1.-0.22*strand),geo.finish.w);
+        bank=strand_stones(bank,p,b,damp);
     }
     let snow_cover=snow*smoothstep(-0.36,0.76,b.x);
     return mix(base,bank,coverage*(1.0-snow_cover));
@@ -164,10 +165,10 @@ fn moving_water(p:vec2f, b:vec4f, line:f32, cell:vec2f, sight:bool, soft_bank:bo
     let wind_speed=0.70+0.43*open+0.49*geo.climate.y+geo.plants.z*0.28+geo.air.x*0.61;
     var current=vec4f(0.5);
     let river=river_sample(p,cell);
-    let flow=river.xy;
+    let flow=surface_velocity(river,deep);
     let wake_energy=river.z*motion_quality();
     let silt=river_silt(deep,b);
-    let ice=winter_edge(b,deep);
+    let ice=winter_edge(b,deep,length(flow),wake_energy,soft_bank);
     if geo.sea.x!=0. {current=river_swirl(p,t,flow);}
     let grad=((swell.rg-0.5)*0.62+(gust.rg-0.5)*0.47+(crosswind.rg-0.5)*0.31
         +(current.rg-0.5)*0.72*abs(geo.sea.x))*wind_speed;
@@ -179,8 +180,8 @@ fn moving_water(p:vec2f, b:vec4f, line:f32, cell:vec2f, sight:bool, soft_bank:bo
     let ripples=sea_tex(xy*vec2f(0.028,0.061)+0.21*swell.bb+vec2f(-t*0.007,t*0.018),0.35);
     let shafts=0.3+0.7*smoothstep(0.34,0.72,ripples.b);
     let pocket=sea_tex(p/49.0-geo.drift.yx,0.0).b;
-    let shallow=mix(vec3f(0.27,0.51,0.45),vec3f(0.20,0.50,0.50),open);
-    let channel=mix(vec3f(0.107,0.289,0.277),vec3f(0.046,0.13,0.216),open);
+    let shallow=river_shallow();
+    let channel=river_channel();
     let pool=vec3f(0.088,0.139,0.116)*(pocket-0.49)+vec3f(0.026,0.047,0.039)*(b.y-0.5);
     var col=mix(shallow,channel,deep)+pool;
     if geo.climate.z==1.0 {col=mix(col,col.bgr*vec3f(0.43,0.98,1.38)+vec3f(0.03,0.04,0.16),0.43);}
@@ -214,6 +215,8 @@ fn moving_water(p:vec2f, b:vec4f, line:f32, cell:vec2f, sight:bool, soft_bank:bo
             let gravel=geo_pebbles(floor_color,bed*0.56,0.42+0.33*geo.detail.w);
             let settled=mix(gravel,fine,deposit*(1.-0.59*coverage_reef));
             floor_color=mix(floor_color,settled,0.72*detail);
+            let stable=mix(p,bed,smoothstep(0.035,0.48,deep));
+            floor_color=strand_stones(floor_color,stable,b,1.);
         }
         if geo.sea.z>0. {
             let sway=vec2f(0.057*sin(t*1.64+p.y*5.),0.045*cos(t+p.x*7.));
@@ -268,6 +271,9 @@ fn moving_water(p:vec2f, b:vec4f, line:f32, cell:vec2f, sight:bool, soft_bank:bo
         let return_wash=(0.74*lip+0.37*lace*wash)*froth*(0.47+0.62*broken);
         col=mix(col,vec3f(0.79,0.93,0.90),detail*return_wash);
         col=river_rocks(col,p,b,deep,flow,crosswind);
+        if geo.sea.z>0. && sight {
+            col=river_lilies(col,p,b,line,flow,wake_energy);
+        }
     }
     if geo.air.y>0.0 {col+=rain_rings(p,t)*vec3f(0.21,0.28,0.33);}
     if soft_bank {col=river_ice(col,p,b,flow,ice,t);}
@@ -319,9 +325,22 @@ fn fs_tide(input:VertexOutput) -> FragOutput {
         b.x=min(b.x,-max(0.15,foot+0.36*max(b.x,0.0)));
     }
     let line=select(swash_line(b),b.x,hard_bank);
-    if line>=0.095 {discard;}
+    let exposed=line>=0.095;
+    if exposed && (hard_bank || geo.finish.w<=0. || line>=0.57) {discard;}
+    // Both sides of the wet edge share the ground's physical horizon.
     let cell=input.map_cell+geo_footprint(input.diamond,(input.fx_flags>>24u)&31u);
-    let rgb=moving_water(pos,b,line,cell,sight>=127u,!hard_bank);
+    let light=valley_light(cell);
+    if exposed {
+        // A receding wave leaves a dark, reflective film on the exposed
+        // strand. Use the live pass so the cached beach never holds time.
+        let wet=(1.-smoothstep(0.16,0.57,line))*smoothstep(0.095,0.18,line);
+        let sparkle=sea_tex(pos*0.163+vec2f(0.021,-0.066)*geo.drift.z,0.78);
+        let flake=smoothstep(0.51,0.81,sparkle.r*0.45+sparkle.b*0.33+0.39*b.w);
+        let film=mix(vec3f(0.112,0.197,0.163),vec3f(0.57,0.731,0.751),flake*geo.sun.z);
+        let alpha=geo.detail.x*geo.finish.w*wet*(0.18+0.18*flake)*(1.-geo.climate.x*0.74);
+        return FragOutput(vec4f(lit_terrain(input,vec4f(film*light,1.)),alpha),tile_depth(input));
+    }
+    let rgb=moving_water(pos,b,line,cell,sight>=127u,!hard_bank)*light;
     let weight=1.0-smoothstep(-0.22,0.095,line);
     let depth=tile_depth(input);
     var result:FragOutput;

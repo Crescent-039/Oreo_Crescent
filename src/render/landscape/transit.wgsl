@@ -36,7 +36,7 @@ fn vs_plume(@builtin(vertex_index) idx:u32,@builtin(instance_index) slot:u32)->W
     let wheel=heading.z>0.5 && !down;
     let kind=idx/6u;
     let haze=kind<4u;
-    if !haze && (camera.zoom<0.51 || geo.look.w<0.20 || (wheel && kind>=10u)) {return v;}
+    if !haze && (camera.zoom<0.51 || live_budget()<0.25 || (wheel && kind>=10u)) {return v;}
     let at=origin.xy;
     let foot=splash_world(vec4f(at,0.,origin.z));
     let grain=geo_grain(floor(at*317.)+vec2f(f32(kind)*83.,f32(kind)*11.+179.));

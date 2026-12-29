@@ -71,7 +71,7 @@ struct Model {
     half_sizes: [f32; 2],
 }
 
-fn limb_matrix(
+pub(super) fn limb_matrix(
     draw_matrix: Mat4,
     hva_raw: Option<&[f32; 12]>,
     hva_scale: f32,
