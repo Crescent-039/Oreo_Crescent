@@ -116,6 +116,11 @@ impl Slot {
             return Ok(());
         };
         profile.interrupted(c)?;
+        // The installer may have replaced the package between mounting it
+        // and acquiring write.lock. Re-check only on the actual write path.
+        if let Some(pkg) = &ws.package {
+            pkg.verify_unchanged(&ws.root)?;
+        }
         let mut slot = Self::open(ws, c, name)?;
         ensure!(slot.before.is_none(), "slot was already migrated");
         slot.profile = profile;
@@ -126,8 +131,14 @@ impl Slot {
         let Some(dir) = directory(ws, c, name, false)? else {
             return Ok(false);
         };
-        Ok(read(&dir.join("archive.json"))?
-            .is_some_and(|bytes| decode(c, name, Some(&bytes)).is_ok()))
+        let Some(bytes) = read(&dir.join("archive.json"))? else {
+            return Ok(false);
+        };
+        // During verification, distinguish a missing backup from one that
+        // this edition cannot restore. The library must not strand a backup.
+        let profile = decode(c, name, Some(&bytes))?;
+        ensure!(!profile.running(), "无效的备份");
+        Ok(true)
     }
 
     pub(super) fn archive(&mut self, c: &Campaign, name: &str, restore: bool) -> Result<()> {

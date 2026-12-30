@@ -117,6 +117,8 @@ pub(crate) fn request(game: &Path, name: &str, p: &Value) -> Result<Value> {
                 !Slot::query(&ws, &c, name)?.running(),
                 "战役进行中，暂时不能更新"
             );
+            Slot::has_archive(&ws, &c, name)
+                .with_context(|| format!("新版无法恢复档位 {name} 的备份，未替换战役"))?;
         }
         return Ok(metadata(&c, &revision));
     }
