@@ -10,17 +10,15 @@ from __future__ import annotations
 
 import argparse
 import base64
-import contextlib
 import hashlib
 import itertools
 import json
 from pathlib import Path
 import shutil
 import struct
-import tempfile
 
 from .crossing import check_mute
-from .emerald import SPANS, checks as valley_checks, new_project, publish, save, verify_case
+from .emerald import SPANS, checks as valley_checks, new_project, playable_project, publish, save, verify_case
 from .workflow import ROOT, connect, hashes, plan, require
 
 
@@ -354,22 +352,6 @@ end
     return rows
 
 
-@contextlib.contextmanager
-def test_project(source, game):
-    if not game:
-        yield source
-        return
-    # Studio accepts graphics only for a project inside the client's Mods.
-    # Its own play folders hold isolated profiles; the game never moves.
-    check_mute(game.parent)
-    mods = game.parent / "Mods"
-    require(mods.resolve(strict=True) == mods and mods.is_dir(), "Use a local test Mods folder")
-    with tempfile.TemporaryDirectory(prefix="MistwaterCheck-", dir=mods) as tmp:
-        project = Path(tmp)
-        shutil.copytree(source, project, dirs_exist_ok=True)
-        yield project
-
-
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     for arg in ("studio", "data", "output", "game"):
@@ -384,13 +366,12 @@ def main():
     game = args.game.resolve(strict=True) if args.game else None
     folder = args.output.resolve()
     folder.mkdir(parents=True)
-    # Pass None to prepare even with --game. Only Studio is staged in Play.
-    exe, source = new_project(folder, studio, data, None, name=NAME, title=NAME, plugin_id=PLUGIN)
+    exe, source = new_project(folder, studio, data, name=NAME, title=NAME, plugin_id=PLUGIN)
     run = "smoke" if args.smoke else "views-only" if args.views_only else "full"
     summary = dict(mode=run, game=str(game) if game else None, passed=0, verifiedReplay=[],
                    package=None, testedPackage=False, views=[], complete=False)
     save(folder, "summary", summary)
-    with test_project(source, game) as project, connect(exe, data, project, game=game) as call:
+    with playable_project(source, game) as project, connect(exe, data, project, game=game) as call:
         original = hashes(project)
         tx, digest, starts, levels = candidate(call, folder)
         print("Validated map", digest, flush=True)

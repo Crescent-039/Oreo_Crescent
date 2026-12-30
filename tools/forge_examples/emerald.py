@@ -1,19 +1,22 @@
 """Generate, repair, play, replay and ship the six-start Emerald Valley preset.
 
 Run python -m tools.forge_examples.emerald --studio PATH --data PATH
---output NEW_DIRECTORY [--game PATH]. The optional game runs a local, muted
-package check. The original installation and the user's projects stay untouched.
+--output NEW_DIRECTORY [--game PATH]. Use --game with a muted test installation.
+The game stays in place. The check mounts only a temporary mod.
 """
 from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import copy
 import hashlib
 import json
 from pathlib import Path
 import shutil
+import tempfile
 
+from tools.forge_examples.crossing import check_mute
 from tools.forge_examples.workflow import ROOT, connect, hashes, plan, prepare, require
 
 NAME = "EmeraldValley"
@@ -27,7 +30,25 @@ def save(folder, name, value):
         json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def new_project(folder, studio, data, game, *, name=NAME, title="Emerald Valley", plugin_id="valley.map"):
+@contextlib.contextmanager
+def playable_project(source, game):
+    if not game:
+        yield source
+        return
+    # Studio accepts graphics only for a project inside the client's Mods.
+    # Its own play folders hold isolated profiles; the game never moves.
+    check_mute(game.parent)
+    mods = game.parent / "Mods"
+    require(mods.resolve(strict=True) == mods and mods.is_dir(), "Use a local test Mods folder")
+    with tempfile.TemporaryDirectory(prefix=source.name + "-play-", dir=mods) as tmp:
+        project = Path(tmp)
+        shutil.copytree(source, project, dirs_exist_ok=True)
+        yield project
+        # Preserve the published project in the output folder after the match.
+        shutil.copytree(project, source, dirs_exist_ok=True)
+
+
+def new_project(folder, studio, data, *, name=NAME, title="Emerald Valley", plugin_id="valley.map"):
     source = folder / "Source" / name
     plugin = source / "Plugins/Land"
     plugin.mkdir(parents=True)
@@ -38,7 +59,7 @@ def new_project(folder, studio, data, game, *, name=NAME, title="Emerald Valley"
     (plugin / "logic.lua").write_text("-- Standard skirmish rules.\n", encoding="ascii")
     work = folder / "Play"
     work.mkdir()
-    return prepare(studio, data, work, source, game)
+    return prepare(studio, data, work, source, None)
 
 
 def proposals(call, folder):
@@ -193,9 +214,9 @@ def main():
     game = args.game.resolve(strict=True) if args.game else None
     folder = args.output.resolve()
     folder.mkdir(parents=True)
-    exe, project = new_project(folder, studio, data, game)
-    original = hashes(project)
-    with connect(exe, data, project, game=exe.with_name("Oreo.exe") if game else None) as call:
+    exe, source = new_project(folder, studio, data)
+    with playable_project(source, game) as project, connect(exe, data, project, game=game) as call:
+        original = hashes(project)
         tx, digest, starts = proposals(call, folder)
         print("Validated map", digest, flush=True)
         verified = playability(call, folder, tx, digest, starts)

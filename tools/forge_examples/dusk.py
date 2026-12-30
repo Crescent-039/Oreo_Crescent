@@ -11,7 +11,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from tools.forge_examples.emerald import new_project, publish, save, verify_case
+from tools.forge_examples.emerald import new_project, playable_project, publish, save, verify_case
 from tools.forge_examples.workflow import ROOT, connect, hashes, plan, require
 
 NAME = "DuskFrontier"
@@ -117,10 +117,10 @@ def main():
     game = args.game.resolve(strict=True) if args.game else None
     folder = args.output.resolve()
     folder.mkdir(parents=True)
-    exe, project = new_project(folder, studio, data, game, name=NAME,
+    exe, source = new_project(folder, studio, data, name=NAME,
                                title="Dusk Frontier", plugin_id="dusk.map")
-    original = hashes(project)
-    with connect(exe, data, project, game=exe.with_name("Oreo.exe") if game else None) as call:
+    with playable_project(source, game) as project, connect(exe, data, project, game=game) as call:
+        original = hashes(project)
         tx, digest, starts = candidate(call, folder)
         print("Prepared map", digest, flush=True)
         passed = playability(call, folder, tx, digest, starts)
