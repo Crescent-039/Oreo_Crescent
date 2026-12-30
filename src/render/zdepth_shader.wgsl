@@ -32,7 +32,8 @@ struct Instance {
     @location(1) size: vec2f,
     @location(2) uv_origin: vec2f,
     @location(3) uv_size: vec2f,
-    @location(4) depth: f32,
+    // Terrain writes fragment depth. Leave location 4 unused so the 15
+    // attributes and vertex_index fit the WebGL2 vertex input limit.
     @location(5) tint: vec3f,
     @location(6) alpha_rotation: vec4f,
     @location(7) light_top: u32,

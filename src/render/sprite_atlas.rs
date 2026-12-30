@@ -82,19 +82,20 @@ fn register_effect_anim_frames(
     palette_context: ShpPaletteContext,
 ) -> u16 {
     let count = available_effect_anim_frame_count(raw_count, scheduler_owned, shadow);
+    let canonical = anim_type.to_ascii_uppercase_smolstr();
     // DrawIt selects the shadow from the physical second half of the SHP.
     // Residency includes that companion without extending animation timing.
     for frame in 0..raw_count {
         needed.insert(ShpSpriteKey {
             palette_context,
-            type_id: anim_type.into(),
+            type_id: canonical.clone(),
             facing: 0,
             frame,
             house_color: HouseColorIndex(0),
         });
     }
     if palette_context.image_kind() != ShpImageKind::Particle {
-        frame_counts.insert(anim_type.to_ascii_uppercase(), count);
+        frame_counts.insert(canonical.to_string(), count);
     }
     count
 }
@@ -340,10 +341,11 @@ fn insert_building_anim_frame_keys(
     house_color: HouseColorIndex,
     palette_context: ShpPaletteContext,
 ) {
+    let canonical = anim_type.to_ascii_uppercase_smolstr();
     for frame in 0..count.max(1) {
         needed.insert(ShpSpriteKey {
             palette_context,
-            type_id: anim_type.into(),
+            type_id: canonical.clone(),
             facing: 0,
             frame,
             house_color: match palette_context {
@@ -465,7 +467,7 @@ pub fn projectile_key(
 pub(crate) fn tiled_anim_key(type_id: &str, frame: u16) -> ShpSpriteKey {
     ShpSpriteKey {
         palette_context: ShpPaletteContext::AnimPalette,
-        type_id: type_id.into(),
+        type_id: type_id.to_ascii_uppercase_smolstr(),
         facing: 0,
         frame,
         house_color: HouseColorIndex(0),
@@ -711,10 +713,10 @@ impl ShpPalettes {
     derive(Clone)
 )]
 struct EffectRegistry {
-    /// Each registered name as the rules spell it and its resident frame count,
-    /// including shadow companions, by upper-case name. Remaps expand through it.
-    frames: HashMap<String, (String, u16)>,
-    /// Registered names as the rules spell them; they take the effect palette.
+    /// Each registered canonical upper-case animation name's resident frame
+    /// count, including shadow companions. Remaps expand through it.
+    frames: HashMap<String, u16>,
+    /// Canonical animation names available for remaps and contextual variants.
     type_ids: HashSet<String>,
     /// Browser build: the picture AnimTypes map load left to growth and no
     /// growth has looked for yet, by upper-case name, as the rules spell
@@ -891,6 +893,25 @@ fn collect_effect_names(rules: &RuleSet) -> Vec<String> {
         }
     }
     effect_names
+}
+
+/// Return a copy of `key` with its `type_id` folded to ASCII uppercase for
+/// non-object sprite keys (animations, particles, projectiles) whose atlas
+/// entries are canonically registered in uppercase, or `None` for object keys
+/// and keys that already contain no ASCII lowercase bytes.
+fn upper_anim_sprite_key(key: &ShpSpriteKey) -> Option<ShpSpriteKey> {
+    if key.palette_context.image_kind() == ShpImageKind::Object
+        || !key.type_id.bytes().any(|b| b.is_ascii_lowercase())
+    {
+        return None;
+    }
+    Some(ShpSpriteKey {
+        palette_context: key.palette_context,
+        type_id: key.type_id.to_ascii_uppercase_smolstr(),
+        facing: key.facing,
+        frame: key.frame,
+        house_color: key.house_color,
+    })
 }
 
 impl SpriteAtlas {
@@ -1130,22 +1151,17 @@ impl SpriteAtlas {
     /// stored frame rectangle, `pixel_size` wide), decoded again from its
     /// file; None for a key this atlas did not render.
     pub(crate) fn frame_indices(&self, key: &ShpSpriteKey) -> Option<Vec<u8>> {
-        let (shp, frame) = self.frame_sources.get(key)?;
+        let (shp, frame) = if let Some(upper) = upper_anim_sprite_key(key) {
+            self.frame_sources
+                .get(&upper)
+                .or_else(|| self.frame_sources.get(key))
+        } else {
+            self.frame_sources.get(key)
+        }?;
         ShpFile::decode_frame(shp, *frame).ok()
     }
 
-    /// Look up the atlas entry for a given sprite key.
-    /// The returned entry includes a `page` field identifying which atlas page
-    /// holds this sprite's texture data.
-    ///
-    /// VERA-only, experimental (`docs/en/zoom-one-pass.md`): while the camera
-    /// zooms in, a picture frame of art above 1x on an HD page
-    /// ([`Self::stream_pictures`]) is drawn from there, and one not there
-    /// yet is asked for; while [`Self::bind_hd_art`] has VERA's HD art on, a
-    /// frame the pack has art for is drawn from its HD page. Either entry
-    /// names that page and the frame's place on it, everything else as the
-    /// game-pixel entry.
-    pub fn get(&self, key: &ShpSpriteKey) -> Option<&ShpSpriteEntry> {
+    fn get_exact(&self, key: &ShpSpriteKey) -> Option<&ShpSpriteEntry> {
         if let Some(entry) = self.picture_stream.entry(key) {
             return Some(entry);
         }
@@ -1164,6 +1180,44 @@ impl SpriteAtlas {
         self.entries.get(key)
     }
 
+    fn has_resolved_exact(&self, key: &ShpSpriteKey) -> bool {
+        self.entries.contains_key(key) || self.unrenderable.contains(key)
+    }
+
+    pub(super) fn has_resolved(&self, key: &ShpSpriteKey) -> bool {
+        if let Some(upper) = upper_anim_sprite_key(key) {
+            self.has_resolved_exact(&upper) || self.has_resolved_exact(key)
+        } else {
+            self.has_resolved_exact(key)
+        }
+    }
+
+    /// Look up the atlas entry for a given sprite key.
+    /// The returned entry includes a `page` field identifying which atlas page
+    /// holds this sprite's texture data.
+    ///
+    /// VERA-only, experimental (`docs/en/zoom-one-pass.md`): while the camera
+    /// zooms in, a picture frame of art above 1x on an HD page
+    /// ([`Self::stream_pictures`]) is drawn from there, and one not there
+    /// yet is asked for; while [`Self::bind_hd_art`] has VERA's HD art on, a
+    /// frame the pack has art for is drawn from its HD page. Either entry
+    /// names that page and the frame's place on it, everything else as the
+    /// game-pixel entry.
+    pub fn get(&self, key: &ShpSpriteKey) -> Option<&ShpSpriteEntry> {
+        if let Some(upper) = upper_anim_sprite_key(key) {
+            if let Some(entry) = self.get_exact(&upper) {
+                return Some(entry);
+            }
+            // Preserve synthetic lowercase-only test entries without queuing
+            // phantom mixed-case keys into `self.hd` on misses.
+            if self.entries.contains_key(key) {
+                return self.get_exact(key);
+            }
+            return None;
+        }
+        self.get_exact(key)
+    }
+
     /// The browser build's picture budget: `key` is about to be drawn, so a
     /// picture frame of it not on a page is read by the next frame's hook,
     /// before it is drawn, as a draw ([`Self::get`]) would ask for it. For
@@ -1171,7 +1225,11 @@ impl SpriteAtlas {
     /// at their draw would always miss (`sprite_atlas_budget.rs`).
     #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
     pub fn want(&self, key: &ShpSpriteKey) {
-        self.picture_budget.want(key);
+        if let Some(upper) = upper_anim_sprite_key(key) {
+            self.picture_budget.want(&upper);
+        } else {
+            self.picture_budget.want(key);
+        }
     }
 
     /// The browser build's picture budget: every picture frame of key type
@@ -1180,6 +1238,7 @@ impl SpriteAtlas {
     /// (`sprite_atlas_budget.rs`).
     #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
     pub fn warm_type(&self, type_id: &str) {
+        // Factories and buildings supply exact object ids.
         self.picture_budget.warm_type(type_id);
     }
 
@@ -2027,7 +2086,10 @@ fn fogged_sprite_keys<'a>(
             };
             keys.insert(ShpSpriteKey {
                 palette_context: context,
-                type_id: name.into(),
+                type_id: match record.kind {
+                    FoggedDrawKind::Animation => name.to_ascii_uppercase_smolstr(),
+                    FoggedDrawKind::Building => name.into(),
+                },
                 facing: 0,
                 frame,
                 house_color: if matches!(
@@ -2068,20 +2130,23 @@ pub(crate) fn atlas_covers_sprite_keys(
     let Some(atlas) = atlas else {
         return keys.is_empty();
     };
-    let resolved =
-        |key: &ShpSpriteKey| atlas.entries.contains_key(key) || atlas.unrenderable.contains(key);
     keys.iter().all(|key| {
-        resolved(key)
-            && (!rules
-                .and_then(|rules| rules.object(&key.type_id))
-                .is_some_and(|object| {
-                    object.category == crate::rules::object_type::ObjectCategory::Building
-                })
+        atlas.has_resolved(key)
+            && (!needs_fogged_shadow(key, rules)
                 || atlas
                     .object_shp_frame_count(&key.type_id)
                     .and_then(|count| fogged_shadow_key(key, count))
-                    .is_none_or(|shadow| resolved(&shadow)))
+                    .is_none_or(|shadow| atlas.has_resolved(&shadow)))
     })
+}
+
+fn needs_fogged_shadow(key: &ShpSpriteKey, rules: Option<&RuleSet>) -> bool {
+    key.palette_context.image_kind() == ShpImageKind::Object
+        && rules
+            .and_then(|rules| rules.object(&key.type_id))
+            .is_some_and(|object| {
+                object.category == crate::rules::object_type::ObjectCategory::Building
+            })
 }
 
 fn fogged_shadow_key(body: &ShpSpriteKey, count: u16) -> Option<ShpSpriteKey> {
@@ -2211,14 +2276,14 @@ fn insert_anim_remap_frame_keys(
     anim_remaps: &HashSet<AnimRemapKey>,
 ) {
     for (anim_type, context, color) in anim_remaps {
-        let Some((type_id, frame_count)) = effects.frames.get(&anim_type.to_ascii_uppercase())
-        else {
+        let canonical = anim_type.to_ascii_uppercase_smolstr();
+        let Some(&frame_count) = effects.frames.get(canonical.as_str()) else {
             continue;
         };
-        for frame in 0..*frame_count {
+        for frame in 0..frame_count {
             needed.insert(ShpSpriteKey {
                 palette_context: *context,
-                type_id: type_id.as_str().into(),
+                type_id: canonical.clone(),
                 facing: 0,
                 frame,
                 house_color: *color,
@@ -2245,42 +2310,6 @@ pub(crate) enum SpritePaletteChoice {
     /// A plain Ares palette from ParticleType `Palette=` or AnimType
     /// `CustomPalette=`. With no ColorScheme, 16..31 keep the file's colours.
     AresCustom,
-}
-
-/// Pick the palette a sprite key's frames are baked against.
-///
-/// gamemd decides this per animation type, not per name list: the animation draw
-/// path reaches for the global ANIM.PAL conversion and swaps in the first colour
-/// scheme's converted unit palette when the type sets `AltPalette=yes`. So the art
-/// flag is consulted first and the world-effect name set only decides the types
-/// that leave the flag alone. 41 stock sections carry the flag — the Battle
-/// Bunker, the `CABUNK0x` bunkers, the Weather Storm clouds, the squid grapple and
-/// the parachute among them — and before this they were baked against `anim.pal`
-/// or the unit palette by whether their name happened to land in that set.
-///
-/// Types with no art entry keep the previous behaviour, so non-animation art
-/// (units, infantry, structures) is unaffected.
-pub(crate) fn sprite_palette_choice(
-    type_id: &str,
-    art: Option<&ArtRegistry>,
-    effect_type_ids: &HashSet<String>,
-    cell_drawer_type_ids: &HashSet<String>,
-) -> SpritePaletteChoice {
-    if cell_drawer_type_ids.contains(&type_id.to_ascii_uppercase()) {
-        return SpritePaletteChoice::CellIso;
-    }
-    let alt_palette = art
-        .and_then(|registry| registry.anim_runtime_config(type_id))
-        .map(art_data::anim_draw_palette)
-        == Some(art_data::AnimDrawPalette::Unit);
-    if alt_palette {
-        return SpritePaletteChoice::Unit;
-    }
-    if effect_type_ids.contains(type_id) {
-        SpritePaletteChoice::Anim
-    } else {
-        SpritePaletteChoice::Unit
-    }
 }
 
 /// The Ares AnimType `CustomPalette=` files that loaded, by atlas type id
@@ -2385,7 +2414,6 @@ impl AresCustomPalettes {
 fn sprite_palette_for_key(
     key: &ShpSpriteKey,
     art: Option<&ArtRegistry>,
-    effect_type_ids: &HashSet<String>,
     cell_palette_type_ids: &HashSet<String>,
     extra_palette_type_ids: Option<&HashSet<String>>,
     ares_palettes: &AresCustomPalettes,
@@ -2425,7 +2453,8 @@ fn sprite_palette_for_key(
         ShpPaletteContext::GlobalAnim => {
             if art
                 .and_then(|a| a.anim_runtime_config(&key.type_id))
-                .is_some_and(|c| c.alt_palette)
+                .map(art_data::anim_draw_palette)
+                == Some(art_data::AnimDrawPalette::Unit)
             {
                 SpritePaletteChoice::Unit
             } else if ares_palettes.file(key).is_some() {
@@ -2442,12 +2471,14 @@ fn sprite_palette_for_key(
         ShpPaletteContext::ExtraScheme(_) => SpritePaletteChoice::Unit,
         ShpPaletteContext::Legacy => {
             let upper = key.type_id.to_ascii_uppercase();
-            if !cell_palette_type_ids.contains(&upper)
-                && extra_palette_type_ids.is_some_and(|ids| ids.contains(&upper))
-            {
+            // An object's spelling can also name an AnimType. That animation
+            // gets its own GlobalAnim key and must not recolour this body.
+            if cell_palette_type_ids.contains(&upper) {
+                SpritePaletteChoice::CellIso
+            } else if extra_palette_type_ids.is_some_and(|ids| ids.contains(&upper)) {
                 SpritePaletteChoice::ExtraBuilding
             } else {
-                sprite_palette_choice(&key.type_id, art, effect_type_ids, cell_palette_type_ids)
+                SpritePaletteChoice::Unit
             }
         }
     }
@@ -4156,9 +4187,10 @@ fn register_custom_harvest_frames(
                 count
             }
         };
+        let canonical = anim.to_ascii_uppercase_smolstr();
         needed.extend((0..count).map(|frame| ShpSpriteKey {
             palette_context: ShpPaletteContext::Harvest,
-            type_id: anim.into(),
+            type_id: canonical.clone(),
             facing: 0,
             frame,
             house_color: HouseColorIndex(0),

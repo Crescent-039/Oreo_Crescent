@@ -150,7 +150,11 @@ pub(crate) fn prepare_sprite_atlas(
     // Frozen DrawAll4D1890 uses a saved body frame and the physical image's
     // second half as its shadow, even when the live Building no longer exists.
     // Reuse the decoded-source owner for both registration and rendering.
-    needed.extend(additional_keys.iter().cloned());
+    needed.extend(
+        additional_keys
+            .iter()
+            .map(|key| upper_anim_sprite_key(key).unwrap_or_else(|| key.clone())),
+    );
     for key in additional_keys {
         // VERA-only, experimental (docs/en/picture-model-art.md): a picture key
         // counts its picture's frames; its SHP is never opened.
@@ -161,11 +165,7 @@ pub(crate) fn prepare_sprite_atlas(
                 && let Some(count) = routes.frame_count(&source)
             {
                 object_shp_frame_counts.insert(key.type_id.to_ascii_uppercase(), count);
-                if rules
-                    .and_then(|rules| rules.object(&key.type_id))
-                    .is_some_and(|object| {
-                        object.category == crate::rules::object_type::ObjectCategory::Building
-                    })
+                if needs_fogged_shadow(key, rules)
                     && let Some(shadow) = fogged_shadow_key(key, count)
                 {
                     needed.insert(shadow);
@@ -201,12 +201,7 @@ pub(crate) fn prepare_sprite_atlas(
             ),
             source.found_name.clone(),
         );
-        if key.palette_context.image_kind() == ShpImageKind::Object
-            && rules
-                .and_then(|rules| rules.object(&key.type_id))
-                .is_some_and(|object| {
-                    object.category == crate::rules::object_type::ObjectCategory::Building
-                })
+        if needs_fogged_shadow(key, rules)
             && let Some(shadow) = fogged_shadow_key(key, count)
         {
             needed.insert(shadow);
@@ -733,8 +728,8 @@ pub(crate) fn prepare_sprite_atlas(
                     if *kind == ShpImageKind::Animation {
                         registered_effects
                             .frames
-                            .insert(name_upper.clone(), (name.clone(), raw_count));
-                        registered_effects.type_ids.insert(name.clone());
+                            .insert(name_upper.clone(), raw_count);
+                        registered_effects.type_ids.insert(name_upper.clone());
                     }
                     if *kind == ShpImageKind::Particle
                         && let Some(variants) = particle_palettes.get(&name_upper)
@@ -815,16 +810,17 @@ pub(crate) fn prepare_sprite_atlas(
         match found {
             Some((file, counted)) => match counted {
                 Ok(frame_count) => {
+                    let canonical = shp_name.to_ascii_uppercase_smolstr();
                     for frame in 0..frame_count {
                         needed.insert(ShpSpriteKey {
                             palette_context: ShpPaletteContext::GlobalAnim,
-                            type_id: shp_name.into(),
+                            type_id: canonical.clone(),
                             facing: 0,
                             frame,
                             house_color: HouseColorIndex(0),
                         });
                     }
-                    active_anim_frame_counts.insert(shp_name.to_string(), frame_count);
+                    active_anim_frame_counts.insert(canonical.to_string(), frame_count);
                     if let Some(file) = file {
                         shp_files.insert(
                             (ShpImageKind::Animation, shp_name.to_ascii_uppercase()),
@@ -910,7 +906,12 @@ pub(crate) fn prepare_sprite_atlas(
     let mut contextual = Vec::new();
     for key in &needed {
         if key.palette_context == ShpPaletteContext::GlobalAnim
-            && effects.type_ids.contains(key.type_id.as_str())
+            && (effects.type_ids.contains(key.type_id.as_str())
+                || (key.type_id.bytes().any(|b| b.is_ascii_lowercase())
+                    && crate::util::native_string::with_ascii_uppercase(
+                        key.type_id.as_str(),
+                        |upper| effects.type_ids.contains(upper),
+                    )))
         {
             let mut global = key.clone();
             global.house_color = HouseColorIndex(0);
@@ -931,11 +932,8 @@ pub(crate) fn prepare_sprite_atlas(
     // Step 2: the keys to render — every one at map load, afterwards only those
     // the atlas neither holds nor has found unrenderable. Sorting groups each
     // type's keys so its SHP is decoded whole once.
-    let resolved = |key: &ShpSpriteKey| {
-        previous_atlas.is_some_and(|atlas| {
-            atlas.entries.contains_key(key) || atlas.unrenderable.contains(key)
-        })
-    };
+    let resolved =
+        |key: &ShpSpriteKey| previous_atlas.is_some_and(|atlas| atlas.has_resolved(key));
     let mut new_keys: Vec<ShpSpriteKey> = needed
         .iter()
         .filter(|key| !resolved(key))
@@ -1029,7 +1027,6 @@ pub(crate) fn prepare_sprite_atlas(
             sprite_palette_for_key(
                 key,
                 art,
-                &effects.type_ids,
                 &cell_palette_type_ids,
                 extra_available.then_some(&extra_palette_type_ids),
                 &ares_palettes,
