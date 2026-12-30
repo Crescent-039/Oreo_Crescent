@@ -755,9 +755,20 @@ fn process_frame(sim: &mut Simulation, rules: &RuleSet, frame: u32) {
 
 #[test]
 fn storm_front_previews_the_same_bridge_deck_as_the_strike() {
+    let _mode = crate::rules::ares_switch::read_ares_way(false);
+    assert_bridge_deck(concurrency_world(1).0, false);
+}
+
+#[test]
+fn storm_front_previews_the_ares_bridge_deck() {
+    let _mode = crate::rules::ares_switch::read_ares_way(true);
+    assert_bridge_deck(concurrent_effects_rules(), true);
+}
+
+fn assert_bridge_deck(mut rules: RuleSet, ares: bool) {
     use crate::util::lepton::{BRIDGE_DECK_HEIGHT_LEPTONS, GROUND_LEVEL_HEIGHT_LEPTONS};
 
-    let (mut rules, _, _) = concurrency_world(1);
+    assert_eq!(rules.ares_form(), ares);
     rules.general.storm_front = true;
     let deck = serde_json::json!({"bridge": true, "level": 2});
     let houses = [serde_json::json!([1, false])];
@@ -775,7 +786,15 @@ fn storm_front_previews_the_same_bridge_deck_as_the_strike() {
             center = Some(at);
         }
     });
-    strike(&mut sim, &rules, (10, 10), None);
+    // Keep the charged storm alive so the strike uses the same launcher as the preview.
+    let _ = lightning_storm::ground_strike(
+        &mut sim,
+        &rules,
+        0,
+        None,
+        [2688, 2688, 0],
+        &mut crate::sim::world::FrameEffects::default(),
+    );
     let impact = sim.sound_events.iter().find_map(|e| match e {
         SimSoundEvent::StormFrontStrike { at, .. } => Some(*at),
         _ => None,
