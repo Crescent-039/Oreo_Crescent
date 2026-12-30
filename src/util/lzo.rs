@@ -1,7 +1,7 @@
 //! LZO1X decompressor for IsoMapPack5 terrain data in RA2 .map files, and
 //! the chunk writer for the LAN `Preview.bin`.
 //!
-//! Decompression is a full LZO1X decoder; compression writes literal runs only. The algorithm is a
+//! Decompression is a full LZO1X decoder; compression uses literals and matches. The algorithm is a
 //! variant of LZ77 that uses a state machine driven by command bytes. Each
 //! command specifies either a literal run (copy bytes from input) or a match
 //! copy (back-reference into already-decompressed output).
@@ -258,6 +258,18 @@ pub fn decompress_chunks(data: &[u8], maximum_output: usize) -> Result<Vec<u8>, 
 /// its own greedy search, which decode to the same bytes but are not the
 /// bytes native writes.
 pub fn compress_chunks(data: &[u8], block_size: usize) -> Vec<u8> {
+    compress_framed(data, block_size, false)
+}
+
+/// RGB thumbnails in `[PreviewPack]`. The CnCNet reader (lzo.net) accepts
+/// a normal literal run at the start of a block but misreads the equivalent
+/// LZO1X short first-run form (17 + count). Start with >= 4 literals and
+/// use the ordinary run tag. Leave existing map, LAN and mod packs unchanged.
+pub fn compress_lobby_preview(rgb: &[u8]) -> Vec<u8> {
+    compress_framed(rgb, 8192, true)
+}
+
+fn compress_framed(data: &[u8], block_size: usize, lobby: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() / 2 + 16);
     // A block's stream must fit the frame's 16-bit length. As one literal
     // run it does whatever the block holds (its bytes, a run header and the
@@ -265,9 +277,9 @@ pub fn compress_chunks(data: &[u8], block_size: usize) -> Vec<u8> {
     // matches from far back cost as much as the bytes they stand for; the
     // literal run is then written when it is shorter.
     for block in data.chunks(block_size.clamp(1, 0xFE00)) {
-        let mut stream = lzo1x_stream(block, true);
+        let mut stream = lzo1x_stream(block, true, lobby);
         if stream.len() > block.len() {
-            let literal = lzo1x_stream(block, false);
+            let literal = lzo1x_stream(block, false, lobby);
             if literal.len() < stream.len() {
                 stream = literal;
             }
@@ -305,7 +317,7 @@ fn write_vle(out: &mut Vec<u8>, mut extra: usize) {
 ///
 /// A run of four or more is always followed by a match or the end marker,
 /// never by a `cmd < 16`, which the decoder would read as an M1 match.
-fn lzo1x_stream(block: &[u8], search_matches: bool) -> Vec<u8> {
+fn lzo1x_stream(block: &[u8], search_matches: bool, lobby: bool) -> Vec<u8> {
     const HASH_BITS: u32 = 13;
     const MIN_MATCH: usize = 3;
     const MAX_DISTANCE: usize = 16384;
@@ -329,8 +341,10 @@ fn lzo1x_stream(block: &[u8], search_matches: bool) -> Vec<u8> {
         }
         match *state_at {
             Some(state) if count <= 3 => out[state] |= count as u8,
-            _ if out.is_empty() && count <= 238 => out.push(17 + count as u8),
-            _ if out.is_empty() || count > 18 => {
+            _ if out.is_empty() && (count < 4 || (!lobby && count <= 238)) => {
+                out.push(17 + count as u8)
+            }
+            _ if count > 18 => {
                 out.push(0);
                 write_vle(out, count - 18);
             }
@@ -347,7 +361,7 @@ fn lzo1x_stream(block: &[u8], search_matches: bool) -> Vec<u8> {
         let matches = candidate != usize::MAX
             && at - candidate <= MAX_DISTANCE
             && block[candidate..candidate + MIN_MATCH] == block[at..at + MIN_MATCH];
-        if !matches {
+        if !matches || (lobby && at < 4) {
             at += 1;
             continue;
         }
@@ -503,6 +517,28 @@ mod tests {
             assert_eq!(uncompressed, len.min(0x2000));
         }
         assert!(compress_chunks(&[], 0x2000).is_empty());
+    }
+
+    #[test]
+    fn lobby_thumbnails_start_each_block_with_an_ordinary_literal_run() {
+        for tail in [0, 4, 8, 12, 16, 20, 236, 244, 8188] {
+            let rgb = [20, 27, 36]
+                .into_iter()
+                .cycle()
+                .take(16384 + tail)
+                .collect::<Vec<_>>();
+            let framed = compress_lobby_preview(&rgb);
+            let mut rest = &framed[..];
+            while !rest.is_empty() {
+                let n = u16::from_le_bytes([rest[0], rest[1]]) as usize;
+                assert!(rest[4] <= 15);
+                rest = &rest[4 + n..];
+            }
+            assert_eq!(decompress_chunks(&framed, rgb.len()).unwrap(), rgb);
+            assert!(framed.len() < rgb.len() / 5);
+            // Other callers still get their original byte stream.
+            assert_eq!(compress_chunks(&rgb, 8192)[4], 17 + 3);
+        }
     }
 
     /// Repeating data comes back whole and smaller: map cell records, one

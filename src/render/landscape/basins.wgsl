@@ -42,7 +42,7 @@ fn fs_basin(input:VertexOutput)->FragOutput {
     let dims=vec2f(textureDimensions(geo_field));
     let uv=clamp(absolute,vec2f(0.5),dims-0.5)/dims;
     let contact=surface_contact(p,raw,crater_depth(paving_at(bits&7u,uv,warp)),cliff);
-    let wet=pit_fill(contact.mark.a,contact.cover.a);
+    let wet=pit_fill(contact.mark.a,contact.cover.a,geo_soil_at(cell).yx);
     if wet<0.02 {discard;}
     if connected_water(input) || covered_color(input).a<0.999 {discard;}
     // The swash is already animated by the main water pass.

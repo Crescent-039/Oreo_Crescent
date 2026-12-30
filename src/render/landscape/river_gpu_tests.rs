@@ -21,7 +21,7 @@ fn raised_river_impacts_respect_flow_sight_and_native_depth() {
         [20.5, 22.5, 1.5, 1., 2., 3.5, 3.72, 5., 2.51],
         [23.5, 4.5, 1.5, 0., 2., 3.5, 3.72, 2., 0.],
     ];
-    let pipes = pipeline::create(device, &batch, &ledges);
+    let pipes = pipeline::create(device, &batch, &ledges, false);
     let buffer = |bytes: &[u8], usage| {
         device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,

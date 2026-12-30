@@ -7,6 +7,7 @@ mod features;
 mod landform;
 mod links;
 mod massif;
+mod mesa;
 mod relief;
 pub(super) use landform::Landform;
 
@@ -500,6 +501,16 @@ impl Canvas<'_> {
                 i += if single { 1 } else { 2 };
             }
         }
+        self.gates([l, t, r, b], sides)
+    }
+
+    fn gates(
+        &mut self,
+        [l, t, r, b]: [i32; 4],
+        sides: impl IntoIterator<Item = Side>,
+    ) -> Result<()> {
+        let cx = (l + r + 1) / 2;
+        let cy = (t + b + 1) / 2;
         for side in sides {
             let center = if matches!(side, Side::N | Side::S) {
                 cx

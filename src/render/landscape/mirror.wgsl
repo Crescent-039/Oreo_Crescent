@@ -176,7 +176,7 @@ fn fs_reflection(input:VertexOutput)->FragOutput{
     let at=vec2i(input.position.xy/camera.screen_size*dims);
     let center=textureLoad(mirror_color,at,0);
     if center.a<0.005 {discard;}
-    let b=shore_at(pos);
+    let b=surface_bank(pos,hard);
     let line=select(swash_line(b),b.x,hard);
     if !hard && line>=-0.06 {discard;}
     let t=geo.drift.z;
@@ -185,15 +185,16 @@ fn fs_reflection(input:VertexOutput)->FragOutput{
     var displacement=(g.rg-0.5)*vec2f(14.,5.);
     var facet=0.5;
     var attenuation=1.;
+    let cell=input.map_cell+geo_footprint(input.diamond,(input.fx_flags>>24u)&31u);
+    let snowpack=geo_soil_at(cell).y;
     if detail>0. {
-        let cell=input.map_cell+geo_footprint(input.diamond,(input.fx_flags>>24u)&31u);
         let xy=vec2f(pos.x-pos.y,pos.x+pos.y);
         let broad=sea_tex(xy*vec2f(0.043,0.109)+geo.drift.xy+vec2f(t*0.009,t*0.043),0.);
         let channel=river_sample(pos,cell);
         let deep=bank_depth(b);
         let flow=surface_velocity(channel,deep);
         let speed=length(flow);
-        let ice=winter_edge(b,deep,speed,channel.z*motion_quality(),!hard);
+        let ice=winter_edge(b,deep,speed,channel.z*motion_quality(),!hard,snowpack);
         let scatter=motion_quality()*saturate(0.61*channel.z+0.23*geo.air.y+0.32*geo.air.x);
         // A slow eddy carries a compact image. Fast riffles break bright
         // reflections into short facets before the wake and hull masks.
@@ -226,6 +227,10 @@ fn fs_reflection(input:VertexOutput)->FragOutput{
             color=mix(color,textureSampleLevel(mirror_color,geo_sampler,tap,0.),0.35*detail*facet);
         }
         attenuation*=1.+detail*((facet-0.5)*0.75-0.33*(1.-bank_depth(b)));
+    }
+    if geo.geology.x>0. && u32(geo.climate.z)==1u {
+        let open=geo_ice_layer(vec3f(0.),pos,b,shore_frost(snowpack)).a;
+        attenuation=saturate(attenuation)*open;
     }
     let filter_color=vec3f(0.63,0.82,0.87)+detail*facet*vec3f(0.14,0.08,0.077);
     let tint=filter_color*color.rgb/color.a;

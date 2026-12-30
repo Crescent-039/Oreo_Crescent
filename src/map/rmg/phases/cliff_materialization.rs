@@ -216,7 +216,7 @@ pub(super) fn select_cell(
 /// native allocation/free applies only to a caller that supplied no scratch.
 /// Selected TileType/origin are explicit placement inputs rather than mutable
 /// globals, so no selected-type or temporary-object state escapes the pass.
-pub(in crate::map::rmg) fn materialize(
+pub fn materialize(
     grid: &mut RmgGrid,
     scratch: &mut RmgScratch,
     ids: &TileIds,

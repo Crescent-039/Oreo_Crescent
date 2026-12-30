@@ -77,6 +77,32 @@ pub fn build_visible_instances(
     screen_height: f32,
     uv_fn: UvLookupFn<'_>,
     live_terrain: Option<&ResolvedTerrainGrid>,
+    buffer: Vec<SpriteInstance>,
+) -> TerrainInstances {
+    build_surface_instances(
+        grid,
+        lighting_grid,
+        camera_x,
+        camera_y,
+        screen_width,
+        screen_height,
+        uv_fn,
+        live_terrain,
+        false,
+        buffer,
+    )
+}
+
+pub(crate) fn build_surface_instances(
+    grid: &TerrainGrid,
+    lighting_grid: Option<&CellLightGrid>,
+    camera_x: f32,
+    camera_y: f32,
+    screen_width: f32,
+    screen_height: f32,
+    uv_fn: UvLookupFn<'_>,
+    live_terrain: Option<&ResolvedTerrainGrid>,
+    smooth_slopes: bool,
     mut buffer: Vec<SpriteInstance>,
 ) -> TerrainInstances {
     let view_left: f32 = camera_x - CULL_MARGIN;
@@ -206,7 +232,19 @@ pub fn build_visible_instances(
             ..Default::default()
         };
         if let Some(lights) = lighting_grid {
-            super::terrain_light::apply(&mut inst, lights, (cell.rx, cell.ry));
+            if smooth_slopes
+                && water_flags == 0
+                && let Some(resolved) = live_terrain
+            {
+                super::terrain_light::apply_inner(
+                    &mut inst,
+                    lights,
+                    (cell.rx, cell.ry),
+                    Some((resolved, level)),
+                );
+            } else {
+                super::terrain_light::apply(&mut inst, lights, (cell.rx, cell.ry));
+            }
         }
         instances.normal.push(inst);
         instances.walk.push(walk_key(cell.rx, cell.ry));

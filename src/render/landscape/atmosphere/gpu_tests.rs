@@ -15,7 +15,7 @@ fn weather_tracks_visible_terrain_without_touching_depth() {
     let raw = wgpu::TextureFormat::Rgba8Unorm;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let batch = BatchRenderer::new_with_device(device, queue, format);
-    let pipes = pipeline::create(device, &batch, &[]);
+    let pipes = pipeline::create(device, &batch, &[], false);
     let buffer = |bytes: &[u8], usage| {
         device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
@@ -108,7 +108,7 @@ fn weather_tracks_visible_terrain_without_touching_depth() {
         cam.camera_pos = offset;
         cam.zoom = zoom;
         queue.write_buffer(&camera_data, 0, bytemuck::bytes_of(&cam));
-        let u = uniforms(
+        let mut u = uniforms(
             style,
             climate(style, frame),
             &WeatherFrame::default(),
@@ -116,6 +116,9 @@ fn weather_tracks_visible_terrain_without_touching_depth() {
             &[[0.; 2]; 8],
             None,
         );
+        // Landscape::update also supplies the first free layer after the
+        // ordinary planes. The sixth plane here is the solar horizon.
+        u[STRATA + 1] = field.depth_or_array_layers() as f32;
         queue.write_buffer(&params, 0, bytemuck::cast_slice(&u));
         let passes = Passes::for_frame(&u);
         let mut encoder = device.create_command_encoder(&Default::default());
