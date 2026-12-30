@@ -220,6 +220,7 @@ pub(crate) fn retire(
     wall_ms: u64,
 ) {
     match_state.match_presentation.chrono_fold = Default::default();
+    match_state.match_presentation.storm_front = Default::default();
     match_state.match_presentation.chrono_screen = Default::default();
     if let Some(sfx) = audio.sfx_player.as_mut() {
         sfx.stop_animation_sound(HANDLE);

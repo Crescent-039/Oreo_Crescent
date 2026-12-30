@@ -363,6 +363,47 @@ pub fn raging(lightning_storm: &crate::sim::superweapon::lightning_storm::Lightn
     lightning_storm.count_raging() > 0
 }
 
+/// Visible weather is derived from the authoritative countdown and cloud animation.
+/// A lead is advisory only. Real ground contacts arrive separately from both rulesets.
+pub fn visit_storm_front(
+    sim: &Simulation,
+    rules: &RuleSet,
+    mut visit: impl FnMut((i16, i16), [i32; 3], Option<i32>),
+) {
+    let root = sim.lightning_storm();
+    for storm in std::iter::once(root)
+        .chain(&root.more)
+        .filter(|s| s.occupied())
+    {
+        let (Ok(x), Ok(y)) = (u16::try_from(storm.cell.0), u16::try_from(storm.cell.1)) else {
+            continue;
+        };
+        let terrain = sim.resolved_terrain();
+        let center = crate::sim::projectile::cell_ground_coord(terrain, x, y);
+        visit(storm.cell, [center.x, center.y, center.z], None);
+        for &id in &storm.clouds_manifesting {
+            if let Some((stage, count, pos)) = cloud(
+                &sim.substrate.entities,
+                &sim.substrate.anims,
+                sim.interner(),
+                terrain,
+                rules,
+                id,
+            ) {
+                // The clouds are independent, not a single canopy attached to
+                // the launch cell. Show the entire build-up before each strike.
+                let remaining = (count / 2).saturating_sub(stage).clamp(0, 37);
+                let (Ok(u), Ok(v)) = (u16::try_from(pos[0] >> 8), u16::try_from(pos[1] >> 8))
+                else {
+                    continue;
+                };
+                let ground = crate::sim::projectile::cell_ground_coord(terrain, u, v);
+                visit(storm.cell, [pos[0], pos[1], ground.z], Some(remaining));
+            }
+        }
+    }
+}
+
 /// `LightningStorm::Stop @ 0x0053A090` (Steam gamemd):
 /// only a raging storm sets TimeToEnd. Countdown, clouds, timers, owner and
 /// lighting stay untouched until Process53A6C0 consumes the request. With
@@ -1315,7 +1356,16 @@ pub(super) fn ground_strike(
     if rules.ares_form()
         && let Some(storm) = ares::storm_at(&sim.interner, &sim.lightning_storm, rules, slot)
     {
-        return ares::ground_strike(sim, rules, overlay_registry, storm, [x, y], frame_effects);
+        let origin = sim.lightning_storm.instance(slot).cell;
+        return ares::ground_strike(
+            sim,
+            rules,
+            overlay_registry,
+            storm,
+            origin,
+            [x, y],
+            frame_effects,
+        );
     }
     let general = &rules.general;
     let (target, centre) = {
@@ -1364,6 +1414,12 @@ pub(super) fn ground_strike(
 
     let ground = target.level.wrapping_mul(GROUND_LEVEL_HEIGHT_LEPTONS);
     let strike = target.centre(target.surface_z(sim.map.resolved_terrain.as_ref(), ground));
+    if general.storm_front {
+        sim.sound_events.emit(SimSoundEvent::StormFrontStrike {
+            origin: sim.lightning_storm.instance(slot).cell,
+            at: strike,
+        });
+    }
     let sounds = &general.lightning_sounds;
     if !sounds.is_empty() {
         let pick = sim.superweapon_rng().next_u32() % sounds.len() as u32;

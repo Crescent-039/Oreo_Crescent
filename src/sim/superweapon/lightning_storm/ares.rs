@@ -897,6 +897,7 @@ pub(super) fn ground_strike(
     rules: &RuleSet,
     overlay_registry: Option<&OverlayTypeRegistry>,
     (super_owner, _, launch): AresStorm<'_>,
+    origin: (i16, i16),
     [x, y]: [i32; 2],
     frame_effects: &mut FrameEffects<'_>,
 ) -> bool {
@@ -911,6 +912,10 @@ pub(super) fn ground_strike(
     };
     if strike == [0, 0, 0] {
         return false;
+    }
+    if general.storm_front {
+        sim.sound_events
+            .emit(SimSoundEvent::StormFrontStrike { origin, at: strike });
     }
     let bolts = lightning
         .bolts
