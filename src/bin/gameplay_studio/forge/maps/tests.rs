@@ -537,7 +537,7 @@ fn check_mistwater_banks_and_summits(map: &MapFile, stock: &Catalog) -> Result<(
             max_steps: None,
         });
     }
-    let report = survey::Grid::from_map(map, Some(stock))?.report(&[], &limits)?;
+    let report = survey::Grid::from_map(map, Some(stock))?.report(&[], &limits, Some(&surface))?;
     assert_eq!(report["ok"], true, "{}", report["issues"]);
     Ok(())
 }
