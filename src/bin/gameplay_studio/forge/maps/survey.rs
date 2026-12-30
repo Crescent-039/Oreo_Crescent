@@ -5,6 +5,7 @@ use base64::Engine as _;
 use image::{ImageEncoder, codecs::png::PngEncoder};
 use rmg::preview::PreviewImage;
 use std::collections::VecDeque;
+mod relief_key;
 
 #[derive(Clone, Copy)]
 struct Cell {
@@ -610,7 +611,12 @@ impl Grid {
         choices.into_iter().max().map(|(_, _, p)| p)
     }
 
-    pub(super) fn report(&self, starts: &[Point], limits: &Limits) -> Result<Value> {
+    pub(super) fn report(
+        &self,
+        starts: &[Point],
+        limits: &Limits,
+        style: Option<&Surface>,
+    ) -> Result<Value> {
         let mut issues = Vec::new();
         let mut slots = Vec::new();
         let mut pairs = Vec::new();
@@ -786,7 +792,7 @@ impl Grid {
             }
             level = level.max(c.z);
         }
-        let (preview, header) = self.preview(starts, true)?;
+        let (preview, header) = self.preview(starts, true, style)?;
         let points = header
             .start_points
             .iter()
@@ -867,6 +873,7 @@ impl Grid {
         &self,
         starts: &[Point],
         markers: bool,
+        style: Option<&Surface>,
     ) -> Result<(PreviewImage, PreviewSourceBounds)> {
         let width = (2 * self.width) as u32;
         let height = (2 * self.height) as u32;
@@ -884,12 +891,17 @@ impl Grid {
                 rgba[index..index + 3].copy_from_slice(&rgb);
             }
         };
+        let palette = style.filter(|s| s.strength > 0 && s.geology_strength() != 0);
         for (i, &c) in self.cells.iter().enumerate() {
             if !c.inside {
                 continue;
             }
             let p = project(self.xy(i));
-            let rgb = self.color(c);
+            let rgb = if let Some(s) = palette {
+                self.shaded_color(i, c, s)
+            } else {
+                self.color(c)
+            };
             pixel(p.x - 1, p.y, rgb);
             pixel(p.x, p.y, rgb);
         }

@@ -15,7 +15,7 @@ fn weather_tracks_visible_terrain_without_touching_depth() {
     let raw = wgpu::TextureFormat::Rgba8Unorm;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let batch = BatchRenderer::new_with_device(device, queue, format);
-    let pipes = pipeline::create(device, &batch, &[]);
+    let pipes = pipeline::create(device, &batch, &[], false);
     let buffer = |bytes: &[u8], usage| {
         device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,

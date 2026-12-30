@@ -15,16 +15,18 @@ pub(super) const LOOK: usize = SUN + 4;
 pub(super) const HAZE: usize = LOOK + 4;
 pub(super) const TRANSIT: usize = HAZE + 4;
 pub(super) const GROUND: usize = TRANSIT + super::transit::FLOATS;
-pub(super) const FLOATS: usize = GROUND + std::mem::size_of::<super::super::climate::Field>() / 4;
+pub(super) const GEOLOGY: usize = GROUND + std::mem::size_of::<super::super::climate::Field>() / 4;
+pub(super) const STRATA: usize = GEOLOGY + 4;
+pub(super) const FLOATS: usize = STRATA + 4;
 
-// SurfaceParams ends in the same vec4-aligned field as the weather pass.
+// SurfaceParams contains the same vec4-aligned field as the weather pass.
 // Only the quantized soil and zone weights participate in terrain caching.
 pub(super) fn apply_climate(
     u: &mut [f32; FLOATS],
     ground: &super::super::climate::Field,
     air: super::super::climate::Sample,
 ) {
-    u[GROUND..].copy_from_slice(bytemuck::cast_slice(std::slice::from_ref(ground)));
+    u[GROUND..GEOLOGY].copy_from_slice(bytemuck::cast_slice(std::slice::from_ref(ground)));
     if ground.active() {
         let [rain, snow, _, dust] = air.fall;
         let gust = air.sky[3].max(dust).max(snow - 0.5).clamp(0., 1.);
@@ -362,7 +364,7 @@ mod tests {
         assert_eq!(u[28..30], [1., 0.]);
         assert_eq!(u[17], 1.);
         assert_eq!(u[TRANSIT..GROUND], stamps);
-        assert_eq!(bytemuck::bytes_of(&ground), bytemuck::cast_slice(&u[GROUND..]));
+        assert_eq!(bytemuck::bytes_of(&ground), bytemuck::cast_slice(&u[GROUND..GEOLOGY]));
         assert_eq!(GROUND % 4, 0);
         assert!(!Passes::for_frame(&u).precipitation);
         u[HAZE] = 0.2;

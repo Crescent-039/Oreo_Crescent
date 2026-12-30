@@ -254,7 +254,7 @@ fn changing_surface_preserves_gameplay_packs_and_mod_extensions() -> Result<()> 
 #[test]
 fn paused_layers_are_retained_and_can_be_applied_again() -> Result<()> {
     let (mut raw, _) = generate(&example())?;
-    let section = b"[OreoTerrain]\r\n Enabled = yes  ; manual\r\nBiome=Tundra\r\nSeed=792\r\nBaseDDS=MyGrass.dds\r\nWeather=Rain\r\n";
+    let section = b"[OreoTerrain]\r\n Enabled = yes  ; manual\r\nBiome=Tundra\r\nSeed=792\r\nBaseDDS=MyGrass.dds\r\nWeather=Rain\r\nGeology=88\r\nRockStyle=Glacier\r\nSnowLine=4\r\nLavaFlow=37\r\n";
     raw.extend_from_slice(section);
     raw.extend_from_slice(b"Relief=0\r\nEcology=91\r\nErosion=83\r\nCraters=52\r\nRetention=-1\r\nWeathering=60\r\nShoreDetail=33\r\nTracks=no\r\nScars=no\r\n");
     let old = image_with(raw.clone())?;
@@ -264,6 +264,10 @@ fn paused_layers_are_retained_and_can_be_applied_again() -> Result<()> {
     let style = &off.report["pausedSurface"];
     assert_eq!(style["seed"], 792);
     assert_eq!(style["layers"]["base"], "MyGrass.dds");
+    assert_eq!(style["geology"], 88);
+    assert_eq!(style["rockStyle"], "glacier");
+    assert_eq!(style["snowLine"], 4);
+    assert_eq!(style["lavaFlow"], 37);
     assert_eq!(style["weather"], "rain");
     assert_eq!(style["relief"], 0);
     assert_eq!(style["ecology"], 91);
@@ -288,6 +292,12 @@ fn paused_layers_are_retained_and_can_be_applied_again() -> Result<()> {
     for invalid in [json!({"retention":-5}), json!({"erosion":101})] {
         assert!(existing(&paused, json!({"surface":invalid}), "surface").is_err());
     }
+    assert_eq!(resumed.bytes, raw);
+    let no_toggle = String::from_utf8(raw.clone())?.replace(" Enabled = yes  ; manual\r\n", "");
+    let without_key = image_with(no_toggle.into_bytes())?;
+    let activated = existing(&without_key, json!({"surface":style}), "surface")?;
+    assert_eq!(activated.report["surface"], *style);
+    assert!(String::from_utf8(activated.bytes)?.contains("\nEnabled=yes"));
     raw.extend_from_slice(b"enABLED=no\n");
     assert!(existing(&image_with(raw)?, json!({"surface":null}), "surface").is_err());
     Ok(())

@@ -298,6 +298,7 @@ pub(super) fn populate_scenery(
     paths.append(&mut lanes);
     let mut fixed = reserved(map, &starts)?;
     reserve_plantings(&mut fixed, s.surface.as_ref());
+    form.protect_gates(&mut fixed, map, stock);
     let r = u16::from(form.base_radius);
     for &[x, y] in &starts {
         fixed.extend(layout::rect(
@@ -407,7 +408,10 @@ fn produce(
     let Some(region) = region else {
         let surface: Option<Surface> =
             serde_json::from_value(opts["surface"].clone()).context("surface")?;
-        let proposed = physical::Source::parse(&bytes)?.surface(surface.as_ref())?;
+        // Waking a paused style should keep authored formatting and comments
+        // exactly like pausing it. A different style still rewrites settings.
+        let resume = surface.is_some() && Surface::configured(&original.ini).as_ref() == Ok(&surface);
+        let proposed = physical::Source::parse(&bytes)?.surface(surface.as_ref(), resume)?;
         if surface.as_ref().is_some_and(|s| s.strength != 0) {
             use vera20k_core::map::landscape::MAX_GRID_SIDE;
             ensure!(

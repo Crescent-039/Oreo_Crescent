@@ -13,7 +13,7 @@ fn crowns_occlude_the_rear_sprite_but_fallen_wood_and_shadows_do_not() {
     let size = [192, 240];
     let batch = BatchRenderer::new_with_device(device, queue, format);
     batch.write_camera(queue, camera(size));
-    let p = pipeline::create(device, &batch, &[]);
+    let p = pipeline::create(device, &batch, &[], false);
     let canopies = occlusion::Canopies::new(device, &batch);
     let (book, _) = canopy::texture(
         device,

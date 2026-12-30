@@ -329,7 +329,10 @@ pub(super) fn build_world_instances(
             .and_then(|atlas| atlas.landscape.as_ref())
             .zip(match_state.sim_runtime.presentation())
             .map_or(view, |(map, rt)| map.foliage_view(view, rt.simulation.session().binary_frame()));
-        crate::render::terrain_instances::build_visible_instances(
+        let smooth_slopes = match_state.match_presentation.tile_atlas.as_ref()
+            .and_then(|tiles| tiles.landscape.as_ref())
+            .is_some_and(|surface| surface.smooths_slopes());
+        crate::render::terrain_instances::build_surface_instances(
             grid,
             Some(match_state.match_presentation.lighting.grid()),
             left,
@@ -341,6 +344,7 @@ pub(super) fn build_world_instances(
                 .sim_runtime
                 .presentation()
                 .and_then(|rt| rt.view().resolved_terrain()),
+            smooth_slopes,
             terrain_buffer,
         )
     } else {
