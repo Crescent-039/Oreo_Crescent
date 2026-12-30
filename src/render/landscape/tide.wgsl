@@ -201,6 +201,10 @@ fn surface_bank(pos:vec2f,hard_bank:bool)->vec4f {
     return b;
 }
 
+fn shore_frost(snowpack:f32)->f32 {
+    return select(0.,smoothstep(0.31,0.76,snowpack),u32(geo.climate.z)==1u);
+}
+
 fn moving_water(p:vec2f, b:vec4f, line:f32, cell:vec2f, sight:bool, soft_bank:bool) -> vec3f {
     let xy=vec2f(p.x-p.y,p.x+p.y);
     let t=geo.drift.z;
@@ -310,8 +314,7 @@ fn moving_water(p:vec2f, b:vec4f, line:f32, cell:vec2f, sight:bool, soft_bank:bo
     let white=mix(vec3f(0.79,0.89,0.78),vec3f(0.40,0.68,1.0),open);
     col=mix(col,white,saturate(foam));
     if geo.geology.x>0.0 {
-        col=geo_tide_detail(col,p,b,deep,grad);
-        col=geo_ice_layer(col,p,b,snowpack).rgb;
+        col=geo_tide_detail(col,p,b,deep,grad,shore_frost(snowpack));
     }
     if detail>0. && soft_bank && line> -1.71 {
         // The retreating edge leaves a broken lace of foam over dark

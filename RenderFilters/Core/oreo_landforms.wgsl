@@ -475,11 +475,10 @@ fn lf_ice(col:vec4f,uv:vec2f,offset:vec2f,gap:f32,weight:f32,grit:f32,lod:f32) -
 
 // The alpha lane retains the fraction of open water under the moving
 // shards. Reflections use this same shape, including gaps between floes.
-fn geo_ice_layer(col:vec3f,p:vec2f,b:vec4f,snowpack:f32) -> vec4f {
+fn geo_ice_layer(col:vec3f,p:vec2f,b:vec4f,frost:f32) -> vec4f {
     var sea=vec4f(col,1.);
     let near_shore=1.-smoothstep(0.28,3.613,-b.x);
-    let frost=smoothstep(0.31,0.76,snowpack);
-    if u32(geo.climate.z)!=1u || frost<=0. || near_shore<=0. {return sea;}
+    if frost<=0. || near_shore<=0. {return sea;}
     let seed=geo.drift.xy;
     let lod=max(0.,log2(1./max(0.1,camera.zoom)));
     let xy=vec2f((p.x-p.y)*30.,(p.x+p.y)*15.);
@@ -510,7 +509,7 @@ fn geo_ice_layer(col:vec3f,p:vec2f,b:vec4f,snowpack:f32) -> vec4f {
     return sea;
 }
 
-fn geo_tide_detail(start:vec3f,p:vec2f,b:vec4f,deep:f32,ripple:vec2f) -> vec3f {
+fn geo_tide_detail(start:vec3f,p:vec2f,b:vec4f,deep:f32,ripple:vec2f,frost:f32) -> vec3f {
     let seed=geo.drift.xy;
     let biome=u32(geo.climate.z);
     let lod=max(0.,log2(1./max(0.1,camera.zoom)));
@@ -521,6 +520,7 @@ fn geo_tide_detail(start:vec3f,p:vec2f,b:vec4f,deep:f32,ripple:vec2f) -> vec3f {
         let blue=mix(vec3f(0.123,0.393,0.503),vec3f(0.029,0.113,0.218),deep);
         let whorl=dot(start,vec3f(0.27,0.56,0.17))-(0.39-deep*0.166);
         sea=mix(sea,blue+vec3f(0.72,0.96,1.06)*whorl+0.054*(b.y-0.41),0.89);
+        sea=geo_ice_layer(sea,p,b,frost).rgb;
     } else if biome==4u {
         // Submerged rock bars. Refraction bends the caustics, not the land.
         let reef_uv=(p+0.107*ripple)/13.37+seed;

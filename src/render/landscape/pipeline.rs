@@ -32,8 +32,8 @@ pub(super) struct Pipelines {
 const EMBEDDED: &str = include_str!("../../../RenderFilters/Core/oreo_landforms.wgsl");
 const PLAIN: &str = "
 fn geo_outcrop(s: GeoSample) -> vec3f { return s.legacy; }
-fn geo_tide_detail(start:vec3f, p:vec2f, b:vec4f, depth:f32, ripple:vec2f) -> vec3f { return start; }
-fn geo_ice_layer(c:vec3f,p:vec2f,b:vec4f,snowpack:f32) -> vec4f { return vec4f(c,1.); }
+fn geo_tide_detail(start:vec3f, p:vec2f, b:vec4f, depth:f32, ripple:vec2f, frost:f32) -> vec3f { return start; }
+fn geo_ice_layer(c:vec3f,p:vec2f,b:vec4f,frost:f32) -> vec4f { return vec4f(c,1.); }
 fn geo_vent(p:vec2f, uv:vec2f, coast:f32,snowpack:f32) -> vec4f { return vec4f(0.); }
 ";
 
