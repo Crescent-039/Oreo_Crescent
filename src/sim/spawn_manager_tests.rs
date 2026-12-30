@@ -542,6 +542,41 @@ fn missile_flight_speed_uses_the_ra2_conversion() {
 }
 
 #[test]
+fn mixed_aircraft_roster_uses_slot_number_and_rejects_missiles() {
+    for (roster, expected) in [
+        ("HORNET,SCOUT", ["HORNET", "SCOUT", "HORNET"]),
+        ("SCOUT,V3ROCKET,MISSING", ["SCOUT", "HORNET", "HORNET"]),
+    ] {
+        let text = spawner_rules_text()
+            .replace("2=HORNET", "2=HORNET\n3=SCOUT")
+            .replace(
+                "Spawns=HORNET",
+                &format!("Spawns=HORNET\nSpawns.Types={roster}"),
+            )
+            + "\n[SCOUT]\nStrength=42\nSpawned=yes\nSpeed=12\nLocomotor={4A582746-9839-11d1-B709-00A024DDAFD1}\nMovementZone=Fly\n";
+        let rules = RuleSet::from_ini(&crate::sim::arena_fixture::clear_ground_ini(&text)).unwrap();
+        let mut sim = flat_sim();
+        let id = sim
+            .spawn_object("CARRIER", "Americans", 10, 10, 0, &rules)
+            .unwrap();
+        let wing = sim
+            .substrate
+            .update_spawn_manager(id, |m| {
+                m.slots.iter().map(|s| s.spawn.unwrap()).collect::<Vec<_>>()
+            })
+            .unwrap();
+        assert_eq!(wing.len(), 3);
+        for (child, name) in wing.into_iter().zip(expected) {
+            assert_eq!(
+                sim.interner
+                    .resolve(sim.entities().get(child).unwrap().type_ref()),
+                name
+            );
+        }
+    }
+}
+
+#[test]
 fn reload_due_restores_actual_and_estimated_health_from_child_type() {
     for strength in [75, 100_000, -7, 0, i32::MAX, i32::MIN] {
         let rules = make_spawner_rules_with_hornet_strength(strength);

@@ -521,7 +521,7 @@ impl Apply<'_, '_> {
         };
         self.emit(c, aim, names, c.values[1])
     }
-    fn emit(&mut self, c: Command, aim: TargetKind, names: &[String], slot: i32) {
+    pub(super) fn emit(&mut self, c: Command, aim: TargetKind, names: &[String], slot: i32) {
         if !self
             .sim
             .entities()
@@ -769,6 +769,9 @@ impl Apply<'_, '_> {
                 // owned by a different house. Retry once on free ground,
                 // never force placement or change the assigned house.
                 if e.kind == STAND {
+                    if e.args[3] & 16 != 0 {
+                        return place(self, self.gift_position(c, 2, roll, true));
+                    }
                     return None;
                 }
                 let alternative =
@@ -792,6 +795,9 @@ impl Apply<'_, '_> {
             if e.kind == STAND {
                 if let Some(clock) = self.sim.ext_modules.kratos_mut().clock(c) {
                     clock.child = id
+                }
+                if e.args[3] & 16 != 0 {
+                    self.stand(Command { child: id, ..c }, e);
                 }
             } else if let Some(unit) = Subject::read(self.sim.kratos_inputs(), self.rules, id) {
                 let health = if e.args[14] != 0 && parent.is_some_and(|p| p.health > 0) {

@@ -96,7 +96,7 @@ impl Apply<'_, '_> {
         )
         .is_some()
     }
-    fn stand(&mut self, c: Command, e: &Effect) {
+    pub(super) fn stand(&mut self, c: Command, e: &Effect) {
         let Some(master) = self.sim.entities().get(c.id) else {
             return;
         };
@@ -108,7 +108,62 @@ impl Apply<'_, '_> {
         let Some(child) = self.sim.entities().get(c.child) else {
             return;
         };
-        if (child.position.rx(), child.position.ry()) != desired {
+        if flags & 16 != 0 {
+            use crate::util::flh_transform::{FlhBasis, FlhFacings, native_flh_world_delta};
+            if !child.is_alive()
+                || child.in_limbo()
+                || child.category() == EntityCategory::Structure
+                || child.passenger_role().transporter().is_some()
+                || master.in_limbo()
+            {
+                return;
+            }
+            let frame = self.sim.session.binary_frame();
+            let heading = body.current(frame);
+            let aim = if flags & 32 != 0 {
+                master
+                    .barrel_facing
+                    .as_ref()
+                    .map_or(heading, |t| t.current(frame))
+            } else {
+                heading
+            };
+            let [f, l, h] = e.offset.map(|v| v.clamp(-32767, 32767));
+            let Some((dx, dy, dz)) = native_flh_world_delta(
+                f,
+                l,
+                h,
+                0,
+                FlhFacings {
+                    aim,
+                    body: heading,
+                    matrix: heading,
+                },
+                0,
+                FlhBasis::NoLocomotor,
+            ) else {
+                return;
+            };
+            let mut anchor = position_world_coord(&master.position);
+            anchor.x = anchor.x.saturating_add(dx);
+            anchor.y = anchor.y.saturating_add(dy);
+            anchor.z = anchor.z.saturating_add(dz);
+            if anchor.x < 0
+                || anchor.y < 0
+                || anchor.x / 256 > i32::from(u16::MAX)
+                || anchor.y / 256 > i32::from(u16::MAX)
+                || !self.sim.resolved_terrain().is_some_and(|grid| {
+                    grid.cell((anchor.x / 256) as u16, (anchor.y / 256) as u16)
+                        .is_some()
+                })
+            {
+                return;
+            }
+            if position_world_coord(&child.position) != anchor {
+                self.sim
+                    .foot_set_location_marked(c.child, anchor, self.rules, self.overlays);
+            }
+        } else if (child.position.rx(), child.position.ry()) != desired {
             self.warp(c, c.child, desired);
         }
         let Some(child) = self.sim.substrate.entities.get_mut(c.child) else {
@@ -407,7 +462,22 @@ impl Apply<'_, '_> {
         for (index, (_, id, source, old)) in targets.into_iter().enumerate() {
             match c.operation {
                 op::INTERCEPT => {
-                    self.remove(c, id, true);
+                    let manager = self.sim.ext_modules.kratos();
+                    // A reflected round retains its original source house. Do
+                    // not spend every scan converting the same shot again.
+                    if manager.intercepts.contains_key(&id)
+                        || ((!e.watch.is_empty() || e.args[5] != 0)
+                            && manager.converted.contains(&id))
+                        || (!e.secondary.is_empty()
+                            && manager.intercepts.values().any(|p| p.round == id))
+                    {
+                        continue;
+                    }
+                    if !e.secondary.is_empty() {
+                        self.launch_intercept(c, e, id);
+                        break;
+                    }
+                    self.resolve_intercept(c, e, id);
                     if c.values[0] != 0 {
                         break;
                     }

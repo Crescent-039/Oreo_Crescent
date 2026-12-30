@@ -5,6 +5,7 @@
 //! mutate the list being traversed, even if it creates or destroys its source.
 mod actions;
 mod decision;
+mod interception;
 mod planner;
 mod spatial;
 #[cfg(all(test, tests_sim_h_o))]
@@ -43,6 +44,8 @@ pub(crate) enum DamageStage {
 #[derive(Clone, Debug, Default, Hash, Serialize, Deserialize)]
 pub(crate) struct Manager {
     holders: BTreeMap<u64, Holder>,
+    intercepts: BTreeMap<u64, interception::Pursuit>,
+    converted: std::collections::BTreeSet<u64>,
     flights: BTreeMap<u64, spatial::Flight>,
     deflected_until: BTreeMap<u64, u32>,
     commands: VecDeque<Command>,
@@ -551,6 +554,8 @@ impl Manager {
     pub(crate) fn is_empty(&self) -> bool {
         self.holders.is_empty()
             && self.flights.is_empty()
+            && self.intercepts.is_empty()
+            && self.converted.is_empty()
             && self.deflected_until.is_empty()
             && self.commands.is_empty()
             && self.releases.is_empty()

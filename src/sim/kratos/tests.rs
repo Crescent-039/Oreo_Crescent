@@ -391,6 +391,31 @@ Immune.Radiation=yes\n",
 }
 
 #[test]
+fn kratos_native_local_mount_tracks_subcell_and_height() {
+    let Some(mut t) = scene(
+        "[KBindings]\nAttachEffectTypes=Socket\n[Socket]\nStand.Type=E1\nStand.Offset=90,0,450\nStand.LocalFLH=yes\nStand.SameTarget=no\n",
+    ) else {
+        return;
+    };
+    let id = t.a;
+    assert!(t.grant(id, id, "Socket"));
+    t.phase();
+    let child = t.holder(id).effects[0].clocks[0].child;
+    let [x, y, z] = t.pose(id);
+    let [a, b, h] = t.pose(child);
+    assert_eq!(h - z, 450);
+    assert!((87..=91).contains(&((x - a).pow(2) + (y - b).pow(2)).isqrt()));
+    let sim = &mut t.world.runtime.simulation;
+    let frame = sim.session.binary_frame();
+    let body = &mut sim.substrate.entities.get_mut(id).unwrap().body_facing;
+    body.snap(body.current(frame).wrapping_add(32768), frame);
+    t.phase();
+    let [u, v, w] = t.pose(child);
+    assert!((u + a - 2 * x).abs() <= 2 && (v + b - 2 * y).abs() <= 2);
+    assert_eq!(w, h);
+}
+
+#[test]
 fn kratos_native_real_spawn_follow_convert_and_remove() {
     let Some(mut t) = scene(
         "[KBindings]\nAttachEffectTypes=KStand,KGift,KTransform,KRemove
@@ -650,6 +675,143 @@ FireSuperWeapon.ToTarget=no\n",
         t.entity(a).invulnerability.is_none(),
         "real launch requires charge"
     );
+}
+
+#[test]
+fn kratos_native_pursuit_requires_contact() {
+    let Some(mut t) = patched(
+        "[KBindings]
+AttachEffectTypes=Defence
+[Defence]
+AntiMissile.Enable=yes
+AntiMissile.Range=8
+AntiMissile.ScanAll=yes
+AntiMissile.InterceptWeapon=CounterRound
+AntiMissile.ContactRadius=32
+[CounterRound]
+Damage=0
+Range=10
+ROF=4
+Speed=12
+Projectile=AAHeatSeeker
+Warhead=AP
+",
+        // Retail processing reaches weapons via a registered techno slot.
+        &[("[HTNK]", "DeathWeapon=CounterRound")],
+    ) else {
+        return;
+    };
+    let weapon = t.rules().weapon("CounterRound").expect("registered counter");
+    assert_eq!(weapon.damage, 0);
+    assert!(t.rules().projectile("AAHeatSeeker").is_some());
+    let (a, b) = (t.a, t.b);
+    t.shoot(a, b);
+    let id = t.bullets()[0];
+    assert!(t.grant(b, b, "Defence"));
+    t.phase();
+    let lock = &t.sim().ext_modules.kratos().intercepts[&id];
+    assert!(t.bullets().contains(&lock.round));
+    assert!(t.bullets().contains(&id));
+    let round = lock.round;
+    let data = crate::sim::snapshot::GameSnapshot::save(t.sim(), 0, 0, "intercept", 0);
+    let restored = crate::sim::snapshot::GameSnapshot::load(&data)
+        .unwrap()
+        .restore_references_for_test()
+        .unwrap();
+    assert_eq!(
+        restored.ext_modules.kratos().checksum(),
+        t.sim().ext_modules.kratos().checksum()
+    );
+    // Suppress both natural detonation and misses: at the same position
+    // the next phase must retire both objects, without ticking the world.
+    let pos = t.sim().projectiles.get(id).unwrap().position();
+    t.world
+        .runtime
+        .simulation
+        .projectiles
+        .get_mut(round)
+        .unwrap()
+        .set_position_for_test(pos);
+    t.phase();
+    assert!(t.sim().ext_modules.kratos().intercepts.is_empty());
+    assert!(!t.bullets().contains(&id));
+    assert!(!t.bullets().contains(&round));
+}
+
+#[test]
+fn kratos_native_live_counter_meets_incoming_shot() {
+    let Some(mut t) = patched(
+        "[KBindings]
+AttachEffectTypes=Defence
+[Defence]
+AntiMissile.Enable=yes
+AntiMissile.Range=8
+AntiMissile.ScanAll=yes
+AntiMissile.InterceptWeapon=CounterRound
+AntiMissile.PayloadWeapon=105mm
+AntiMissile.ReturnToSender=yes
+AntiMissile.ContactRadius=128
+[CounterRound]
+Damage=0
+Range=10
+ROF=4
+Speed=80
+Projectile=AAHeatSeeker
+Warhead=AP
+",
+        &[("[HTNK]", "DeathWeapon=CounterRound")],
+    ) else {
+        return;
+    };
+    let (a, b) = (t.a, t.b);
+    t.shoot(a, b);
+    let id = t.bullets()[0];
+    assert!(t.grant(b, b, "Defence"));
+    t.phase();
+    let round = t.sim().ext_modules.kratos().intercepts[&id].round;
+    let mut samples = Vec::new();
+    for _ in 0..30 {
+        t.tick(1);
+        samples.push([id, round].map(|id| t.sim().projectiles.get(id).map(|p| p.position())));
+        if t.sim().ext_modules.kratos().converted.contains(&id) {
+            assert!(!t.bullets().contains(&round));
+            assert_eq!(
+                t.sim().projectiles.get(id).unwrap().target(),
+                crate::sim::projectile::ProjectileTarget::Entity(a)
+            );
+            return;
+        }
+    }
+    panic!("incoming round was never redirected in flight: {samples:?}");
+}
+
+#[test]
+fn kratos_native_exchange_preserves_id_and_firer() {
+    let Some(mut t) = scene(
+        "[KBindings]\nAttachEffectTypes=Swap\n[Swap]\nAntiMissile.Enable=yes\nAntiMissile.Range=8\nAntiMissile.ScanAll=yes\nAntiMissile.PayloadWeapon=120mm\nAntiMissile.ReturnToSender=yes\n",
+    ) else {
+        return;
+    };
+    let (a, b) = (t.a, t.b);
+    t.shoot(b, a);
+    let id = t.bullets()[0];
+    let before = t.sim().projectiles.get(id).unwrap().payload();
+    assert!(t.grant(a, a, "Swap"));
+    t.phase();
+    let shot = t.sim().projectiles.get(id).unwrap();
+    assert_eq!(shot.source_id(), b);
+    assert_eq!(
+        shot.target(),
+        crate::sim::projectile::ProjectileTarget::Entity(b)
+    );
+    assert_eq!(
+        shot.payload().base_damage,
+        t.rules().weapon("120mm").unwrap().damage
+    );
+    assert_ne!(before.installed_weapon(), shot.payload().installed_weapon());
+    assert!(t.sim().ext_modules.kratos().converted.contains(&id));
+    t.tick(120);
+    assert!(!t.sim().ext_modules.kratos().converted.contains(&id));
 }
 
 #[test]

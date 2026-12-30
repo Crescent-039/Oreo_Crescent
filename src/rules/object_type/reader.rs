@@ -755,6 +755,9 @@ impl ObjectType {
             // Spawn manager pool. Constructor null; only the ordered Process
             // owner reads `Spawns=`.
             spawns: None,
+            spawn_slots: section.read_list("Spawns.Types", 0x800)
+                .unwrap_or_default().into_iter().take(SPAWNS_NUMBER_LIMIT as usize)
+                .map(|name| name.trim().to_ascii_uppercase()).collect(),
             spawns_number: section.read_int("SpawnsNumber", 0).min(SPAWNS_NUMBER_LIMIT),
             spawn_regen_rate: section.read_int("SpawnRegenRate", 0).max(0) as u32,
             spawn_reload_rate: section.read_int("SpawnReloadRate", 0).max(0) as u32,

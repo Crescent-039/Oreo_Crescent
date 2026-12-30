@@ -1224,6 +1224,14 @@ impl RuleSet {
             })
             .collect::<BTreeMap<_, _>>()
             .hash(&mut hasher);
+        let rosters = self.object_list.iter()
+            .filter(|o| !o.spawn_slots.is_empty())
+            .map(|o| ((o.category, o.id.to_ascii_uppercase()), &o.spawn_slots))
+            .collect::<BTreeMap<_, _>>();
+        if !rosters.is_empty() {
+            b"aircraft-rosters-v1".hash(&mut hasher);
+            rosters.hash(&mut hasher);
+        }
         let infantry_death_anims = Self::by_upper_id(
             self.object_list
                 .iter()

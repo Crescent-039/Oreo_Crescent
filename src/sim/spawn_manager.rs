@@ -819,7 +819,7 @@ trait SpawnFill: SpawnPool {
     /// 100613A0).
     fn pool_is_spawn_missile(&self) -> bool;
     /// Case 7's `CreateObject(owner's house)` (type vt+0x8C).
-    fn create_child(&mut self) -> Option<u64>;
+    fn create_child(&mut self, index: usize) -> Option<u64>;
     /// `Limbo` (vt+0xD4, `FootClass::Limbo`).
     fn limbo(&mut self, child: u64);
     /// The child's SpawnOwner (`+0x2D4`) set to the owner (`0x006B7947`).
@@ -1047,7 +1047,7 @@ fn fill_slot(host: &mut impl SpawnFill, index: usize) {
     // leaves out a node whose CreateObject fails (`0x006B6D5A`); a VERA
     // construction that fails leaves the slot regenerating for the next pass.
     // Trigger: a `Spawns=` type VERA cannot construct (none in retail).
-    let Some(child) = host.create_child() else {
+    let Some(child) = host.create_child(index) else {
         return;
     };
     // `0x006B78F8..0x006B792C`: the node's IsSpawnMissile from the pool type.
@@ -1541,9 +1541,10 @@ impl SpawnFill for WorldSpawn<'_, '_> {
         )
     }
 
-    fn create_child(&mut self) -> Option<u64> {
+    fn create_child(&mut self, index: usize) -> Option<u64> {
         let rules = self.context.rules();
         let order = ChildOrder::of(
+            index,
             &mut self.sim.substrate,
             &self.sim.interner,
             &self.sim.session,
@@ -2023,9 +2024,10 @@ impl SpawnFill for PoolSpawn<'_, '_> {
         )
     }
 
-    fn create_child(&mut self) -> Option<u64> {
+    fn create_child(&mut self, index: usize) -> Option<u64> {
         let rules = self.context.rules();
         let order = ChildOrder::of(
+            index,
             &mut *self.substrate,
             &*self.interner,
             self.session,
@@ -2154,6 +2156,7 @@ impl<'r> ChildOrder<'r> {
     /// hosts' `manager` does; `None` without the owner or for a `Spawns=`
     /// name that is no AircraftType.
     fn of(
+        index: usize,
         substrate: &mut ObjectSubstrate,
         interner: &crate::sim::intern::StringInterner,
         session: &crate::sim::scenario_session::ScenarioSession,
@@ -2165,10 +2168,20 @@ impl<'r> ChildOrder<'r> {
         let house = owner.owner();
         let (rx, ry, z) = (owner.position.rx(), owner.position.ry(), owner.position.z());
         let facing = owner.body_facing_byte(session.binary_frame());
-        let object = rules.object_in_category(
-            crate::rules::object_type::ObjectCategory::Aircraft,
-            interner.resolve(spawn_type),
-        )?;
+        use crate::rules::object_type::ObjectCategory;
+        let base = interner.resolve(spawn_type);
+        let default = rules.object_in_category(ObjectCategory::Aircraft, base)?;
+        // Constructor and regeneration must choose the same type, even when
+        // other slots die out of order. Missile pools share launch timers.
+        let object = interner
+            .object_type(owner.type_ref(), rules)
+            .map(|carrier| &carrier.spawn_slots)
+            .filter(|slots| !slots.is_empty() && rules.spawn_missile_wait_frames(base).is_none())
+            .and_then(|slots| {
+                rules.object_in_category(ObjectCategory::Aircraft, &slots[index % slots.len()])
+            })
+            .filter(|kind| kind.spawned && rules.spawn_missile_wait_frames(&kind.id).is_none())
+            .unwrap_or(default);
         Some(Self {
             object,
             house,

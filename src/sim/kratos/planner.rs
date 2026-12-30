@@ -794,12 +794,16 @@ impl Manager {
         {
             self.death(sim, rules, unit);
         }
+        self.converted.remove(&id);
         self.deflected_until.remove(&id);
     }
 
     fn advance(&mut self, sim: &mut Simulation, rules: &RuleSet) {
         // Stable IDs fix the relative order of simultaneous effects. Skip
         // types with no bindings before resolving more expensive owner state.
+        self.converted.retain(|&id| {
+            sim.projectiles.get(id).is_some() && !sim.object_is_pending_delete(id)
+        });
         self.deflected_until.retain(|&id, until| {
             *until > sim.session.binary_frame()
                 && sim.projectiles.get(id).is_some()
@@ -905,6 +909,15 @@ impl Simulation {
         let releases = self.ext_modules.kratos().releases.len().min(MAX_COMMANDS);
         let mut budget = MAX_COMMANDS - releases;
         self.ext_modules.kratos_mut().executing = true;
+        if !self.ext_modules.kratos().intercepts.is_empty() {
+            super::actions::Apply {
+                sim: self,
+                rules,
+                overlays,
+                effects,
+            }
+            .guide_intercepts();
+        }
         // Never reject an undo because an ordinary action queue filled up.
         // Keep the same per-frame work limit and process only this generation.
         for _ in 0..releases {
