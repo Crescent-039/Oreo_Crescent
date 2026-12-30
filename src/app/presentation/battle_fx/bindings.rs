@@ -54,6 +54,7 @@ impl BattleFx {
         self.push(
             book,
             Cast {
+                animation: None,
                 name: b.effect.clone(),
                 event: b.event,
                 handle,
@@ -174,6 +175,7 @@ impl BattleFx {
             self.push(
                 book,
                 Cast {
+                    animation: None,
                     name: name.to_owned(),
                     event: Event::Signal,
                     handle,
@@ -394,6 +396,70 @@ impl BattleFx {
                     fire.attacker_id as u32 ^ now as u32,
                 );
             }
+        }
+        if has(Event::Animation) {
+            let mut visible = BTreeMap::new();
+            let bindings: Vec<_> = book
+                .manifest
+                .bindings
+                .iter()
+                .filter_map(|b| {
+                    if b.event != Event::Animation {
+                        return None;
+                    }
+                    Some((b, b.name.as_deref()?))
+                })
+                .collect();
+            let candidates = sim
+                .anims()
+                .map(|(&id, a)| (id, a.type_id(), a.native_unique_id()))
+                .chain(sim.presentation_anims().filter_map(|(id, _)| {
+                    let a = sim.anim(id)?;
+                    Some((id, a.type_id(), a.native_unique_id()))
+                }));
+            for (id, kind, generation) in candidates {
+                let name = names.resolve(kind);
+                if !bindings.iter().any(|(_, n)| n.eq_ignore_ascii_case(name)) {
+                    continue;
+                }
+                let key = Native {
+                    id,
+                    generation,
+                    kind,
+                    replace: false,
+                };
+                let Some(point) = view.animation(key) else {
+                    continue;
+                };
+                let identity = (key.generation, kind);
+                visible.insert(id, identity);
+                if self.animations.get(&id) == Some(&identity) {
+                    continue;
+                }
+                for (b, _) in bindings
+                    .iter()
+                    .filter(|(_, n)| n.eq_ignore_ascii_case(name))
+                {
+                    let prior = self.next;
+                    self.bind(
+                        &book,
+                        b,
+                        Pin::at(point),
+                        None,
+                        (id as u32) ^ now as u32,
+                        None,
+                    );
+                    if prior != self.next
+                        && let Some(c) = self.casts.last_mut()
+                    {
+                        c.animation = Some(Native {
+                            replace: b.replace_native,
+                            ..key
+                        });
+                    }
+                }
+            }
+            self.animations = visible;
         }
         if has(Event::Projectile) {
             let mut visible = BTreeSet::new();

@@ -23,6 +23,7 @@ pub(crate) struct Quad {
 pub(crate) struct Draw {
     pub stage: Stage,
     pub phase: u8,
+    pub order: i16,
     pub material: usize,
     pub quad: Quad,
 }
@@ -31,6 +32,7 @@ pub(crate) struct Draw {
 pub(crate) struct Plan {
     pub draws: Vec<Draw>,
     pub owner_keys: BTreeMap<u64, u32>,
+    pub replaced: std::collections::BTreeSet<u64>,
     pub owners: bool,
     pub terrain: bool,
     pub dropped: usize,
@@ -45,7 +47,7 @@ pub(crate) struct Plan {
 impl Plan {
     pub fn sort(&mut self, book: &Book) {
         // Preserve authored order even when transparent layers overlap.
-        self.draws.sort_by_key(|d| (d.stage, d.phase));
+        self.draws.sort_by_key(|d| (d.stage, d.phase, d.order));
         let mut prior = None;
         let mut copy = false;
         let materials: Vec<_> = book.manifest.materials.values().collect();
@@ -227,7 +229,7 @@ impl Renderer {
                 color,
             ],
         );
-        let art_layout = layout(device, &[color]);
+        let art_layout = layout(device, &[color, color]);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("BattleFX material ABI"),
             bind_group_layouts: &[Some(&scene_layout), Some(&art_layout)],
@@ -296,12 +298,20 @@ impl Renderer {
                 .as_ref()
                 .and_then(|p| art.get(p))
                 .unwrap_or(&white);
+            let auxiliary = mat
+                .auxiliary
+                .as_ref()
+                .and_then(|p| art.get(p))
+                .unwrap_or(&white);
             materials.push(Material {
                 pipeline: pipeline.clone(),
                 art: bind(
                     device,
                     &art_layout,
-                    &[BindingResource::TextureView(texture)],
+                    &[
+                        BindingResource::TextureView(texture),
+                        BindingResource::TextureView(auxiliary),
+                    ],
                 ),
                 scene: shader.scene,
                 owners: shader.owners,
@@ -349,7 +359,7 @@ impl Renderer {
         plan: &Plan,
         camera: CameraUniform,
         viewport: [u32; 4],
-        tick: u64,
+        tick: f32,
         light: [f32; 4],
         terrain: bool,
     ) {
@@ -385,7 +395,7 @@ impl Renderer {
             [
                 size.width as f32,
                 size.height as f32,
-                tick as f32,
+                tick,
                 u8::from(srgb) as f32,
             ],
             [x as f32, y as f32, (x + w) as f32, (y + h) as f32],

@@ -274,6 +274,7 @@ fn run() -> anyhow::Result<Option<serde_json::Value>> {
         project::create_project(&root)?;
     }
     if launch.is_none()
+        && !matches!(forge, Some(project::forge::Entry::FxMcp))
         && root
             .canonicalize()?
             .parent()

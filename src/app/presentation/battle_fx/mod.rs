@@ -91,8 +91,38 @@ impl View<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Native {
+    id: u64,
+    generation: i32,
+    kind: InternedId,
+    replace: bool,
+}
+
+impl View<'_> {
+    /// Only free, visible AnimClass art is eligible. Exclude building
+    /// slots and attached status pieces regardless of the requested name.
+    fn animation(&self, key: Native) -> Option<Point> {
+        let a = self.sim.anim(key.id)?;
+        if a.native_unique_id() != key.generation
+            || a.type_id() != key.kind
+            || a.owner_entity().is_some()
+            || a.building_slot().is_some()
+            || a.is_building_anim()
+            || a.hidden_for(self.viewer)
+            || (a.is_presentation() && a.presentation_layer().is_none())
+        {
+            return None;
+        }
+        let p = self.sim.anim_absolute_coord(key.id)?;
+        let xyz = [p.x, p.y, p.z];
+        self.sees(xyz).then_some(xyz)
+    }
+}
+
 #[derive(Clone)]
 struct Cast {
+    animation: Option<Native>,
     name: String,
     event: Event,
     handle: Option<Handle>,
@@ -131,7 +161,17 @@ impl Cast {
         {
             return false;
         }
-        let origin = self.origin.refresh(view, false);
+        let origin = if let Some(key) = self.animation {
+            if let Some(p) = view.animation(key) {
+                self.origin.xyz = p;
+                true
+            } else {
+                self.animation = None;
+                false
+            }
+        } else {
+            self.origin.refresh(view, false)
+        };
         let target = self
             .target
             .as_mut()
@@ -172,6 +212,7 @@ pub(crate) struct BattleFx {
     next: u64,
     casts: Vec<Cast>,
     projectiles: BTreeSet<u64>,
+    animations: BTreeMap<u64, (i32, InternedId)>,
     commands: Vec<(usize, serde_json::Value)>,
     plan: Plan,
     dropped: u64,
@@ -186,6 +227,85 @@ fn read(assets: &AssetManager, bytes: &[u8]) -> Result<Book> {
             .read_mod_file_bounded(file, max)?
             .with_context(|| format!("missing {file} in selected mod"))
     })
+}
+
+/// Discover a newly written flat FX file between catalogue scans only for
+/// the opt-in offline watcher. The regular network path always uses the
+/// selected asset catalogue. Paths come from the checked document.
+fn read_asset(
+    assets: &AssetManager,
+    name: &str,
+    max: usize,
+    watch: bool,
+) -> Result<Option<Arc<[u8]>>> {
+    if watch && let Some(dir) = assets.mod_dir() {
+        use std::io::Read;
+        ensure!(oreo_fx::identifier(name), "expected a flat asset name");
+        let path = dir.join(name);
+        match std::fs::symlink_metadata(&path) {
+            Ok(m) => {
+                ensure!(
+                    m.is_file() && m.len() <= max as u64,
+                    "not a bounded regular file: {name}"
+                );
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    ensure!(
+                        m.file_attributes() & 0x400 == 0,
+                        "unexpected reparse point: {name}"
+                    );
+                }
+                let mut bytes = Vec::with_capacity(m.len() as usize);
+                std::fs::File::open(path)?
+                    .take(max as u64 + 1)
+                    .read_to_end(&mut bytes)?;
+                ensure!(bytes.len() <= max, "oversized {name}");
+                return Ok(Some(bytes.into()));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(assets.read_mod_file_bounded(name, max)?)
+}
+
+fn watched(
+    raw: &[u8],
+    last: &mut String,
+    mut read: impl FnMut(&str, usize) -> Result<Arc<[u8]>>,
+) -> Result<Option<Book>> {
+    let manifest = oreo_fx::parse(raw)?;
+    let mut stamp = crate::util::sha256::sha256_hex(raw);
+    let mut files = BTreeMap::new();
+    let mut budget = 128usize << 20;
+    for material in manifest.materials.values() {
+        for (name, max) in std::iter::once((&material.shader, oreo_fx::MAX_SHADER)).chain(
+            material
+                .texture
+                .iter()
+                .chain(&material.auxiliary)
+                .map(|t| (t, oreo_fx::MAX_TEXTURE)),
+        ) {
+            if files.contains_key(name) {
+                continue;
+            }
+            let bytes = read(name, max.min(budget))?;
+            budget = budget
+                .checked_sub(bytes.len())
+                .context("offline source budget")?;
+            stamp.push_str(&crate::util::sha256::sha256_hex(&bytes));
+            files.insert(name.clone(), bytes);
+        }
+    }
+    if *last == stamp {
+        return Ok(None);
+    }
+    *last = stamp;
+    oreo_fx::load(raw, |name, _| {
+        files.remove(name).context("missing staged asset")
+    })
+    .map(Some)
 }
 
 impl BattleFx {
@@ -212,46 +332,21 @@ impl BattleFx {
             return;
         };
         let result = (|| -> Result<()> {
-            let Some(raw) = assets.read_mod_file_bounded(MANIFEST, MAX_DOCUMENT)? else {
+            let Some(raw) = read_asset(assets, MANIFEST, MAX_DOCUMENT, self.watch)? else {
                 return Ok(());
             };
-            let mut stamp = crate::util::sha256::sha256_hex(&raw);
-            if self.watch {
-                if let Some(book) = &self.book {
-                    for (file, _) in book.files.iter().filter(|(k, _)| k.as_str() != MANIFEST) {
-                        let max = if file.to_ascii_lowercase().ends_with(".png") {
-                            oreo_fx::MAX_TEXTURE
-                        } else {
-                            oreo_fx::MAX_SHADER
-                        };
-                        if let Some(b) = assets.read_mod_file_bounded(file, max)? {
-                            stamp.push_str(&crate::util::sha256::sha256_hex(&b));
-                        }
-                    }
-                }
-                if stamp == self.last_hash {
+            let book = if self.watch {
+                let Some(next) = watched(&raw, &mut self.last_hash, |name, max| {
+                    read_asset(assets, name, max, true)?
+                        .with_context(|| format!("missing {name} in selected mod"))
+                })?
+                else {
                     return Ok(());
-                }
-            }
-            let mut full = stamp;
-            let initial = self.book.is_none();
-            if !initial {
-                self.last_hash = full.clone();
-            }
-            let book = Arc::new(read(assets, &raw)?);
-            if initial && self.watch {
-                for file in book.files.keys().filter(|k| k.as_str() != MANIFEST) {
-                    let max = if file.to_ascii_lowercase().ends_with(".png") {
-                        oreo_fx::MAX_TEXTURE
-                    } else {
-                        oreo_fx::MAX_SHADER
-                    };
-                    if let Some(b) = assets.read_mod_file_bounded(file, max)? {
-                        full.push_str(&crate::util::sha256::sha256_hex(&b));
-                    }
-                }
-            }
-            self.last_hash = full;
+                };
+                Arc::new(next)
+            } else {
+                Arc::new(read(assets, &raw)?)
+            };
             if self.book.is_some() {
                 // Commit the replacement only after wgpu accepts all pipelines.
                 self.pending = Some(book);
@@ -278,7 +373,20 @@ impl BattleFx {
         );
         self.casts
             .retain(|c| book.manifest.effects.contains_key(&c.name));
-        self.projectiles.clear();
+        // Old casts keep their stamped parameters until they finish. A
+        // live projectile must not spawn a duplicate on a shader-only edit.
+        if !book
+            .manifest
+            .bindings
+            .iter()
+            .any(|b| b.event == Event::Projectile)
+        {
+            self.projectiles.clear();
+        }
+        // A changed replacement policy must take effect even if the
+        // underlying native animation was already being displayed.
+        self.casts.retain(|c| c.animation.is_none());
+        self.animations.clear();
         self.book = Some(book);
     }
 

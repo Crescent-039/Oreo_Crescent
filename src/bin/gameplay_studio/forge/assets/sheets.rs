@@ -80,7 +80,10 @@ impl Sheet {
         let mat = manifest
             .materials
             .values()
-            .find(|m| m.texture.as_ref() == Some(&self.output))
+            .find(|m| {
+                m.texture.as_ref() == Some(&self.output)
+                    || m.auxiliary.as_ref() == Some(&self.output)
+            })
             .context("sheet output must be a declared texture")?;
         let [cols, rows] = mat.atlas;
         ensure!(

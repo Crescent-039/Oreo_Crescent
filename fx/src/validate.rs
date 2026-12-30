@@ -170,6 +170,38 @@ fn layer(l: &Layer, m: &Manifest, nparams: usize) -> Result<()> {
         l.min_quality <= 2 && (1..=1024).contains(&l.count),
         "invalid count or quality"
     );
+    if let Some(p) = l.playback {
+        ensure!(
+            (0.001..=1000.).contains(&p.fps) && (0.001..=1000.).contains(&p.ticks_per_second),
+            "playback needs positive fps and ticksPerSecond up to 1000"
+        );
+        ensure!(
+            !l.tracks.contains_key("frame"),
+            "choose playback or a frame track"
+        );
+        for item in std::iter::once(mat).chain(l.fallback.iter().map(|k| &m.materials[k])) {
+            ensure!(
+                item.texture.is_some()
+                    && p.first < item.frames()
+                    && p.length
+                        .is_none_or(|n| n > 0 && n <= item.frames() - p.first),
+                "playback range exceeds material or fallback atlas"
+            );
+        }
+    }
+    ensure!(
+        !l.fit_screen || (l.anchor == Anchor::Screen && l.motion == Motion::Static),
+        "fitScreen requires a static screen anchor"
+    );
+    ensure!(
+        (0.0..=1.0).contains(&l.variation)
+            && (0.0..=1.0).contains(&l.bounce)
+            && (0.0..=4096.).contains(&l.turbulence)
+            && l.sector[0].abs() <= 65536.
+            && l.sector[1].abs() <= 360.
+            && l.acceleration.iter().all(|v| v.abs() <= 65536.),
+        "invalid particle controls"
+    );
     let span = l.span.unwrap_or(1.0 - l.start - l.stagger);
     ensure!(
         l.start >= 0.0 && l.stagger >= 0.0 && span > 0.0 && l.start + span + l.stagger <= 1.000001,
@@ -235,10 +267,17 @@ fn check(m: &Manifest) -> Result<()> {
             "invalid material or pass {id}"
         );
         asset(&mat.shader, ".fx.wgsl")?;
-        if let Some(path) = &mat.texture {
+        ensure!(
+            mat.auxiliary.is_none() || mat.texture.is_some(),
+            "auxiliary needs a color texture"
+        );
+        for path in mat.texture.iter().chain(&mat.auxiliary) {
             asset(path, ".png")?;
         }
-        for path in std::iter::once(&mat.shader).chain(&mat.texture) {
+        for path in std::iter::once(&mat.shader)
+            .chain(&mat.texture)
+            .chain(&mat.auxiliary)
+        {
             ensure!(
                 names
                     .insert(path.to_ascii_lowercase(), path)
@@ -304,9 +343,25 @@ fn check(m: &Manifest) -> Result<()> {
             e.cycles != 0
                 || matches!(
                     b.event,
-                    Event::Start | Event::Preview | Event::Shield | Event::Projectile
+                    Event::Start
+                        | Event::Preview
+                        | Event::Shield
+                        | Event::Projectile
+                        | Event::Animation
                 ),
             "binding {i}: unbounded lifetime needs a persistent anchor"
+        );
+        ensure!(
+            b.event != Event::Animation || b.name.is_some(),
+            "animation binding {i} requires an exact standalone animation name"
+        );
+        ensure!(
+            !b.replace_native
+                || (b.event == Event::Animation
+                    && e.layers.iter().any(|l| l.anchor == Anchor::Origin
+                        && l.mask == Mask::None
+                        && m.materials[&l.material].stage != Stage::Ground)),
+            "replaceNative needs an animation binding and an unmasked origin layer in body or world"
         );
         options(b.duration, b.radius, b.strength).with_context(|| format!("bindings[{i}]"))?;
         e.values(&b.params)
@@ -315,7 +370,10 @@ fn check(m: &Manifest) -> Result<()> {
     Ok(())
 }
 
-pub fn load(data: &[u8], mut read: impl FnMut(&str, usize) -> Result<Arc<[u8]>>) -> Result<Book> {
+/// Validate paths and all references before performing I/O. An offline
+/// watcher can fingerprint the *candidate* dependency list, even while
+/// its new shader is incomplete.
+pub fn parse(data: &[u8]) -> Result<Manifest> {
     ensure!(
         data.len() <= MAX_DOCUMENT,
         "{MANIFEST} exceeds {MAX_DOCUMENT} bytes"
@@ -324,6 +382,11 @@ pub fn load(data: &[u8], mut read: impl FnMut(&str, usize) -> Result<Arc<[u8]>>)
         serde_json::from_slice(data.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(data))
             .context(MANIFEST)?;
     check(&m)?;
+    Ok(m)
+}
+
+pub fn load(data: &[u8], mut read: impl FnMut(&str, usize) -> Result<Arc<[u8]>>) -> Result<Book> {
+    let m = parse(data)?;
     let mut shaders = BTreeMap::new();
     let mut textures = BTreeMap::new();
     let mut files = BTreeMap::from([(MANIFEST.to_owned(), data.len())]);
@@ -341,7 +404,7 @@ pub fn load(data: &[u8], mut read: impl FnMut(&str, usize) -> Result<Arc<[u8]>>)
             mat.stage != Stage::Ground || !shaders[&mat.shader].owners,
             "ground material {key} reads object coverage"
         );
-        if let Some(path) = &mat.texture {
+        for path in mat.texture.iter().chain(&mat.auxiliary) {
             if !textures.contains_key(path) {
                 let bytes = read(path, MAX_TEXTURE).with_context(|| path.clone())?;
                 ensure!(bytes.len() <= MAX_TEXTURE, "oversized {path}");
@@ -366,20 +429,47 @@ pub fn load(data: &[u8], mut read: impl FnMut(&str, usize) -> Result<Arc<[u8]>>)
 }
 
 pub fn capabilities() -> Value {
+    let wgsl = include_str!("frame.wgsl");
+    let fields = wgsl
+        .split_once("struct Fx {")
+        .and_then(|(_, tail)| tail.split_once('}'))
+        .map(|(fields, _)| fields.trim())
+        .unwrap_or_default();
+    let helpers: Vec<_> = wgsl
+        .lines()
+        .filter(|l| l.starts_with("fn fx_"))
+        .map(|l| l.trim_end_matches(" {"))
+        .collect();
     json!({
         "schema":VERSION,"manifest":MANIFEST,"scope":"client-presentation",
+        "abi":{"fields":fields,"helpers":helpers,
+            "units":"tick and age in match ticks plus draw fraction. phase and frame in [0,1]. pixel, origin, destination, halfSize, center in output pixels. world in projected world pixels. angle in radians. altitude in leptons.",
+            "color":"straight alpha display RGB. Do not premultiply. fx_terrain returns water,elevation,coverage. fx_scene samples the battlefield snapshot at the beginning of this pass.",
+            "source":"Only bounded functions. Use Fx and the listed fx_ helpers. No attributes, loops, globals, storage, direct textures, external reads, raw GPU commands or callbacks into simulation."},
+        "authoring":{
+            "bindings":"event, effect, optional exact name, radius in cells, delay and duration in ticks, seed, strength, params. start accepts cell or waypoint. animation requires a name. replaceNative only affects the matching visible standalone animation.",
+            "effects":"duration, cycles (0 persistent), priority (admission only), radius, strength, onLost stop|fade|detach, parameters [{name,value}], layers",
+            "layers":"material, order, anchor origin|target|screen, fitScreen, mask, motion, count, stream, sector [heading,sweep] in degrees, variation, turbulence, drift, acceleration, bounce, scatter, spread, angle, spin, align, arc, size, offset, start, span, stagger, curve, tracks, playback, minQuality, fallback",
+            "tracks":"smooth|linear|hold, [[time,value],...] strictly increasing times in [0,1]. Channels size width height opacity strength angle x y progress spread frame and p0..p7 (declare parameters first). Angles in degrees. Offset, arc, drift, acceleration and turbulence in unzoomed pixels.",
+            "playback":{"fps":30,"ticksPerSecond":15,"first":0,"length":16,"repeat":true},
+            "examples":"examples/gameplay/BattleFX",
+            "independentValidation":"Use a matching Oreo build, a field probe and visually check the styled scene. A passed compiler is not a GPU result."
+        },
+        "direct":["battlefield-refraction","heat-shimmer","depth-fade","target-outline","ground-projection","sprite-replacement","screen-tint","animated-atlas","paired-channel-atlas","fixed-step-volume-projection","particle-arc","client-side-HUD-control","ordered-multipass","terrain-wave-front"],
+        "runtime":{"scope":"Desktop Oreo with BattleFX v1. GPU, visibility, enabled terrain and available assets are checked during play.",
+            "quality":["low","medium","high"],"watch":"opt-in offline only","probes":"geometry.battleFX contains active, dropped, degraded, replacements, masks and vegetation counters."},
         "stages":["ground","body","world"],"blend":["alpha","add","multiply"],"masks":["none","ground","object","target"],
-        "events":["start","launch","detonate","fire","weapon","wreck","preview","depart","arrive","strike","shield","transport","projectile","signal"],
+        "events":["start","launch","detonate","fire","weapon","wreck","preview","depart","arrive","strike","shield","transport","projectile","animation","signal"],
         "motion":["static","burst","orbit","fly","beam","trail"],
         "handles":["FX.spawn","FX.update","FX.stop","FX.signal"],
-        "shade":"fn shade(f: Fx) -> vec4f", "art":"flat .fx.wgsl functions and PNG atlases",
+        "shade":"fn shade(f: Fx) -> vec4f", "art":"flat .fx.wgsl functions and PNG atlases. texture and optional auxiliary use the same grid. fx_integrate samples density from alpha, accumulated front-to-back at 8 steps.",
         "inputs":["fx_scene","fx_visibility","fx_depth","fx_soft","fx_object","fx_target","fx_terrain",
-            "fx_world","fx_image","fx_frame","fx_volume","fx_hash","fx_noise","fx_ring"],
+            "fx_world","fx_image","fx_smooth_image","fx_aux","fx_aux_frame","fx_integrate","fx_frame","fx_volume","fx_hash","fx_noise","fx_ring"],
         "limits":{"casts":MAX_LIVE,"instances":MAX_INSTANCES,"passesPerStage":MAX_PHASES,
             "shaders":48,"layers":32,"parameters":8,"keys":32,"duration":MAX_DURATION,"radius":MAX_RADIUS,
             "documentBytes":MAX_DOCUMENT,"shaderBytes":MAX_SHADER,"textureBytes":MAX_TEXTURE,"texturePixels":MAX_PIXELS},
         "approximate":["volume-by-sliced-atlas","projected-sprite-coverage","projected-anchor-offset"],
-        "requiresEngine":["custom-simulation-rules-outside-SDK","compute-and-storage","offline-fluid-solver","per-bone-surface-sampling"]
+        "requiresEngine":["custom-simulation-rules-outside-SDK","compute-and-storage","live-3d-fluid-solver","per-bone-surface-sampling","custom-simulation-collision"]
     })
 }
 

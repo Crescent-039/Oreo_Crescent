@@ -128,12 +128,19 @@ pub(super) fn sample(s: &Service, p: &Value) -> Result<Value> {
     } else {
         [120.0, -30.0]
     };
+    let fraction = number(p, "subframe", 0, 999, 0)? as f32 / 1000.;
+    let viewport = if let Some(v) = p.get("viewport") {
+        serde_json::from_value::<[u16; 2]>(v.clone())?
+    } else {
+        [1024, 768]
+    };
+    ensure!(viewport.iter().all(|v| *v > 0), "empty viewport");
     let env = Envelope {
         origin: [0.0; 2],
         target,
         screen: [0.0; 2],
         radius: e.radius * 30.0,
-        age: (tick % e.duration) as f32,
+        age: (tick % e.duration) as f32 + fraction,
         duration: e.duration as f32,
         strength: e.strength,
         seed,
@@ -154,16 +161,26 @@ pub(super) fn sample(s: &Service, p: &Value) -> Result<Value> {
                 ) {
                     active += 1;
                     if samples.len() < 256 {
-                        samples.push(json!({"layer":layer,"index":index,"material":l.material,
-                           "center":p.center,"half":p.half,"opacity":p.opacity,"phase":p.phase,
-                           "angle":p.angle,"strength":p.strength,"frame":p.frame,"params":p.params}));
+                        let frames = book.manifest.materials[&l.material].frames();
+                        let cursor = oreo_fx::playhead(l, &env, &p, frames);
+                        let half = if l.fit_screen {
+                            [
+                                p.half[0] * viewport[0] as f32 * 0.5,
+                                p.half[1] * viewport[1] as f32 * 0.5,
+                            ]
+                        } else {
+                            p.half
+                        };
+                        samples.push(json!({"layer":layer,"order":l.order,"index":index,"material":l.material,
+                           "center":p.center,"half":half,"opacity":p.opacity,"phase":p.phase,
+                           "angle":p.angle,"strength":p.strength,"frame":cursor,"tile":((cursor*frames as f32+0.0001) as u32).min(frames-1),"params":p.params}));
                     }
                 }
             }
         }
     }
     Ok(
-        json!({"effect":key,"frame":tick,"active":active,"truncated":active>samples.len(),
+        json!({"effect":key,"frame":tick,"subframe":fraction,"viewport":viewport,"active":active,"truncated":active>samples.len(),
         "space":"unzoomed projected pixels; synthetic endpoints","samples":samples}),
     )
 }
@@ -202,7 +219,7 @@ pub(super) fn inspect(s: &Service, p: &Value) -> Result<Value> {
         .into_iter()
         .flat_map(|obj| obj.values())
     {
-        for kind in ["shader", "texture"] {
+        for kind in ["shader", "texture", "auxiliary"] {
             let Some(name) = mat[kind].as_str() else {
                 continue;
             };

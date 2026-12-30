@@ -1,5 +1,6 @@
-//! A project-scoped stdio facade for effect authors. No socket, launch,
-//! simulator control, shell, arbitrary file access or generic RPC tunnel.
+//! A project-scoped stdio facade for effect authors. The optional offline
+//! trial tools need --game at startup. No socket, shell, arbitrary file
+//! access, online sessions, executable selection or generic RPC tunnel.
 use super::*;
 
 struct Tool {
@@ -9,7 +10,7 @@ struct Tool {
     keys: &'static str,
     read: bool,
 }
-fn tools() -> Vec<Tool> {
+fn tools(play: bool) -> Vec<Tool> {
     let mut tools = vec![];
     let mut add = |name, method, keys, read, doc| {
         tools.push(Tool {
@@ -44,7 +45,7 @@ fn tools() -> Vec<Tool> {
     add(
         "fx_sample",
         "fx.sample",
-        "effect frame? seed? target?",
+        "effect frame? seed? target? subframe? viewport?",
         true,
         "Sample a local effect in projected pixels at a zero-based tick. Endpoints are synthetic.",
     );
@@ -90,12 +91,57 @@ fn tools() -> Vec<Tool> {
         true,
         "Read back and verify a locally built package by its SHA-256 ID.",
     );
+    if play {
+        add(
+            "fx_maps",
+            "map.list",
+            "",
+            true,
+            "List trusted map IDs for this local trial installation.",
+        );
+        add(
+            "fx_trial",
+            "trial.run",
+            "base scenario",
+            false,
+            "Render a muted, isolated, offline scenario at the inspected revision on the configured game. Supply 1..4 capture frames. Returns a trial ID and BattleFX counters.",
+        );
+        add(
+            "fx_frame",
+            "visual.inspect",
+            "trial frame layer? rect? point?",
+            true,
+            "Inspect a verified capture from this session. Returns a PNG and counters. Default layer final, rect [left,top,width,height].",
+        );
+        add(
+            "fx_compare",
+            "visual.compare",
+            "trial frame other otherFrame? layer? rect? tolerance?",
+            true,
+            "Compare captured trial frames from this session. Use the other trial ID and optionally a different frame.",
+        );
+    }
     tools
 }
 
 fn schema(key: &str) -> Value {
     match key {
-        "frame" | "seed" => json!({"type":"integer","minimum":0}),
+        "subframe" => {
+            json!({"type":"integer","minimum":0,"maximum":999,"description":"Thousandths of a committed logical tick."})
+        }
+        "viewport" => {
+            json!({"type":"array","items":{"type":"integer","minimum":1,"maximum":65535},"minItems":2,"maxItems":2})
+        }
+        "rect" => {
+            json!({"type":"array","items":{"type":"integer","minimum":0},"minItems":4,"maxItems":4})
+        }
+        "point" => {
+            json!({"type":"array","items":{"type":"integer","minimum":0},"minItems":2,"maxItems":2})
+        }
+        "scenario" => {
+            json!({"type":"object","description":"Use fx_describe for the trial format and fx_maps for trusted map IDs."})
+        }
+        "otherFrame" | "tolerance" | "frame" | "seed" => json!({"type":"integer","minimum":0}),
         "quality" => json!({"type":"integer","minimum":0,"maximum":2}),
         "copies" => json!({"type":"integer","minimum":1,"maximum":512}),
         "target" => json!({"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2}),
@@ -109,8 +155,8 @@ fn schema(key: &str) -> Value {
         _ => json!({"type":"string"}),
     }
 }
-fn list() -> Value {
-    let tools=tools().into_iter().map(|t|{
+fn list(play: bool) -> Value {
+    let tools=tools(play).into_iter().map(|t|{
         let mut required=Vec::new();
         let mut props=json!({});
         for key in t.keys.split_whitespace(){
@@ -128,11 +174,49 @@ fn list() -> Value {
 #[derive(Default)]
 struct Session {
     ready: bool,
+    trials: std::collections::BTreeSet<String>,
     journals: std::collections::BTreeSet<String>,
 }
 impl Session {
     fn invoke(&mut self, s: &mut Service, t: &Tool, mut p: Value) -> Result<Value> {
         object(&p, t.keys)?;
+        if t.name == "fx_trial" {
+            let base = field(&p, "base")?.to_owned();
+            transaction::snapshot(&s.ws, &base)?;
+            let scenario = p["scenario"]
+                .as_object_mut()
+                .context("expected a scenario object")?;
+            ensure!(
+                scenario
+                    .get("captures")
+                    .and_then(Value::as_array)
+                    .is_some_and(|v| (1..=4).contains(&v.len())),
+                "trial requires one to four capture frames"
+            );
+            scenario.insert("visual".into(), json!(true));
+            let result = s.call(t.method, &json!({"scenario":p["scenario"]}))?;
+            ensure!(
+                result["projectRevision"] == base,
+                "project changed during trial"
+            );
+            let id = field(&result, "trial")?.to_owned();
+            self.trials.insert(id.clone());
+            let captures:Vec<_>=result["captures"].as_array().context("missing trial receipts")?.iter().map(|c|
+                json!({"frame":c["frame"],"captured":c["captured"],"layers":c["visual"]["layers"],
+                "battleFX":c["visual"]["geometry"]["battleFX"],"sha256":c["sha256"]})
+            ).collect();
+            return Ok(
+                json!({"ok":result["ok"],"revision":base,"trial":id,"captures":captures,
+                "assertions":result["assertions"],"actions":result["actions"]}),
+            );
+        }
+        if matches!(t.name, "fx_frame" | "fx_compare") {
+            ensure!(
+                self.trials.contains(field(&p, "trial")?)
+                    && (t.name != "fx_compare" || self.trials.contains(field(&p, "other")?)),
+                "only this session's verified trial captures can be read"
+            );
+        }
         if matches!(t.name, "fx_plan" | "fx_apply") {
             let edit = p.as_object_mut().context("expected FX edit")?;
             let mut args = json!({"base":edit.remove("base").context("missing base revision")?});
@@ -149,7 +233,24 @@ impl Session {
                 "only this session's FX edits can be undone"
             );
         }
-        let result = s.call(t.method, &p)?;
+        let mut result = s.call(t.method, &p)?;
+        if t.name == "fx_describe" {
+            result["trialEnabled"] = json!(s.ws.game.is_some());
+            if s.ws.game.is_some() {
+                result["scenario"] = Workspace::trial_format();
+                result["visual"] = visual::describe();
+            }
+        }
+        if t.name == "fx_frame" {
+            use base64::Engine as _;
+            let png = read_bounded(Path::new(field(&result, "preview")?), 8 << 20)?;
+            return Ok(
+                json!({"image":base64::engine::general_purpose::STANDARD.encode(png),
+                "metadata":{"trial":result["trial"],"frame":result["frame"],"size":result["size"],
+                    "rect":result["rect"],"layer":result["layer"],"pixel":result["pixel"],
+                    "battleFX":result["geometry"]["battleFX"],"clock":result["clock"]}}),
+            );
+        }
         if t.name == "fx_apply"
             && let Some(key) = result["transaction"]["undo"].as_str()
         {
@@ -205,13 +306,20 @@ impl Session {
             }
             "ping" => json!({}),
             _ if !self.ready => return Some(error(id, -32002, "initialize first")),
-            "tools/list" => list(),
+            "tools/list" => list(s.ws.game.is_some()),
             "tools/call" => {
-                let Some(t) = tools().into_iter().find(|t| p["name"] == t.name) else {
+                let Some(t) = tools(s.ws.game.is_some())
+                    .into_iter()
+                    .find(|t| p["name"] == t.name)
+                else {
                     return Some(error(id, -32602, "unknown tool"));
                 };
                 let args = p.get("arguments").cloned().unwrap_or_else(|| json!({}));
                 match self.invoke(s, &t, args) {
+                    Ok(output) if t.name == "fx_frame" => {
+                        json!({"isError":false,"content":[{"type":"text","text":output["metadata"].to_string()},
+                            {"type":"image","mimeType":"image/png","data":output["image"]}]})
+                    }
                     Ok(output) => {
                         json!({"isError":false,"content":[{"type":"text","text":serde_json::to_string(&output).unwrap()}]})
                     }
@@ -231,7 +339,7 @@ mod tests {
     use super::*;
     #[test]
     fn limited_tool_surface_and_strict_revisions() {
-        let v = list();
+        let v = list(false);
         let mut names = std::collections::BTreeSet::new();
         for t in v["tools"].as_array().unwrap() {
             let name = t["name"].as_str().unwrap();
@@ -244,7 +352,17 @@ mod tests {
             );
         }
         assert_eq!(names.len(), 10);
-        let apply = tools().into_iter().find(|t| t.name == "fx_apply").unwrap();
+        let full = list(true);
+        assert_eq!(full["tools"].as_array().unwrap().len(), 14);
+        assert!(
+            tools(false)
+                .iter()
+                .all(|t| !matches!(t.name, "fx_maps" | "fx_trial" | "fx_frame" | "fx_compare"))
+        );
+        let apply = tools(false)
+            .into_iter()
+            .find(|t| t.name == "fx_apply")
+            .unwrap();
         let mut p = json!({"base":"a","spec":{},"plugin":"demo"});
         assert!(object(&p, apply.keys).is_err());
         p["candidate"] = json!("b");

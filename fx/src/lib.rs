@@ -3,11 +3,11 @@
 mod motion;
 mod shader;
 mod validate;
-pub use motion::{Envelope, Particle, Sample, sample};
+pub use motion::{Envelope, Particle, Sample, playhead, sample};
 use serde::{Deserialize, Serialize};
 pub use shader::{Shader, compile};
 use std::collections::BTreeMap;
-pub use validate::{Book, Image, capabilities, load, receipt};
+pub use validate::{Book, Image, capabilities, load, parse, receipt};
 
 pub const MANIFEST: &str = "BattleFX.json";
 pub const VERSION: &str = "oreo.fx/1";
@@ -70,6 +70,10 @@ pub struct Material {
     pub blend: Blend,
     #[serde(default)]
     pub texture: Option<String>,
+    /// Optional paired normal, density, displacement or lighting planes.
+    /// Uses the same atlas grid as the color input.
+    #[serde(default)]
+    pub auxiliary: Option<String>,
     #[serde(default = "tile")]
     pub atlas: [u32; 2],
     #[serde(default)]
@@ -77,7 +81,8 @@ pub struct Material {
 }
 impl Material {
     pub fn frames(&self) -> u32 {
-        self.frames.unwrap_or(self.atlas[0] * self.atlas[1])
+        self.frames
+            .unwrap_or_else(|| self.atlas[0].saturating_mul(self.atlas[1]))
     }
 }
 
@@ -180,12 +185,52 @@ pub enum Anchor {
     Screen,
 }
 
+/// Source time is separate from the logical clock. This is a frame range
+/// within one material, not a second animation timer.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Playback {
+    pub fps: f32,
+    pub ticks_per_second: f32,
+    #[serde(default)]
+    pub first: u32,
+    #[serde(default)]
+    pub length: Option<u32>,
+    #[serde(default)]
+    pub repeat: bool,
+}
+
+fn sector() -> [f32; 2] {
+    [0., 360.]
+}
+
 /// Start, span and stagger are fractions of one cycle. Offset and arc are
 /// unzoomed screen pixels. Size and spread are measured in effect radii.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Layer {
     pub material: String,
+    /// Resource priority is on the effect. Order only affects paint order.
+    #[serde(default)]
+    pub order: i16,
+    #[serde(default)]
+    pub playback: Option<Playback>,
+    #[serde(default)]
+    pub fit_screen: bool,
+    /// Two layers with the same stream and number of particles can
+    /// pair the emissive and translucent portions of a single spray.
+    #[serde(default)]
+    pub stream: Option<u32>,
+    #[serde(default = "sector")]
+    pub sector: [f32; 2],
+    #[serde(default)]
+    pub variation: f32,
+    #[serde(default)]
+    pub turbulence: f32,
+    #[serde(default)]
+    pub acceleration: [f32; 2],
+    #[serde(default)]
+    pub bounce: f32,
     #[serde(default)]
     pub anchor: Anchor,
     #[serde(default)]
@@ -244,6 +289,7 @@ pub enum Event {
     Shield,
     Transport,
     Projectile,
+    Animation,
     Signal,
 }
 
@@ -252,6 +298,10 @@ pub enum Event {
 pub struct Binding {
     pub event: Event,
     pub effect: String,
+    /// Hide this visible standalone native animation only while its exact
+    /// replacement has a drawable quad in the current frame.
+    #[serde(default)]
+    pub replace_native: bool,
     /// Exact section, type or signal. A missing name accepts any.
     #[serde(default)]
     pub name: Option<String>,

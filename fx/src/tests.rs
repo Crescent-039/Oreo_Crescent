@@ -67,6 +67,104 @@ fn fails_closed() {
     }
 }
 #[test]
+fn playback_uses_frame_ranges_and_fractional_ticks() {
+    let mut d = document();
+    d["materials"]["smoke"]["texture"] = json!("sheet.png");
+    d["materials"]["smoke"]["atlas"] = json!([8, 8]);
+    d["effects"]["pulse"]["layers"][0]["playback"] =
+        json!({"fps":30,"ticksPerSecond":15,"first":8,"length":16,"repeat":true});
+    let v = parse(&serde_json::to_vec(&d).unwrap()).unwrap();
+    let layer = &v.effects["pulse"].layers[0];
+    for (age, want) in [(1., 10.), (3.5, 15.), (7.75, 23.), (8., 8.), (16.5, 9.)] {
+        let env = Envelope {
+            origin: [0.; 2],
+            target: [40., -4.],
+            screen: [0.; 2],
+            radius: 20.,
+            age,
+            duration: 60.,
+            strength: 1.,
+            seed: 36,
+            params: [0.; 8],
+        };
+        let sample = sample(layer, &env, Particle { index: 0, layer: 0 }).unwrap();
+        assert!((playhead(layer, &env, &sample, 64) * 64. - want).abs() < 0.001);
+    }
+    d["effects"]["pulse"]["layers"][0]["playback"]["first"] = json!(50);
+    assert!(parse(&serde_json::to_vec(&d).unwrap()).is_err());
+    assert!(compile("fn shade(f:Fx)->vec4f{return fx_smooth_image(f,f.uv);}").is_ok());
+    let guide = capabilities();
+    assert!(
+        guide["abi"]["fields"]
+            .as_str()
+            .unwrap()
+            .contains("halfSize")
+    );
+}
+
+#[test]
+fn authored_streams_pair_particles_and_converge() {
+    let mut d = document();
+    let layer = &mut d["effects"]["pulse"]["layers"][0];
+    layer["stream"] = json!(912);
+    layer["variation"] = json!(0.83);
+    layer["sector"] = json!([35, 88]);
+    layer["turbulence"] = json!(12);
+    layer["bounce"] = json!(0.41);
+    let b = read(&d).unwrap();
+    let l = &b.manifest.effects["pulse"].layers[0];
+    let mut env = Envelope {
+        origin: [0.; 2],
+        target: [40., -4.],
+        screen: [0.; 2],
+        radius: 20.,
+        age: 17.,
+        duration: 60.,
+        strength: 1.,
+        seed: 36,
+        params: [0.; 8],
+    };
+    assert_eq!(
+        sample(l, &env, Particle { index: 3, layer: 0 }),
+        sample(l, &env, Particle { index: 3, layer: 5 })
+    );
+    env.age = 59.999;
+    let s = sample(l, &env, Particle { index: 3, layer: 1 }).unwrap();
+    assert!((s.center[0] - 40.).abs() < 0.04 && (s.center[1] + 4.).abs() < 0.04);
+    d["effects"]["pulse"]["layers"][0]["variation"] = json!(2);
+    assert!(read(&d).is_err());
+}
+
+#[test]
+fn explicit_animation_identity_is_required_for_substitution() {
+    let mut d = document();
+    d["bindings"][0]["replaceNative"] = json!(true);
+    assert!(read(&d).is_err());
+    d["bindings"][0]["event"] = json!("animation");
+    assert!(read(&d).is_err());
+    d["bindings"][0]["name"] = json!("IMPACT_A");
+    assert!(read(&d).is_ok());
+    d["effects"]["pulse"]["layers"][0]["mask"] = json!("target");
+    assert!(read(&d).is_err());
+}
+
+#[test]
+fn paired_atlases_and_volume_projection_share_the_limited_interface() {
+    let mut d = document();
+    d["materials"]["smoke"]["auxiliary"] = json!("height.png");
+    assert!(parse(&serde_json::to_vec(&d).unwrap()).is_err());
+    d["materials"]["smoke"]["texture"] = json!("smoke.png");
+    assert!(parse(&serde_json::to_vec(&d).unwrap()).is_ok());
+    d["materials"]["smoke"]["auxiliary"] = json!("../../private.png");
+    assert!(parse(&serde_json::to_vec(&d).unwrap()).is_err());
+    let shader = compile(
+        "fn shade(f:Fx)->vec4f{let a=fx_aux(f,f.uv);return fx_integrate(f,f.uv,a.xy,2.0);}",
+    )
+    .unwrap();
+    assert!(shader.cost > 100 && shader.cost <= 8192);
+}
+
+#[test]
 fn moving_targets_share_no_random_state() {
     let b = read(&document()).unwrap();
     let l = &b.manifest.effects["pulse"].layers[0];

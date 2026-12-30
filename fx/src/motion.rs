@@ -64,6 +64,29 @@ fn random(mut x: u32) -> f32 {
     ((x ^ (x >> 16)) >> 8) as f32 / 16777216.0
 }
 
+/// Normalized atlas position. The integer part of position * frames
+/// is the displayed tile. All offsets are evaluated in authored ticks.
+pub fn playhead(l: &Layer, e: &Envelope, s: &Sample, frames: u32) -> f32 {
+    let Some(p) = l.playback else { return s.frame };
+    let span = l.span.unwrap_or(1. - l.start - l.stagger);
+    let age = s.phase * e.duration * span;
+    let length = p
+        .length
+        .unwrap_or_else(|| frames.saturating_sub(p.first))
+        .max(1) as f32;
+    let mut at = age * (p.fps / p.ticks_per_second);
+    if (at - at.round()).abs() < 0.0001 {
+        at = at.round();
+    }
+    at = if p.repeat {
+        at.rem_euclid(length)
+    } else {
+        at.min(length - 1.)
+    };
+    // A clip never samples the following clip in a packed sheet.
+    (p.first as f32 + at.min(length - 1.)) / frames.max(1) as f32
+}
+
 pub fn sample(l: &Layer, e: &Envelope, p: Particle) -> Option<Sample> {
     let index = p.index as f32;
     let tick = e.age / e.duration;
@@ -73,7 +96,9 @@ pub fn sample(l: &Layer, e: &Envelope, p: Particle) -> Option<Sample> {
     if !(0.0..1.0).contains(&u) {
         return None;
     }
-    let hash = e.seed ^ p.layer.wrapping_mul(0x9e3779b9) ^ p.index.wrapping_mul(0x53634265);
+    let hash = e.seed
+        ^ l.stream.unwrap_or(p.layer).wrapping_mul(0x9e3779b9)
+        ^ p.index.wrapping_mul(0x53634265);
     let seed = random(hash ^ 0xbeef04d7);
     let density = random(hash ^ 0x88a23ce5);
     let turn = random(hash ^ 0xdcf51645);
@@ -110,13 +135,36 @@ pub fn sample(l: &Layer, e: &Envelope, p: Particle) -> Option<Sample> {
     if alpha <= 0.0 || scale <= 0.0 {
         return None;
     }
-    let mut half = size.map(|v| v * e.radius * scale);
+    let size_noise = 1.0 + l.variation * (seed - 0.5);
+    let mut half = size.map(|v| {
+        v * if l.fit_screen {
+            scale
+        } else {
+            e.radius * scale * size_noise
+        }
+    });
     let mut center = match l.anchor {
         Anchor::Origin => e.origin,
         Anchor::Target => e.target,
         Anchor::Screen => e.screen,
     };
-    let mut theta = std::f32::consts::TAU * (index / l.count as f32 + (turn - 0.5) * l.scatter);
+    let [heading, sweep] = l.sector;
+    let slot = if sweep.abs() >= 360.0 {
+        index / l.count as f32
+    } else if l.count == 1 {
+        0.5
+    } else {
+        index / (l.count - 1) as f32
+    };
+    let position = slot + (turn - 0.5) * l.scatter;
+    let mut theta = (heading
+        + sweep
+            * if sweep.abs() >= 360. {
+                position
+            } else {
+                position.clamp(0., 1.)
+            })
+    .to_radians();
     if l.motion == Motion::Orbit {
         theta += angle.to_radians();
     }
@@ -164,7 +212,31 @@ pub fn sample(l: &Layer, e: &Envelope, p: Particle) -> Option<Sample> {
     for i in 0..2 {
         center[i] += pixels[i] + l.drift[i] * progress;
     }
-    center[1] -= 4.0 * l.arc * progress * (1.0 - progress);
+    // A bounded lateral perturbation. The endpoint envelope is exactly
+    // zero on take-off and arrival, so attached fragments converge.
+    let curve = 4.0 * progress * (1.0 - progress);
+    if l.turbulence > 0. {
+        let swirl = std::f32::consts::TAU * (turn + u * (1.25 + density));
+        let (sw, cw) = swirl.sin_cos();
+        let amount = l.turbulence * (4. * u * (1. - u));
+        center[0] += sw * amount;
+        center[1] += cw * amount * 0.64;
+    }
+    for i in 0..2 {
+        center[i] += 0.5 * l.acceleration[i] * progress * progress;
+    }
+    let rise = if l.bounce > 0. && (0.0..=1.0).contains(&progress) {
+        let t = progress * (1. + l.bounce);
+        if t > 1.0 {
+            let j = (t - 1.) / l.bounce;
+            4. * j * (1. - j) * l.bounce * l.bounce
+        } else {
+            4. * t * (1. - t)
+        }
+    } else {
+        curve
+    };
+    center[1] -= l.arc * rise * (1. + l.variation * (turn - 0.5));
     if half.iter().any(|v| *v <= 0.0 || !v.is_finite()) {
         return None;
     }

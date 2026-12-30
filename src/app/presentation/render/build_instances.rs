@@ -1008,6 +1008,20 @@ pub(super) fn build_world_instances(
             });
         }
     }
+    {
+        let p = &mut match_state.match_presentation;
+        let tactical = renderer.frame_to_composition(&frontend.screen, tactical_rect);
+        p.battle_fx.plan_world(renderer, tactical, &p.unit_motion);
+    }
+    // Keep animation objects, sound, damage, triggers and expiry in
+    // simulation. Only skip a matched standalone drawing on this client.
+    let replaced = match_state.match_presentation.battle_fx.replacements();
+    if !replaced.is_empty() && let Some(frame) = match_state.sim_runtime.frame() {
+        planned_objects.retain(|parent| {
+            let id = parent.parent.id;
+            !replaced.contains(&id) || frame.object(id).is_some() || frame.anim_coord(id).is_none()
+        });
+    }
     // Native +99 is set before a Building's body opportunity, independently
     // of successful pixels. Empty body frames still have a retained parent.
     let building_body_opportunities = planned_objects

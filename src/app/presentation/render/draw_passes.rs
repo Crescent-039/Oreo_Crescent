@@ -1085,6 +1085,7 @@ pub(super) fn dispatch_draw_passes(
             p.shroud_buffer.as_ref(),
             p.tile_atlas.as_ref(),
             tint,
+            p.unit_motion.draw_fraction(),
         );
         p.battle_fx.draw(
             encoder,

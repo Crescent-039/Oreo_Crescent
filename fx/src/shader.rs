@@ -167,7 +167,7 @@ pub fn compile(body: &str) -> Result<Shader> {
         )
     })?;
     ensure!(
-        module.entry_points.len() == 2 && module.global_variables.len() == 9,
+        module.entry_points.len() == 2 && module.global_variables.len() == 10,
         "unexpected resource or entry point"
     );
     naga::valid::Validator::new(

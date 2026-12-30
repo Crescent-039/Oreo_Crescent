@@ -16,6 +16,7 @@ struct PrFog { origin: vec2f, enabled: u32, fog_strength: u32 };
 @group(0) @binding(6) var<uniform> pr_fog_params: PrFog;
 @group(0) @binding(7) var pr_terrain: texture_2d<f32>;
 @group(1) @binding(0) var pr_art: texture_2d<f32>;
+@group(1) @binding(1) var pr_aux: texture_2d<f32>;
 
 struct Fx {
     pixel: vec2f, uv: vec2f, local: vec2f, world: vec2f,
@@ -121,13 +122,56 @@ fn fx_frame(f: Fx, uv: vec2f, index: f32) -> vec4f {
     let at = (tile + clamp(uv,inset,vec2f(1)-inset))/grid;
     return textureSampleLevel(pr_art,pr_linear,at,0.0);
 }
+fn fx_aux_frame(f: Fx, uv: vec2f, index: f32) -> vec4f {
+    let n = clamp(floor(index),0.0,max(0.0,f.frames-1.0));
+    let grid = max(f.atlas,vec2f(1));
+    let inset = min(vec2f(0.5),0.5*grid/vec2f(textureDimensions(pr_aux)));
+    let tile = vec2f(n%grid.x,floor(n/grid.x));
+    let at = (tile+clamp(uv,inset,vec2f(1)-inset))/grid;
+    return textureSampleLevel(pr_aux,pr_linear,at,0.0);
+}
+fn fx_aux(f: Fx, uv: vec2f) -> vec4f {
+    return fx_aux_frame(f,uv,f.frame*f.frames+0.0001);
+}
 fn fx_image(f: Fx, uv: vec2f) -> vec4f {
-    return fx_frame(f,uv,f.frame*max(0.0,f.frames-1.0)+0.5);
+    return fx_frame(f,uv,f.frame*f.frames+0.0001);
+}
+// Interpolate premultiplied pixels to avoid a dark edge on dissolving
+// frames. The material interface returns straight alpha.
+fn fx_smooth_image(f: Fx, uv: vec2f) -> vec4f {
+    let at = clamp(f.frame*f.frames,0.0,max(0.0,f.frames-1.0));
+    let a = fx_frame(f,uv,at);
+    let b = fx_frame(f,uv,at+1.0);
+    let t = fract(at);
+    let alpha = mix(a.a,b.a,t);
+    return vec4f(mix(a.rgb*a.a,b.rgb*b.a,t)/max(alpha,0.000001),alpha);
 }
 // Linearly interpolate neighbouring slices of a PNG volume atlas.
 fn fx_volume(f: Fx, uvw: vec3f) -> vec4f {
     let z = clamp(uvw.z,0.0,1.0)*max(0.0,f.frames-1.0);
     return mix(fx_frame(f,uvw.xy,z),fx_frame(f,uvw.xy,z+1.0),fract(z));
+}
+// Short, fixed-work volume projection. No user-defined loops. xy/slope
+// are local texture coordinates, z advances through the full atlas.
+fn pr_medium(f:Fx, uv:vec2f, slope:vec2f, density:f32, z:f32, acc:vec4f) -> vec4f {
+    let p=uv+slope*(z-0.5);
+    let v=fx_volume(f,vec3f(p,z));
+    let inside=all(p>=vec2f(0)) && all(p<=vec2f(1));
+    let alpha=select(0.0,(1.0-acc.a)*(1.0-exp(-v.a*density*0.125)),inside);
+    return acc+vec4f(v.rgb,1.0)*alpha;
+}
+fn fx_integrate(f:Fx, uv:vec2f, slope:vec2f, density:f32)->vec4f {
+    let d=clamp(density,0.0,64.0);
+    var a=vec4f(0);
+    a=pr_medium(f,uv,slope,d,0.0625,a);
+    a=pr_medium(f,uv,slope,d,0.1875,a);
+    a=pr_medium(f,uv,slope,d,0.3125,a);
+    a=pr_medium(f,uv,slope,d,0.4375,a);
+    a=pr_medium(f,uv,slope,d,0.5625,a);
+    a=pr_medium(f,uv,slope,d,0.6875,a);
+    a=pr_medium(f,uv,slope,d,0.8125,a);
+    a=pr_medium(f,uv,slope,d,0.9375,a);
+    return vec4f(a.rgb/max(a.a,0.000001),a.a);
 }
 fn fx_hash(p: vec2f) -> f32 {
     var a = fract(vec3f(p.xyx)*vec3f(0.1031,0.1030,0.0973));

@@ -11,20 +11,21 @@ use serde_json::{Value, json};
 
 impl BattleFx {
     pub fn tracks_owners(&self) -> bool {
-        self.book.as_ref().is_some_and(|b| {
-            !self.failed
-                && self.casts.iter().any(|c| {
-                    b.manifest.effects[&c.name].layers.iter().any(|l| {
-                        l.mask != Mask::None
-                            || b.shaders[&b.manifest.materials[&l.material].shader].owners
-                            || l.fallback
-                                .as_ref()
-                                .is_some_and(|m| b.shaders[&b.manifest.materials[m].shader].owners)
+        self.pending.is_some()
+            || self.book.as_ref().is_some_and(|book| {
+                !self.failed
+                    && self.casts.iter().any(|c| {
+                        book.manifest.effects[&c.name].layers.iter().any(|l| {
+                            let needs_owner = |key: &str| {
+                                book.shaders[&book.manifest.materials[key].shader].owners
+                            };
+                            l.mask != Mask::None
+                                || needs_owner(&l.material)
+                                || l.fallback.as_deref().is_some_and(needs_owner)
+                        })
                     })
-                })
-        }) || self.pending.is_some()
+            })
     }
-
     pub fn coverage_keys(&self) -> Option<&BTreeMap<u64, u32>> {
         self.plan.owners.then_some(&self.plan.owner_keys)
     }
@@ -36,7 +37,14 @@ impl BattleFx {
         }
     }
 
-    fn build_plan(&self, book: &Book, camera: CameraUniform, [x, y, w, h]: [u32; 4]) -> Plan {
+    fn build_plan(
+        &self,
+        book: &Book,
+        camera: CameraUniform,
+        [x, y, w, h]: [u32; 4],
+        fraction: f32,
+        offset: impl Fn(u64) -> [f32; 2],
+    ) -> Plan {
         let mut plan = Plan::default();
         if self.casts.is_empty() || w == 0 || h == 0 || camera.zoom <= 0.0 {
             return plan;
@@ -46,9 +54,17 @@ impl BattleFx {
         let mut work = [2048usize, 6144, 16384][tier];
         let mut budget = [2.5, 5.5, 10.0][tier];
         let zoom = camera.zoom;
-        let project = |[x, y, z]: Point| {
+        let project = |pin: Pin| {
+            let [x, y, z] = pin.xyz;
+            let delta = pin
+                .object
+                .filter(|o| !o.projectile)
+                .map_or([0.; 2], |o| offset(o.id));
             let (x, y) = crate::util::lepton::absolute_leptons_to_screen(x, y, z);
-            [x - camera.camera_pos[0], y - camera.camera_pos[1]]
+            [
+                x - camera.camera_pos[0] + delta[0],
+                y - camera.camera_pos[1] + delta[1],
+            ]
         };
         let mut order: Vec<_> = self
             .casts
@@ -65,8 +81,8 @@ impl BattleFx {
             .map(|(i, (k, m))| (k, (i, m)))
             .collect();
         for c in order {
-            let origin = project(c.origin.xyz);
-            let target = project(c.target.unwrap_or(c.origin).xyz);
+            let origin = project(c.origin);
+            let target = project(c.target.unwrap_or(c.origin));
             let e = &book.manifest.effects[&c.name];
             let env = Envelope {
                 origin,
@@ -76,7 +92,7 @@ impl BattleFx {
                     (y as f32 + h as f32 * 0.5) / zoom,
                 ],
                 radius: c.radius * 30.0,
-                age: ((self.now - c.start) % u64::from(c.duration)) as f32,
+                age: ((self.now - c.start) % u64::from(c.duration)) as f32 + fraction,
                 duration: c.duration as f32,
                 strength: c.strength,
                 params: c.parameters,
@@ -121,7 +137,11 @@ impl BattleFx {
                         continue;
                     };
                     let [cx, cy] = s.center.map(|v| v * zoom);
-                    let [rx, ry] = s.half.map(|v| v * zoom);
+                    let [rx, ry] = if l.fit_screen {
+                        [s.half[0] * w as f32 * 0.5, s.half[1] * h as f32 * 0.5]
+                    } else {
+                        s.half.map(|v| v * zoom)
+                    };
                     if rx > 65536.0 || ry > 65536.0 || cx.abs() > 1e7 || cy.abs() > 1e7 {
                         plan.dropped += 1;
                         continue;
@@ -152,10 +172,20 @@ impl BattleFx {
                         Mask::Target => 3,
                     };
                     let flags = mask + if m.blend == Blend::Multiply { 4 } else { 0 };
+                    if let Some(native) = c.animation
+                        && native.replace
+                        && l.anchor == oreo_fx::Anchor::Origin
+                        && l.mask == Mask::None
+                        && m.stage != Stage::Ground
+                        && s.strength > 0.
+                    {
+                        plan.replaced.insert(native.id);
+                    }
                     plan.draws.push(Draw {
                         material,
                         stage: m.stage,
                         phase: m.pass,
+                        order: l.order,
                         quad: Quad {
                             area: [cx, cy, rx, ry],
                             rotation: [cs, sn, s.seed, s.opacity * c.alpha(self.now)],
@@ -172,7 +202,7 @@ impl BattleFx {
                                 m.atlas[0] as f32,
                                 m.atlas[1] as f32,
                                 m.frames() as f32,
-                                s.frame,
+                                oreo_fx::playhead(l, &env, &s, m.frames()),
                             ],
                             identity: [index as f32, l.count as f32, owner as f32, flags as f32],
                             extra: [s.angle, c.origin.xyz[2] as f32],
@@ -185,16 +215,16 @@ impl BattleFx {
         plan
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn prepare(
+    pub fn replacements(&self) -> &std::collections::BTreeSet<u64> {
+        &self.plan.replaced
+    }
+    /// Plan before the native display list is lowered. Replacement requires
+    /// a functioning renderer and a non-culled draw at the current quality.
+    pub fn plan_world(
         &mut self,
         renderer: &RendererState,
-        encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::Texture,
         viewport: [u32; 4],
-        shroud: Option<&ShroudBuffer>,
-        atlas: Option<&TileAtlas>,
-        light: [f32; 3],
+        motion: &crate::app::presentation::unit_motion::UnitMotion,
     ) {
         if self.book.is_none() {
             return;
@@ -202,7 +232,7 @@ impl BattleFx {
         self.plan = Plan::default();
         let gpu = &renderer.gpu;
         if let Some(next) = self.pending.take() {
-            match Renderer::new(gpu, target.format(), &next) {
+            match Renderer::new(gpu, gpu.surface_format(), &next) {
                 Ok(r) => {
                     self.renderer = Some(r);
                     self.activate(next);
@@ -217,9 +247,9 @@ impl BattleFx {
         if self
             .renderer
             .as_ref()
-            .is_none_or(|r| !r.matches(gpu, target.format()))
+            .is_none_or(|r| !r.matches(gpu, gpu.surface_format()))
         {
-            match Renderer::new(gpu, target.format(), book) {
+            match Renderer::new(gpu, gpu.surface_format(), book) {
                 Ok(r) => self.renderer = Some(r),
                 Err(e) => {
                     self.failed = true;
@@ -229,7 +259,27 @@ impl BattleFx {
             }
         }
         let camera = renderer.batch_renderer.camera_uniform();
-        self.plan = self.build_plan(book, camera, viewport);
+        // The presentation clock may run at a higher refresh rate. Never
+        // extrapolate into a not-yet-committed event or advance simulation.
+        let fraction = motion.draw_fraction().clamp(0., 0.999);
+        self.plan = self.build_plan(book, camera, viewport, fraction, |id| motion.offset(id));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare(
+        &mut self,
+        renderer: &RendererState,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::Texture,
+        viewport: [u32; 4],
+        shroud: Option<&ShroudBuffer>,
+        atlas: Option<&TileAtlas>,
+        light: [f32; 3],
+        fraction: f32,
+    ) {
+        let gpu = &renderer.gpu;
+        let camera = renderer.batch_renderer.camera_uniform();
+        let fraction = fraction.clamp(0., 0.999);
         if self.plan.draws.is_empty() {
             return;
         }
@@ -270,7 +320,7 @@ impl BattleFx {
             &self.plan,
             camera,
             viewport,
-            self.now,
+            self.now as f32 + fraction,
             [light[0], light[1], light[2], self.quality as f32],
             material,
         );
@@ -321,7 +371,7 @@ impl BattleFx {
         let p = &self.plan;
         json!({"schema":oreo_fx::VERSION,"revision":self.revision,"quality":self.quality,
             "enabled":self.book.is_some()&&!self.failed,"tick":self.now,"active":self.casts.len(),
-            "drawn":p.draws.len(),"culled":p.culled,"dropped":p.dropped,"degraded":p.degraded,
+            "drawn":p.draws.len(),"nativeReplacements":p.replaced.len(),"culled":p.culled,"dropped":p.dropped,"degraded":p.degraded,
             "rejected":self.rejected,"castDrops":self.dropped,"coverage":p.coverage,
             "missingCoverage":self.missing_coverage.get(),"passes":p.passes,"copies":p.copies,"batches":p.batches,
             "effects":self.casts.iter().take(64).map(|c|json!({"id":c.serial,"name":c.name,
@@ -333,6 +383,33 @@ impl BattleFx {
 mod tests {
     use super::*;
     use bytemuck::Zeroable;
+    #[test]
+    fn watcher_recovers_when_only_a_new_dependency_is_repaired() {
+        let raw = br#"{"schema":"oreo.fx/1","materials":{"m":{"shader":"new.fx.wgsl"}},
+                     "effects":{"glow":{"layers":[{"material":"m"}]}}}"#;
+        let mut stamp = String::from("previous");
+        let bad: &[u8] = b"fn shade(";
+        let good: &[u8] = b"fn shade(f:Fx)->vec4f{return vec4f(1.);}";
+        assert!(watched(raw, &mut stamp, |_, _| Ok(bad.into())).is_err());
+        assert!(
+            watched(raw, &mut stamp, |_, _| Ok(bad.into()))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            watched(raw, &mut stamp, |name, _| {
+                assert_eq!(name, "new.fx.wgsl");
+                Ok(good.into())
+            })
+            .unwrap()
+            .is_some()
+        );
+        assert!(
+            watched(raw, &mut stamp, |_, _| Ok(good.into()))
+                .unwrap()
+                .is_none()
+        );
+    }
     fn book() -> Book {
         let doc = json!({
             "schema":oreo_fx::VERSION,
@@ -360,6 +437,40 @@ mod tests {
         camera
     }
     #[test]
+    fn only_an_admitted_draw_can_replace_a_native_animation() {
+        let mut b = book();
+        let mut fx = BattleFx {
+            quality: 2,
+            ..Default::default()
+        };
+        fx.bind(
+            &b,
+            &b.manifest.bindings[0],
+            Pin::at([5000, 5000, 0]),
+            None,
+            8,
+            None,
+        );
+        let id = 1u64 << 56;
+        fx.casts[0].animation = Some(Native {
+            id,
+            generation: 17,
+            kind: InternedId::default(),
+            replace: true,
+        });
+        for l in &mut b.manifest.effects.get_mut("effect").unwrap().layers {
+            l.min_quality = 1;
+        }
+        let plan = |fx: &BattleFx, cam| fx.build_plan(&b, cam, [0, 0, 640, 400], 0.5, |_| [0.; 2]);
+        assert!(plan(&fx, camera()).replaced.contains(&id));
+        let mut cam = camera();
+        cam.camera_pos[0] += 2048.;
+        assert!(plan(&fx, cam).replaced.is_empty());
+        fx.quality = 0;
+        assert!(plan(&fx, camera()).replaced.is_empty());
+    }
+
+    #[test]
     fn battle_fx_copies_per_phase_and_preserves_critical_casts() {
         let b = book();
         let mut fx = BattleFx {
@@ -376,17 +487,21 @@ mod tests {
             None,
         );
         fx.now = 24;
-        let p = fx.build_plan(&b, camera(), [0, 0, 640, 400]);
+        let p = fx.build_plan(&b, camera(), [0, 0, 640, 400], 0., |_| [0.; 2]);
         assert_eq!(
             (p.draws.len(), p.batches, p.copies, p.passes),
             (154, 2, 2, 2)
         );
         let mut cam = camera();
         cam.camera_pos[0] += 1200.0;
-        assert_eq!(fx.build_plan(&b, cam, [0, 0, 640, 400]).culled, 154);
+        assert_eq!(
+            fx.build_plan(&b, cam, [0, 0, 640, 400], 0., |_| [0.; 2])
+                .culled,
+            154
+        );
         fx.quality = 0;
         fx.bind(&b, &b.manifest.bindings[1], origin, None, 72, None);
-        let p = fx.build_plan(&b, camera(), [0, 0, 640, 400]);
+        let p = fx.build_plan(&b, camera(), [0, 0, 640, 400], 0., |_| [0.; 2]);
         assert_eq!(p.draws.len(), 512);
         assert_eq!(p.dropped, 666);
         assert_eq!(p.passes, 2);
@@ -407,8 +522,8 @@ mod tests {
         assert_eq!(fx.casts[0].alpha(29), 0.5);
         assert_eq!(fx.casts[0].alpha(34), 0.0);
         fx.now = 26;
-        let first = fx.build_plan(&b, camera(), [0, 0, 640, 400]);
-        let again = fx.build_plan(&b, camera(), [0, 0, 640, 400]);
+        let first = fx.build_plan(&b, camera(), [0, 0, 640, 400], 0., |_| [0.; 2]);
+        let again = fx.build_plan(&b, camera(), [0, 0, 640, 400], 0., |_| [0.; 2]);
         assert_eq!(first.draws[1].quad, again.draws[1].quad);
     }
 }
