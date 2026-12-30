@@ -161,7 +161,10 @@ impl Slot {
             replace_file(&stored, current)?;
         }
         if !restore {
-            replace_file(&archive, current)?;
+            // History keeps the exact on-disk bytes. On a recovered session
+            // those may still have an active ticket. Only publish the checked,
+            // interrupted state as the user-visible, restorable backup.
+            replace_file(&archive, &self.encoded(c, name)?)?;
         }
         self.profile.replace_with(target)?;
         self.persist(c, name)
@@ -202,10 +205,15 @@ impl Slot {
         })
     }
 
-    pub fn persist(&mut self, c: &Campaign, name: &str) -> Result<()> {
+    fn encoded(&self, c: &Campaign, name: &str) -> Result<Vec<u8>> {
         self.profile.validate(c, name)?;
         let bytes = serde_json::to_vec_pretty(&self.profile)?;
         ensure!(bytes.len() <= LIMIT, "campaign progress exceeds limit");
+        Ok(bytes)
+    }
+
+    pub fn persist(&mut self, c: &Campaign, name: &str) -> Result<()> {
+        let bytes = self.encoded(c, name)?;
         let dir = self.path.parent().context("missing campaign directory")?;
         ensure!(
             plain(dir)?.is_dir() && dir.canonicalize()? == self.directory,
