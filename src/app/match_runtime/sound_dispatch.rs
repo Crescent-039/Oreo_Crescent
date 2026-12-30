@@ -453,6 +453,7 @@ pub(super) fn dispatch_sim_sound_events(
                 continue;
             }
             SimSoundEvent::ChronoFold { .. } => continue,
+            SimSoundEvent::StormFrontStrike { .. } => continue,
             SimSoundEvent::SuperWeaponLaunched { owner, sw_type, .. }
             | SimSoundEvent::NuclearLaunchFinished { owner, sw_type } => {
                 use crate::rules::superweapon_type::SuperWeaponKind;

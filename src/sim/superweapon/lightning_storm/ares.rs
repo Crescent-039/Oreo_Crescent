@@ -132,7 +132,7 @@ fn cell_exists(
 /// CellClass::GetCoordsWithBridge, inlined by the Ares hooks: the cell's
 /// GetCoords (vt+0x48, `0x00486840`) plus the bridge height when the cell
 /// carries one (`+0x140 & 0x100`).
-fn coords_with_bridge(
+pub(super) fn coords_with_bridge(
     cell: &CellRef<'_>,
     terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
 ) -> [i32; 3] {
@@ -897,6 +897,7 @@ pub(super) fn ground_strike(
     rules: &RuleSet,
     overlay_registry: Option<&OverlayTypeRegistry>,
     (super_owner, _, launch): AresStorm<'_>,
+    origin: (i16, i16),
     [x, y]: [i32; 2],
     frame_effects: &mut FrameEffects<'_>,
 ) -> bool {
@@ -911,6 +912,10 @@ pub(super) fn ground_strike(
     };
     if strike == [0, 0, 0] {
         return false;
+    }
+    if general.storm_front {
+        sim.sound_events
+            .emit(SimSoundEvent::StormFrontStrike { origin, at: strike });
     }
     let bolts = lightning
         .bolts
