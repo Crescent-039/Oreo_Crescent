@@ -180,3 +180,93 @@ fn random_loop_delay_skips_detail_until_real_anim_ai_restarts_it() {
         "ordinary AI restarts the same Anim and its FPS query resumes"
     );
 }
+
+#[test]
+fn mixed_case_anim_draws_against_uppercase_atlas_key() {
+    let art_ini = IniFile::from_str("[MixedBoom]\nLayer=ground\nStart=0\nEnd=2\nRate=450\n");
+    let mut rules = RuleSet::from_ini_with_fixed_art_for_test(
+        &IniFile::from_str("[Animations]\n0=MixedBoom\n"),
+        &art_ini,
+    )
+    .unwrap();
+    let mut art = ArtRegistry::from_ini(&art_ini);
+    art.bind_anim_frame_count_for_test("MixedBoom", 3);
+    rules.install_art_data(art);
+
+    let mut sim = Simulation::new();
+    let ty = sim.intern("MixedBoom");
+    let mut descriptor = AnimClassSpawnDescriptor::new(
+        ty,
+        10,
+        10,
+        crate::util::fixed_math::SIM_ZERO,
+        crate::util::fixed_math::SIM_ZERO,
+        0,
+    );
+    descriptor.draw_flags = 0x600;
+    let id = sim
+        .spawn_anim_at_world(
+            &rules,
+            descriptor,
+            AnimWorldCoord {
+                x: 2688,
+                y: 2688,
+                z: 0,
+            },
+        )
+        .unwrap();
+
+    let atlas = SpriteAtlas::from_test_entries(
+        (0..3)
+            .map(|frame| {
+                (
+                    ShpSpriteKey {
+                        palette_context: ShpPaletteContext::GlobalAnim,
+                        type_id: "MIXEDBOOM".into(),
+                        facing: 0,
+                        frame,
+                        house_color: HouseColorIndex(0),
+                    },
+                    ShpSpriteEntry {
+                        uv_origin: [0.; 2],
+                        uv_size: [1.; 2],
+                        pixel_size: [8., 6.],
+                        offset_x: -4.,
+                        offset_y: -3.,
+                        canvas_rect: [-4., -3., 8., 6.],
+                        extended: false,
+                        page: 0,
+                        source_palette: 1,
+                    },
+                )
+            })
+            .collect(),
+    );
+
+    let drawn = render(&sim, &rules, &atlas, &RefCell::new(DetailState::new()), id);
+    assert_eq!(drawn.len(), 1);
+    assert_eq!(drawn[0].parent.id, id);
+    assert_eq!(
+        drawn[0].pieces.len(),
+        1,
+        "mixed-case AnimType must emit a sprite piece from its uppercase atlas entry"
+    );
+    assert_eq!(
+        drawn[0].pieces[0].target,
+        crate::app::presentation::render::draw_plan_lowering::ObjectTexture::ShpPage(0)
+    );
+    assert_eq!(drawn[0].pieces[0].instance.source_palette, 1);
+    assert_eq!(drawn[0].pieces[0].instance.size, [8., 6.]);
+
+    // Sanity check: a missing atlas entry emits the parent slot with zero sprite pieces.
+    let empty_atlas = SpriteAtlas::from_test_entries(std::collections::HashMap::new());
+    let empty_drawn = render(
+        &sim,
+        &rules,
+        &empty_atlas,
+        &RefCell::new(DetailState::new()),
+        id,
+    );
+    assert_eq!(empty_drawn.len(), 1);
+    assert!(empty_drawn[0].pieces.is_empty());
+}

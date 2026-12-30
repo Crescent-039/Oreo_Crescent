@@ -59,7 +59,7 @@ fn ares_custom_palette_reaches_bullets_and_plain_anims_only() {
     }
     assert_eq!(opened, ["axessno.pal", "axessno.pal", "altsno~~~"]);
     let empty = HashSet::new();
-    let choose = |key| sprite_palette_for_key(key, Some(rules.art()), &empty, &empty, None, &ares);
+    let choose = |key| sprite_palette_for_key(key, Some(rules.art()), &empty, None, &ares);
     for key in &bullets {
         assert_eq!(
             choose(key),
