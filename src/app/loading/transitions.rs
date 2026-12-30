@@ -934,9 +934,17 @@ pub(crate) fn apply_map_load_result(state: &mut AppState, result: init::MapLoadR
     );
     if !native_view
         && let Some(runtime) = state.match_state.sim_runtime.runtime()
-        && runtime.resources.rules.general.chrono_fold
     {
-        let percent = runtime.resources.rules.general.chrono_fold_opening_zoom;
+        let general = &runtime.resources.rules.general;
+        // Only one map opening zoom can apply. Prefer an explicit Chrono Fold
+        // zoom when the scenario enables both effects.
+        let percent = if general.chrono_fold && general.chrono_fold_opening_zoom > 0 {
+            general.chrono_fold_opening_zoom
+        } else if general.storm_front {
+            general.storm_front_opening_zoom
+        } else {
+            0
+        };
         if percent > 0 {
             use crate::app::input::camera::{MAX_ZOOM, MIN_ZOOM};
             let scale = (percent as f32 * 0.01).clamp(MIN_ZOOM, MAX_ZOOM);

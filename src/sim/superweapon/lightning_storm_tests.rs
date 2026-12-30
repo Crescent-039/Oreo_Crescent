@@ -347,6 +347,35 @@ fn a_zero_deferment_storm_starts_on_the_launch_frame() {
     assert!(position(began).unwrap() < position(launched).unwrap());
 }
 
+#[test]
+fn storm_front_observes_countdown_and_ground_contact_even_when_silent() {
+    let mut rules = lighting_timing_rules(21, 150, ".2");
+    let mut sim = Simulation::with_seed(0x423);
+    assert!(!rules.general.storm_front);
+    launch(&mut sim, &rules);
+    let mut samples = Vec::new();
+    lightning_storm::visit_storm_front(&sim, &rules, |key, at, lead| samples.push((key, at, lead)));
+    assert_eq!(samples.len(), 1);
+    assert_eq!(samples[0].0, (8, 9));
+    assert_eq!(samples[0].2, None);
+    rules.general.lightning_sounds.clear();
+    strike(&mut sim, &rules, (5, 5), None);
+    assert!(
+        !sim.sound_events
+            .iter()
+            .any(|e| matches!(e, SimSoundEvent::StormFrontStrike { .. }))
+    );
+    rules.general.storm_front = true;
+    strike(&mut sim, &rules, (5, 5), None);
+    assert_eq!(
+        sim.sound_events
+            .iter()
+            .filter(|e| matches!(e, SimSoundEvent::StormFrontStrike { origin: (5, 5), .. }))
+            .count(),
+        1
+    );
+}
+
 /// LWH is declared only by `[Warheads]`; no object or ordinary weapon
 /// points to it, as retail's IonWH.
 fn registry_only_warhead_rules() -> RuleSet {
@@ -766,6 +795,13 @@ fn lightning_storm_max_concurrent_runs_two_storms() {
     assert_eq!(more[0].globals_for_test().6, Some(ids[1]));
     assert_eq!(cloud_cells(&sim.lightning_storm), [(10, 10)]);
     assert_eq!(cloud_cells(&more[0]), [(30, 30)]);
+    let mut visible = Vec::new();
+    lightning_storm::visit_storm_front(&sim, &rules, |origin, pt, lead| {
+        if lead.is_some() {
+            visible.push((origin, (pt[0] >> 8, pt[1] >> 8)));
+        }
+    });
+    assert_eq!(visible, [((10, 10), (10, 10)), ((30, 30), (30, 30))]);
 }
 
 /// Each storm ends on its own once its duration has passed and no cloud

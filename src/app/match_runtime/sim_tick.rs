@@ -3563,6 +3563,15 @@ fn finish_simulation_frame(
                     state.match_state.sandbox_full_visibility,
                 );
             }
+            if resources.rules.general.storm_front && tick_result.frame_committed {
+                state.match_state.match_presentation.storm_front.observe(
+                    sim,
+                    &resources.rules,
+                    &frame_sound_events,
+                    local_owner_name.as_deref(),
+                    state.match_state.sandbox_full_visibility,
+                );
+            }
             assert!(
                 sound_events_delivered <= frame_sound_events.len(),
                 "frame delivered more sound facts than it produced"

@@ -572,6 +572,12 @@ pub enum SimSoundEvent {
     /// (`0x0053A076`). On retail data (`LightningDeferment=250`) this trails
     /// the launch's EVA line by the whole countdown.
     LightningStormBegan,
+    /// A real ground contact, including strikes with an empty LightningSounds list.
+    /// The presentation layer pairs this with the weather front at `origin`.
+    StormFrontStrike {
+        origin: (i16, i16),
+        at: [i32; 3],
+    },
     /// A deferred Lightning Storm's countdown reached a multiple of 225
     /// (`LightningStorm::Process @ 0x0053AAD7`) under `LightningPrintText=`
     /// (`0x0053AAE9`; without it nothing is pushed): every client speaks
