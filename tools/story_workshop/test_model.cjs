@@ -176,6 +176,20 @@ test('director tracks accept the shipped cuts, live fallback and presets',()=>{
   assert.deepEqual(s.shotIssues(shots[4],p.radio.hud.skies),[]);
   assert.equal(shots.at(-1).shot.mode,'radio');
 });
+test('weather keys and presets use the same ranges as scene playback',()=>{
+  const n={op:'line',frames:180,shot:{mode:'radio',weather:[
+    {at:0,sky:'front',rain:200,temperature:-60},
+    {at:90,snow:200,temperature:60,wind:-180,speed:300},
+  ]}};
+  const skies={front:{fog:100,sand:100,storm:100}};
+  assert.deepEqual(s.shotIssues(n,skies),[]);
+  for(const [key,value] of Object.entries({rain:201,temperature:-61,fog:101,sand:-1,storm:101,snow:0.5})){
+    const invalid=s.clone(n);
+    invalid.shot.weather[1][key]=value;
+    assert.ok(s.shotIssues(invalid,skies).length,key);
+  }
+  assert.ok(s.shotIssues(n,{front:{storm:101}}).length);
+});
 test('bad track data cannot silently reach an export',()=>{
   const n=fresh().radio.hud.nodes[0];
   for (const shot of [

@@ -88,6 +88,10 @@ mod clip_cache;
 mod observation;
 mod playback;
 mod sample_queue;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod weather;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub(crate) use weather::WeatherMix;
 use clip_cache::ClipCache;
 use playback::{PlaybackControl, PlaylistCursor, RingSource};
 use sample_queue::SampleQueue;
@@ -1222,6 +1226,8 @@ pub struct SfxPlayer {
     eva_player: Option<LiveSfxOutput>,
     /// A local Workshop line may be interrupted without editing the EVA queue.
     hud_voice: Option<LiveSfxOutput>,
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    ambience: weather::Ambience,
     /// Set on the mixer thread the moment the current EVA sample runs out,
     /// as the channel's done callback `0x00407A30` stamps the stream's end
     /// time `+0x20` on the audio thread rather than at the next pump.
@@ -1388,6 +1394,8 @@ impl SfxPlayer {
             vox: VoxQueue::new(),
             eva_player: None,
             hud_voice: None,
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            ambience: Default::default(),
             eva_ran_out: None,
             taunt_player: None,
             eva_stream_volume: VolumeInterp::new(VOLUME_SCALE, 0),
@@ -2175,6 +2183,8 @@ impl SfxPlayer {
     }
     pub(crate) fn set_voc_enabled(&mut self, enabled: bool) {
         self.voc_enabled = enabled;
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        self.apply_weather();
     }
     pub(crate) fn set_chrono_screen_active(&mut self, active: bool) {
         self.chrono_screen_active = active;
@@ -2234,6 +2244,8 @@ impl SfxPlayer {
         // rodio treats a mixer with no pending source as finished; a silent
         // infinite input keeps the pull side alive between sound events.
         mixer.add(rodio::source::Zero::new(channels, rate));
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        self.stop_weather();
         self._device = SfxOutput::Offline(mixer);
         source
     }
@@ -2431,6 +2443,8 @@ impl SfxPlayer {
             return;
         };
         log::info!("SFX output reopened");
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        self.stop_weather();
         self.clear_sound_pool();
         // The old device's stream goes with it, held or not.
         self.drop_eva_stream();
@@ -2769,6 +2783,8 @@ impl SfxPlayer {
     }
 
     fn apply_output_pauses(&self) {
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        self.apply_weather();
         let voc_paused = self.movie_sounds_suspended || self.game_pause_suspends_sounds;
         for output in self.live.values() {
             if voc_paused {
@@ -2840,6 +2856,8 @@ impl SfxPlayer {
     }
 
     fn apply_live_output_scales(&self) {
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        self.apply_weather();
         let scales = self.output_scales();
         for output in self
             .live
@@ -2866,6 +2884,8 @@ impl SfxPlayer {
 
     /// Hard-stop every SFX/voice source and discard queued announcements.
     pub fn stop_all(&mut self) {
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        self.stop_weather();
         // Original750FA0: StopAndClear405D40, unlink and return every
         // coordinate node before clearing the common Sound system. The
         // existing world-transition callers share this owner.

@@ -19,7 +19,7 @@ fn ember_heat(age: f32) -> vec3f {
 
 const EMBER_CELL = vec2f(133.0, 115.0);
 
-fn ember_sample(world: vec2f, cell: vec2f, input: VeraPixel, fine: bool) -> vec4f {
+fn ember_sample(world: vec2f, cell: vec2f, input: VeraPixel, fine: bool, wind: vec2f) -> vec4f {
     let origin = cell * EMBER_CELL;
     let local = world - origin;
     // Particles cross cell edges. Reject cells whose maximum path and halo
@@ -57,7 +57,7 @@ fn ember_sample(world: vec2f, cell: vec2f, input: VeraPixel, fine: bool) -> vec4
     let dx = 3.0 * remain * remain * control_a + 6.0 * remain * age * (control_b - control_a)
         + 3.0 * age * age * (drift - control_b);
     let sway = input.params.x;
-    let center = start + vec2f(sway * curve, -age * rise);
+    let center = start + vec2f(sway * curve, -age * rise) + wind * age * age;
     let size = input.args.z * select(1.0, 0.58, fine);
     let half_length = size * mix(2.1, 5.9, form.y) * mix(1.09, 0.73, age);
     let half_width = size * mix(0.59, 0.93, timing.x) * mix(1.0, 0.78, age);
@@ -67,7 +67,7 @@ fn ember_sample(world: vec2f, cell: vec2f, input: VeraPixel, fine: bool) -> vec4
     let reach = half_length + half_width + max(edge, halo_width);
     if dot(relative, relative) > reach * reach { return vec4f(0.0); }
 
-    let tangent = normalize(vec2f(sway * dx, -rise));
+    let tangent = normalize(vec2f(sway * dx, -rise) + 2.0 * age * wind);
     // Distance to a finite segment keeps the stroke solid from end to end.
     // The thin, screen-pixel-sized edge keeps diagonal streaks smooth.
     let along = dot(relative, tangent);
@@ -94,18 +94,23 @@ fn main(input: VeraPixel) -> @location(0) vec4f {
     if visibility == 0.0 { return scene; }
 
     let cell = floor(world / EMBER_CELL);
+    let air = vera_weather_at(pixel);
+    // The arc is short lived. Deflect each stroke from its birth position,
+    // never translate the whole field or create a fire source on the ground.
+    let wind = clamp(air.sky.xy, vec2f(-1.0), vec2f(1.0)) * vec2f(21.0, 6.0);
+    let damp = saturate(0.53*air.fall.x + 0.19*air.fall.y + 0.18*air.soil.x);
     var light = vec4f(0.0);
     for (var y = -1; y <= 1; y += 1) {
         for (var x = -1; x <= 1; x += 1) {
             let neighbour = cell + vec2f(f32(x), f32(y));
-            light += ember_sample(world, neighbour, input, false);
+            light += ember_sample(world, neighbour, input, false, wind);
             if frame.extra_arg > 0.0 {
-                light += ember_sample(world, neighbour, input, true);
+                light += ember_sample(world, neighbour, input, true, wind);
             }
         }
     }
     if light.a == 0.0 { return scene; }
     let color = vera_filter_color(light.rgb / max(light.a, 0.001));
-    let alpha = (1.0 - exp(-2.5 * light.a * brightness)) * visibility;
+    let alpha = (1.0 - exp(-2.5 * light.a * brightness)) * visibility * (1.0 - 0.87*damp);
     return vec4f(mix(scene.rgb, color, alpha), scene.a);
 }

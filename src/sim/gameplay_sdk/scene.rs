@@ -82,6 +82,11 @@ pub struct Weather {
     pub tint: Option<i32>,
     pub shake: Option<i32>,
     pub snow: Option<i32>,
+    pub rain: Option<i32>,
+    pub fog: Option<i32>,
+    pub sand: Option<i32>,
+    pub storm: Option<i32>,
+    pub temperature: Option<i32>,
     pub wind: Option<i32>,
     pub speed: Option<i32>,
     pub size: Option<i32>,
@@ -188,6 +193,11 @@ impl Scene {
                 ("bars", k.bars, 0, 220),
                 ("shake", k.shake, 0, 32),
                 ("snow", k.snow, 0, 200),
+                ("rain", k.rain, 0, 200),
+                ("fog", k.fog, 0, 100),
+                ("sand", k.sand, 0, 100),
+                ("storm", k.storm, 0, 100),
+                ("temperature", k.temperature, -60, 60),
                 ("speed", k.speed, 0, 300),
                 ("size", k.size, 25, 200),
                 ("wind", k.wind, -180, 180),
@@ -218,6 +228,11 @@ pub struct Lighting {
     pub tint: f32,
     pub shake: f32,
     pub snow: Option<f32>,
+    pub rain: Option<f32>,
+    pub fog: Option<f32>,
+    pub sand: Option<f32>,
+    pub storm: Option<f32>,
+    pub temperature: Option<f32>,
     pub wind: f32,
     pub speed: f32,
     pub size: f32,
@@ -253,6 +268,11 @@ impl Scene {
             b.tint = b.tint.or(a.tint);
             b.shake = b.shake.or(a.shake);
             b.snow = b.snow.or(a.snow);
+            b.rain = b.rain.or(a.rain);
+            b.fog = b.fog.or(a.fog);
+            b.sand = b.sand.or(a.sand);
+            b.storm = b.storm.or(a.storm);
+            b.temperature = b.temperature.or(a.temperature);
             b.wind = b.wind.or(a.wind);
             b.speed = b.speed.or(a.speed);
             b.size = b.size.or(a.size);
@@ -288,6 +308,11 @@ impl Scene {
             tint: tween(a.tint, b.tint, 0) * 0.01,
             shake: tween(a.shake, b.shake, 0),
             snow: a.snow.or(b.snow).map(|_| tween(a.snow, b.snow, 0) * 0.01),
+            rain: a.rain.or(b.rain).map(|_| tween(a.rain, b.rain, 0) * 0.01),
+            fog: a.fog.or(b.fog).map(|_| tween(a.fog, b.fog, 0) * 0.01),
+            sand: a.sand.or(b.sand).map(|_| tween(a.sand, b.sand, 0) * 0.01),
+            storm: a.storm.or(b.storm).map(|_| tween(a.storm, b.storm, 0) * 0.01),
+            temperature: a.temperature.or(b.temperature).map(|_| tween(a.temperature, b.temperature, 14)),
             wind: tween(a.wind, b.wind, 0),
             speed: tween(a.speed, b.speed, 100) * 0.01,
             size: tween(a.size, b.size, 100) * 0.01,
@@ -299,6 +324,21 @@ impl Scene {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn scene_weather_keys_carry_interpolate_and_validate() {
+        let mut s: Scene = serde_json::from_value(json!({
+            "mode":"movie","frames":180,
+            "weather":[{"at":0,"rain":0,"fog":25,"temperature":-6},
+                {"at":60,"rain":120,"storm":80,"temperature":14}]
+        })).unwrap();
+        s.prepare();
+        assert_eq!(s.lighting(80.).fog,Some(0.25));
+        assert!((s.lighting(30.).rain.unwrap()-0.6).abs()<0.001);
+        assert_eq!(s.lighting(30.).temperature,Some(4.));
+        s.weather[1].sand=Some(101);
+        assert!(s.validate().is_err());
+    }
 
     #[test]
     fn gameplay_sdk_scene_carries_sparse_channels_and_holds_between_cuts() {

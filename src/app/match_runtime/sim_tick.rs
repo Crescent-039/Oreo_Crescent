@@ -3898,6 +3898,7 @@ fn finish_simulation_frame(
                         .match_presentation
                         .shatters
                         .kill(id, tick, mode);
+                    state.match_state.match_presentation.glb_shatters.kill(id, tick, mode);
                 }
                 LifecycleOutput::ElectricBoltCreated(birth) => {
                     state

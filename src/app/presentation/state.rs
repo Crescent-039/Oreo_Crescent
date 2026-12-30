@@ -31,6 +31,7 @@ pub(crate) struct MatchPresentationState {
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     pub(crate) render_tuner: super::render_tuner::RenderTuner,
     pub(crate) shatters: super::instances::model_shatter::Shatters,
+    pub(crate) glb_shatters: super::instances::glb_shatter::Shatters,
     pub(crate) unit_motion: super::unit_motion::UnitMotion,
     /// Native Techno+3CA waterline cache, captured by drawing and retained in
     /// the snapshot presentation supplement rather than simulation authority.
@@ -49,6 +50,7 @@ pub(crate) struct MatchPresentationState {
     pub(crate) tile_atlas: Option<TileAtlas>,
     // Device recovery rebuilds the optional surface with the same recipe.
     pub(crate) landscape_style: Option<crate::render::landscape::LandscapeProfile>,
+    pub(crate) climate: crate::render::climate::Climate,
     /// BUILDNGZ.SHA z-shape bound at group 2 of the Z-writing building draw.
     pub(crate) building_zshape: Option<crate::render::building_zshape::BuildingZShape>,
     pub(crate) unit_atlas: Option<UnitAtlas>,

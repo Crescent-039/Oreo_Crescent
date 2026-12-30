@@ -16,6 +16,10 @@ fn shader_source() -> String {
         "{ZDEPTH_SHADER}\n{}\n{}",
         include_str!("ramp.wgsl"),
         concat!(
+            include_str!("../weather_visibility.wgsl"),
+            "\n",
+            include_str!("../climate_field.wgsl"),
+            "\n",
             include_str!("marks.wgsl"),
             "\n",
             include_str!("landscape.wgsl"),

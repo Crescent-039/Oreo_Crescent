@@ -242,6 +242,8 @@ pub struct GraphicsConfig {
     pub ts_voxel_lighting: bool,
     /// Client-only cached VXL debris on vehicle death.
     pub vxl_breakup: bool,
+    /// Local GLB vehicle breakup and crash effects, independent of voxel art.
+    pub glb_breakup: bool,
     /// Local VXL lighting, read from [voxel_lighting].
     pub voxel_lighting: VoxelLightConfig,
 }
@@ -254,6 +256,7 @@ impl Default for GraphicsConfig {
             high_terrain_building_lift: false,
             ts_voxel_lighting: false,
             vxl_breakup: true,
+            glb_breakup: true,
             voxel_lighting: VoxelLightConfig::default(),
         }
     }
@@ -492,6 +495,9 @@ impl GameConfig {
                 }
                 ("graphics", "vxl_breakup") => {
                     parse_bool(value).map(|on| graphics.vxl_breakup = on)
+                }
+                ("graphics", "glb_breakup") => {
+                    parse_bool(value).map(|on| graphics.glb_breakup = on)
                 }
                 ("graphics", "ts_voxel_lighting") => {
                     parse_bool(value).map(|on| graphics.ts_voxel_lighting = on)

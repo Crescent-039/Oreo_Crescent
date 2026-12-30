@@ -31,7 +31,8 @@ pub(super) fn suffix(unit: Unit, chinese: bool) -> &'static str {
         Unit::Levels if chinese => "级",
         Unit::Levels => " lv",
         Unit::Pixels => "px",
-        Unit::Percent => "%",
+        Unit::Percent | Unit::WholePercent => "%",
+        Unit::Celsius => "°C",
     }
 }
 

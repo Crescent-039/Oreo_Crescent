@@ -737,6 +737,7 @@ pub struct ScenarioLoadInputs {
 /// fonts, and derived display tables. Built FROM the constructed scenario;
 /// nothing here feeds back into it.
 pub struct PresentationLoadAssets {
+    pub weather: Option<crate::map::climate::Plan>,
     pub tile_atlas: Option<TileAtlas>,
     /// BUILDNGZ.SHA z-shape every building body writes its depth through.
     /// `None` falls back to the neutral z-shape (flat building depth).
@@ -3609,6 +3610,7 @@ fn load_map_first_step(
         &lighting_config,
         2,
         tile_atlas,
+        crate::map::climate::Plan::load(&map_data.ini),
         manifest,
         overlay_assets,
         house_color_map,

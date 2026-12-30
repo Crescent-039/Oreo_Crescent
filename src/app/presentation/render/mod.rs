@@ -47,6 +47,8 @@ mod object_stages;
 #[cfg(all(test, tests_app_presentation_render))]
 mod object_stages_gpu_tests;
 mod surface_contacts;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod soundscape;
 pub(crate) mod terrain_picture;
 mod visual_owners;
 
@@ -400,9 +402,18 @@ pub(crate) fn render_game(
     }
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     {
-        let director = &mut state.match_state.match_presentation.story;
+        let presentation = &mut state.match_state.match_presentation;
+        let director = &mut presentation.story;
+        let surface = presentation.landscape_style.as_ref().map(|s| s.recipe());
+        let climate = &mut presentation.climate;
         let dir = state.config.game_config().map(|c| c.paths.settings_dir());
         let renderer = &mut state.renderer;
+        if renderer.reshade.is_none() && !climate.attempted && climate.requested(surface) {
+            climate.attempted = true;
+            renderer.reshade = crate::render::reshade::Effects::for_story(
+                &renderer.gpu, &renderer.batch_renderer, dir,
+            );
+        }
         if renderer.reshade.is_none() && director.begin_effects_setup() {
             renderer.reshade = crate::render::reshade::Effects::for_story(
                 &renderer.gpu,
@@ -416,6 +427,18 @@ pub(crate) fn render_game(
                 .zip(director.look())
                 .map(|(s, l)| (&s.spec, s.elapsed as f32, l));
             fx.set_scene(&renderer.gpu, &renderer.batch_renderer, dir, cue);
+            let tick = state.match_state.sim_runtime.presentation()
+                .map_or(0, |rt| rt.simulation.session().binary_frame());
+            let cue = cue.map(|(s, t, light)| crate::render::climate::Cue {
+                light,
+                elapsed: t as u32,
+                duration: s.frames,
+                cinematic: s.mode == crate::sim::gameplay_sdk::scene::Mode::Movie,
+            });
+            fx.environment(
+                &renderer.gpu, &renderer.batch_renderer, dir, climate, tick,
+                presentation.unit_motion.draw_fraction(), surface, cue,
+            );
         }
     }
     // The camera's zoom: the wheel's times the Options zoom's.
@@ -520,6 +543,8 @@ pub(crate) fn render_game(
     let vsh = sh / z;
 
     let world_camera = state.renderer.batch_renderer.camera_uniform();
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    soundscape::update(state, world_camera.camera_pos, [vsw, vsh]);
 
     // Phase 1: Build game-world instances (terrain, overlays, entities).
     let phase1_started = render_started.map(|_| Instant::now());
@@ -1093,7 +1118,7 @@ pub(crate) fn render_game(
     let animated = animated || !presentation.flying_credits.get_mut().is_empty();
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let animated = animated || state.renderer.reshade.as_ref().is_some_and(|effects| {
-        effects.snow_animating() || effects.enabled(crate::render::reshade::Stage::Custom)
+        effects.weather_active() || effects.snow_animating() || effects.enabled(crate::render::reshade::Stage::Custom)
     });
     presentation.tactical_composite.record_contents(animated);
     let (bolt_lines, bolt_targets, bolt_lights) = presentation.electric_bolts.shown_with_targets(viewport.camera);
@@ -1894,6 +1919,7 @@ fn upload_to_gpu(
 
     // Residual effects keep their existing uploads and pass ownership.
     pool.upload("cell_sparkles", &world.cell_sparkles);
+    pool.upload("wreck_motes", &world.wreck_motes);
     pool.upload("story_guides", &world.module_field.guides);
     pool.upload("module_field_fill", &world.module_field.fills);
     pool.upload("module_field_art", &world.module_field.pictures);

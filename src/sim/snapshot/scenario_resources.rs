@@ -200,6 +200,7 @@ impl SavedMapMetadata {
                 bundled_ice: false,
                 show_fps: basic.show_fps,
                 landscape: None,
+                weather: None,
             },
             basic: basic.clone(),
             ranking: ranking.clone(),
@@ -223,6 +224,15 @@ impl SavedMapMetadata {
 
     pub fn landscape(&self) -> Option<&crate::map::landscape::Surface> {
         self.source.landscape.as_ref()
+    }
+
+    pub fn with_weather(mut self, weather: Option<&crate::map::climate::Plan>) -> Self {
+        self.source.weather = weather.cloned();
+        self
+    }
+
+    pub fn weather(&self) -> Option<&crate::map::climate::Plan> {
+        self.source.weather.as_ref().filter(|plan| plan.validate().is_ok())
     }
 
     /// The audio owner's static-sound nodes at the save boundary.
@@ -294,6 +304,8 @@ struct SavedMapSource {
     /// cannot tell us whether some other layer supplied the same keys.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     landscape: Option<crate::map::landscape::Surface>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    weather: Option<crate::map::climate::Plan>,
 }
 
 /// Source identity already has a tagged diagnostic JSON representation. Keep
@@ -323,6 +335,7 @@ mod source_identity {
                 bundled_ice: false,
                 show_fps: None,
                 landscape: None,
+                weather: None,
             });
         }
         serde_json::from_str(&json).map_err(serde::de::Error::custom)
@@ -375,6 +388,9 @@ mod tests {
             weather: crate::map::landscape::Weather::Seasons,
             ..Default::default()
         };
+        let weather = crate::map::climate::Plan::parse(&crate::rules::ini_parser::IniFile::from_str(
+            "[OreoWeather]\nMode=Snow\nZone1=Base,32,21,8,3,Fog,70,2,0,55\n",
+        )).unwrap().unwrap();
         let saved = SavedScenarioResourcesRef::capture(
             &resources,
             owner.saved_scenario_rules().unwrap(),
@@ -404,6 +420,7 @@ mod tests {
                 false,
             )
             .with_landscape(Some(&style))
+            .with_weather(Some(&weather))
             .with_static_sounds(vec![ambient.clone()]),
         );
         // Exercise the production borrowed writer against the owning reader.
@@ -417,6 +434,7 @@ mod tests {
             "only the map can opt into VERA ice"
         );
         assert_eq!(restored.map().landscape(), Some(&style));
+        assert_eq!(restored.map().weather(), Some(&weather));
         assert_eq!(restored.map().map_hash(), 123);
         assert_eq!(restored.map().static_sounds(), [ambient]);
         assert_eq!(restored.terrain().dimensions(), (3, 3));

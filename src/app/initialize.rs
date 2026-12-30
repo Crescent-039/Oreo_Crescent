@@ -1256,6 +1256,7 @@ impl App {
                                 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
                                 render_tuner: Default::default(),
                                 shatters: Default::default(),
+                                glb_shatters: Default::default(),
                                 unit_motion: Default::default(),
                                 story: Default::default(),
                                 airstrike_shades: Default::default(),
@@ -1333,6 +1334,7 @@ impl App {
                                 lighting: Default::default(),
                                 tile_atlas: None,
                                 landscape_style: None,
+                                climate: Default::default(),
                                 unit_atlas: None,
                                 palette_set: None,
                                 surface_palette: Default::default(),

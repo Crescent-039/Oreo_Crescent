@@ -10,6 +10,7 @@ use super::reshade::Tuning;
 const SNOW_LOOP_SECONDS: f32 = 36.0;
 fn snow_shader(files: &super::filter_sources::ShaderFiles) -> Result<String> {
     let world = concat!(
+        include_str!("weather_visibility.wgsl"), "\n",
         include_str!("tactical_a_source.wgsl"), "\n",
         include_str!("tactical_a.wgsl"), "\n",
         include_str!("reshade_color.wgsl"),

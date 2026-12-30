@@ -54,6 +54,8 @@ pub struct SelectionOverlay {
     diamond_outline_texture: BatchTexture,
     /// White filled-diamond texture for debug pathgrid/path overlays.
     diamond_filled_texture: BatchTexture,
+    /// Shared native-Z puffs, ember tips, sparks and ripples.
+    wreck_mask: BatchTexture,
     /// Full PIPBRD frame table for selected mobile health backgrounds.
     pipbrd: Option<CenteredShapeStrip>,
     /// PIPS2.SHP: all raw frames, shared by cargo and MindControl scales.
@@ -589,6 +591,8 @@ impl SelectionOverlay {
             TILE_HEIGHT as u32,
             None,
         );
+        use super::wreck_particle::{SIDE, TILES, pixels};
+        let wreck_mask = batch.create_texture_on_device(device, queue, &pixels(), SIDE*TILES, SIDE, None);
 
         // LoadPipAssets 5F76B0 binds PIPBRD at AC1478. DrawHealthBar 6F68AE/
         // 6F6947 selects raw frame 1/0; 4AED70 owns the stored centering.
@@ -692,6 +696,7 @@ impl SelectionOverlay {
             white_texture,
             diamond_outline_texture,
             diamond_filled_texture,
+            wreck_mask,
             pipbrd,
             scale_pips,
             bomb_clock,
@@ -1040,6 +1045,10 @@ impl SelectionOverlay {
     /// Get the white filled-diamond texture for debug pathgrid/path overlays.
     pub fn diamond_filled_texture(&self) -> &BatchTexture {
         &self.diamond_filled_texture
+    }
+
+    pub(crate) fn wreck_mask(&self) -> &BatchTexture {
+        &self.wreck_mask
     }
 
     /// The one PIPS2.SHP strip: raw frame0 empty,1 occupied,3/4 overload,

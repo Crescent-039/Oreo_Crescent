@@ -74,6 +74,7 @@ pub(super) struct WorldInstances {
     /// PixelFX water/ore sparkles — 1-pixel cell dots emitted per frame.
     /// Empty when the live `[Options] DetailLevel` projection is zero.
     pub cell_sparkles: Vec<SpriteInstance>,
+    pub wreck_motes: Vec<SpriteInstance>,
     /// The mod's and the map's status templates over the battlefield
     /// (`ui_modules::field`).
     pub module_field: crate::app::ui_modules::field::FieldInstances,
@@ -365,6 +366,7 @@ pub(super) fn build_world_instances(
     };
     let mut planned_objects = super::draw_plan_lowering::PlannedObjects::default();
     planned_objects.collect_shatter_poses = breakup;
+    planned_objects.collect_glb_poses = config.game_config().is_none_or(|c| c.graphics.glb_breakup);
     planned_objects.collect_visual_owners = visual.is_some();
     let mut bodies = Vec::new();
     instances::build_overlay_instances(
@@ -1028,6 +1030,7 @@ pub(super) fn build_world_instances(
                 match_state.sandbox_full_visibility,
                 &mut planned_objects,
                 renderer.gpu.queue(),
+                &match_state.match_presentation.climate.field,
             );
         }
     }
@@ -1152,6 +1155,39 @@ pub(super) fn build_world_instances(
             &mut planned_objects,
         );
     }
+    let mut wreck_motes = Vec::new();
+    if planned_objects.collect_glb_poses
+        && let Some(rt) = match_state.sim_runtime.presentation()
+        && let Some(frame) = match_state.sim_runtime.frame()
+        && rt.resources.rules.declares_models()
+    {
+        let sim = &rt.simulation;
+        let viewer = crate::app::input::commands::preferred_local_owner_name(match_state)
+            .and_then(|name| sim.interner().get(&name));
+        let unrestricted = match_state.sandbox_full_visibility;
+        let fog = sim.effective_fog_of_war(viewer);
+        let field = &match_state.match_presentation.climate.field;
+        match_state.match_presentation.glb_shatters.draw(
+            rt.simulation.session().binary_frame(),
+            &mut renderer.unit_frame.models().borrow_mut(),
+            &mut planned_objects,
+            frame,
+            sim.resolved_terrain(),
+            |[x, y]| unrestricted || viewer.is_some() && !instances::translucent_fog_conceals_cell(
+                viewer, Some(sim.fog()), x, y, fog, sim.resolved_terrain(),
+            ),
+            |xy| {
+                let local = field.sample(xy);
+                instances::glb_shatter::Air {
+                    wind: [local.sky[0], local.sky[1]],
+                    wet: local.soil[0],
+                    snow: local.soil[1],
+                    dust: local.soil[2],
+                }
+            },
+            &mut wreck_motes,
+        );
+    }
     let mut object_layers = super::draw_plan_lowering::lower_object_instances(planned_objects);
     let mut fogged_objects = instances::build_fogged_instances(
         platform,
@@ -1263,6 +1299,7 @@ pub(super) fn build_world_instances(
         bridge_body_shadow,
         particle_draws,
         cell_sparkles,
+        wreck_motes,
         spans: WorldSpans {
             terrain: terrain_span,
             objects: objects_span,
