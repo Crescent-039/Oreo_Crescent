@@ -866,8 +866,8 @@ fn editing_plain_colours_preserves_the_source_preview_encoding() -> Result<()> {
 #[ignore = "needs stock digital game data via OREO_FORGE_TEST_DATA"]
 fn a_shaped_map_without_a_surface_keeps_its_lobby_thumbnail_after_an_edit() -> Result<()> {
     let dir = std::path::PathBuf::from(std::env::var("OREO_FORGE_TEST_DATA")?);
-    let mut spec = describe()["examples"]["watershed"].clone();
-    spec.as_object_mut().unwrap().remove("surface");
+    let mut spec: Value = serde_json::from_str(super::super::WATERSHED)?;
+    spec.as_object_mut().context("watershed recipe")?.remove("surface");
     spec["size"] = json!([140, 142]);
     spec["landform"]["shape"] = json!("ridges");
     spec["landform"]["height"] = json!(2);
