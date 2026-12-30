@@ -136,6 +136,7 @@ pub(super) fn capture(
     depth: &wgpu::TextureView,
     viewport: [u32; 4],
     layers: &[ObjectLayerPass; 5],
+    foliage: Option<&crate::render::landscape::Foliage>,
 ) {
     let batch = &renderer.batch_renderer;
     let zshape = p
@@ -151,14 +152,14 @@ pub(super) fn capture(
     let model_page = p.sprite_atlas.as_ref().and_then(|a| a.model_page());
     let mut pieces = Vec::new();
     let underlay = [
-        (2, &layers[2].static_tree_runs),
-        (2, &layers[2].building_base_runs),
+        (2, &layers[2].static_tree_runs, false),
+        (2, &layers[2].building_base_runs, true),
     ];
     let display = layers
         .iter()
         .enumerate()
-        .map(|(i, objects)| (i, &objects.runs));
-    for (layer, runs) in underlay.into_iter().chain(display) {
+        .map(|(i, objects)| (i, &objects.runs, i == 2));
+    for (layer, runs, woodland) in underlay.into_iter().chain(display) {
         let Some((instances, _)) = renderer.instance_pool.get_page("object_layer", layer) else {
             continue;
         };
@@ -228,6 +229,10 @@ pub(super) fn capture(
                     voxel,
                     shadow,
                     body,
+                    woodland: woodland
+                        && !shadow
+                        && run.packed_parent.is_none()
+                        && (voxel || matches!(run.target, ObjectTexture::ShpPage(_))),
                     z: run.render_z,
                     instances,
                     source: &texture.bind_group,
@@ -237,7 +242,8 @@ pub(super) fn capture(
         }
     }
     let device = renderer.gpu.device();
-    let [objects, bodies, shadows] = ownership(device, encoder, batch, depth, viewport, &pieces);
+    let [objects, bodies, shadows] =
+        ownership(device, encoder, batch, depth, viewport, &pieces, foliage);
     probe.words(device, encoder, "objects", "GPU sprite replay", &objects);
     probe.words(device, encoder, "bodies", "GPU body replay", &bodies);
     probe.words(device, encoder, "shadows", "GPU shadow replay", &shadows);

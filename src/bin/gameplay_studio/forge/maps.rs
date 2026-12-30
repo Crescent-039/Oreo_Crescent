@@ -38,7 +38,11 @@ use terrain::{Patch, Road};
 
 type Point = [u16; 2];
 const MAX_BYTES: usize = 8 << 20;
+const MISTWATER: &str = include_str!("../../../../examples/forge/maps/mistwater.json");
+const DUSK: &str = include_str!("../../../../examples/forge/maps/dusk.json");
+const EMERALD: &str = include_str!("../../../../examples/forge/maps/emerald.json");
 const WATERSHED: &str = include_str!("../../../../examples/forge/maps/watershed.json");
+const SURFACE_PRESETS: &str = include_str!("../../../../examples/forge/surface-details.json");
 const RANGE: &str = include_str!("../../../../examples/forge/maps/range.json");
 const RANDOM: &str = include_str!("../../../../examples/forge/maps/random.json");
 const STRAITS: &str = include_str!("../../../../examples/forge/maps/straits.json");
@@ -68,6 +72,8 @@ struct Recipe {
     deposits: Vec<Deposit>,
     #[serde(default)]
     objects: Vec<Object>,
+    #[serde(default)]
+    districts: Vec<layout::districts::District>,
     lighting: Option<Lighting>,
     #[serde(default)]
     triggers: Vec<Trigger>,
@@ -145,6 +151,7 @@ fn check_limits(limits: &Limits) -> Result<()> {
 fn recipe(v: &Value) -> Result<Recipe> {
     let mut s: Recipe = serde_json::from_value(v.clone()).context("map recipe")?;
     ensure!(s.version == 1, "map version must be 1");
+    layout::districts::expand(&mut s)?;
     ensure!((2..=30).contains(&s.players), "players must be 2..30");
     ensure!(
         !s.name.trim().is_empty()
@@ -205,7 +212,7 @@ fn recipe(v: &Value) -> Result<Recipe> {
     Ok(s)
 }
 
-fn initial(s: &Recipe, data: Option<&Catalog>) -> Result<MapFile> {
+fn initial(s: &Recipe, data: Option<&Catalog>) -> Result<(MapFile, BTreeSet<Point>)> {
     let opts = RmgOptions {
         theater: s.theater as i32,
         seed: s.seed.into(),
@@ -215,7 +222,8 @@ fn initial(s: &Recipe, data: Option<&Catalog>) -> Result<MapFile> {
     if let Some(random) = &s.random {
         return data
             .context("random terrain requires --data")?
-            .random_map(opts, random);
+            .random_map(opts, random)
+            .map(|map| (map, BTreeSet::new()));
     }
     let [width, height] = s.size.context("size required")?;
     let mut map = rmg::emit::empty_map_file(&opts, width.into(), height.into());
@@ -238,8 +246,8 @@ fn initial(s: &Recipe, data: Option<&Catalog>) -> Result<MapFile> {
         }
     }
     layout::place_starts(&mut map, s)?;
-    terrain::paint(&mut map, s, data)?;
-    Ok(map)
+    let lanes = terrain::paint(&mut map, s, data)?;
+    Ok((map, lanes))
 }
 
 pub(super) fn generate(spec: &Value) -> Result<(Vec<u8>, Value)> {
@@ -261,7 +269,24 @@ fn compile(spec: &Value, data: Option<&Path>) -> Result<(Vec<u8>, Value)> {
 }
 
 fn compile_with_stock(s: Recipe, stock: Option<&Catalog>) -> Result<(Vec<u8>, Value)> {
-    let mut map = initial(&s, stock)?;
+    let (bytes, report) = measure_with_stock(s, stock)?;
+    require_playable(&report)?;
+    Ok((bytes, report))
+}
+
+fn require_playable(report: &Value) -> Result<()> {
+    ensure!(
+        report["ok"] == true,
+        "map constraints failed: {}",
+        report["issues"]
+    );
+    Ok(())
+}
+
+// Keep the invalid survey private. A bounded search may use it to propose
+// new starts, but export and transactions must pass the original constraints.
+fn measure_with_stock(s: Recipe, stock: Option<&Catalog>) -> Result<(Vec<u8>, Value)> {
+    let (mut map, lanes) = initial(&s, stock)?;
     layout::populate(&mut map, &s, stock)?;
     let scenery = if let Some(form) = &s.landform {
         Some(revision::populate_scenery(
@@ -269,6 +294,7 @@ fn compile_with_stock(s: Recipe, stock: Option<&Catalog>) -> Result<(Vec<u8>, Va
             stock.context("landform requires --data")?,
             &s,
             form,
+            lanes,
         )?)
     } else {
         None
@@ -329,11 +355,6 @@ fn compile_with_stock(s: Recipe, stock: Option<&Catalog>) -> Result<(Vec<u8>, Va
     layout::check_placements(&map, &decoded)?;
     base.check_tiles(&decoded)?;
     let mut report = inspect(&decoded, stock, &s.constraints, &bytes)?;
-    ensure!(
-        report["ok"] == true,
-        "map constraints failed: {}",
-        report["issues"]
-    );
     report["seed"] = json!(s.seed);
     report["transfers"] = json!(transfers);
     report["generator"] = json!(if s.random.is_some() {
@@ -486,17 +507,42 @@ pub(super) fn describe() -> Value {
         "random":{"mapType":"0..4","size":"0..3","hills":"0..100","water":"0..100","vegetation":"0..100","resources":"0..3","fair":"bool, optional","limits":"2..8 players. Requires --data. Excludes size, terrain, roads, starts and homeOre."},
         "landform":{"requires":"--data, 2..8 players, size 64..504, excludes random",
             "height":"0..8","erosion":"0..24 passes","wavelength":"12..80 cells","baseRadius":"8..16",
-            "river":{"size":"96..504 on both axes","width":"5..16","bend":"0..12","bridges":"1..3"},
-            "cliffs":"0..8 plateaus with opposite ramps","trees":"0..512","rocks":"0..256 TEMPERATE","spacing":"1..8"},
-        "surface":{"biome":["meadow","tundra","badlands","volcanic","coast"],"weather":["clear","rain","snow","seasons"],
-            "percent":["strength","variation","gravel","snow","moisture"],"seed":"u16, inherits map seed","scale":"20..400 percent",
+            "river":{"size":"96..504 on both axes","width":"5..16","bend":"0..36","bridges":"1..3","approach":"6..96"},
+            "links":{"surface":["dirt","stone"],"through":"2..16 [rx,ry] along a dry route, may use existing bridges","width":"1, 3 (default), 5. Shoulders taper near slopes and reservations","budget":"32 links, 128 waypoints total"},
+            "features":{"kind":["tributary","lake","island","ridge","ravine","trail"],"path":"1..64 [rx,ry] control points. Up to 64 features","radius":"tributary 3..24, lake/island 5..64, ridge/ravine 4..72, trail 1..5"},
+            "cliffs":"0..8 plateaus with opposite ramps","cuts":"0 straight or 1..8 terrain cells of contour erosion","trees":"0..512","rocks":"0..256 TEMPERATE","spacing":"1..8"},
+        "surface":{"biome":["meadow","tundra","badlands","volcanic","coast"],"weather":["clear","rain","snow","storm","blizzard","seasons","sandstorm"],
+            "dayCycle":"0 or 240..216000 frames","current":"-100..100","seasonOffset":"0 summer, 1 autumn, 2 winter, 3 spring",
+            "percent":["strength","variation","gravel","snow","moisture","forest","understory","wind","gusts","clouds","reflections","life","wear","precipitation",
+                "relief","ecology","erosion","craters","weathering","shoreDetail","slopeContrast","sunShadows",
+                "airDepth","waterMotion","contactFx","detailBudget","dayOffset","cropRows"],"seed":"u16, inherits map seed","scale":"20..400 percent",
+            "scenery":{"kinds":["rail","drain","hedge","quay","falls"],"shape":"up to 32 {kind,from:[rx,ry],to:[rx,ry]} lines. One cell axis, 1..256 steps, falls up to 14. No collisions."},
+            "keepGround":"Set true for procedural planting over the original terrain and water art. The map retains its base textures, roads, shores and ground decals.",
+            "trees":"Up to 4096 {id,at:[rx,ry],scale?} roots on distinct flat, unobstructed land cells. ID GWT01A..GWT16D (16 families x A..D), scale 50..150%, default 100. Visual only, even with forest=0.",
+            "slopeContrast":"0..100 signed grade, crest, toe and paired ramp shoulders",
+            "sunShadows":"0..100 projected sunlight on buildings and models. An enabled external sun filter takes priority.",
+            "airDepth":"0..100 aerial perspective, valley fog and weather scattering",
+            "waterMotion":"0..100 secondary flow around supports, silt, caustics and broken shore ice",
+            "contactFx":"0..100 local wheel, track, downwash and pressure responses. No gameplay state.",
+            "detailBudget":"0..100 fine samples and transient particles. Below 43 uses quarter-size reflections.",
+            "cropRows":"0..100 cultivation on flat green LAT only. 0 for uncultivated ground.",
+            "dayOffset":"0..100 starting solar phase. Noon 0, sunset 25, midnight 50, sunrise 75. Fixed time if dayCycle is zero.",
+            "relief":"0..100 material relief and lighting","ecology":"0..100 understory, banks and ground cover",
+            "erosion":"0..100 visual slope weathering, independent of landform.erosion passes",
+            "craters":"0..100 impact depth","retention":"-1 whole match, 0 per mark, 1..216000 simulation frames",
+            "weathering":"0..100 weather-driven puddles and wear","shoreDetail":"0..100 shallows and underwater refraction",
             "period":"240..216000 frames","tracks":"bool","scars":"bool","layers":"base, soil, rock, snow. Each is a mod-local DDS name."},
-        "terrain":{"limit":128,"requires":"--data","rect":["water","pave","green","sand","rough","hill","plateau"],
+        "surfacePresets":serde_json::from_str::<Value>(SURFACE_PRESETS).unwrap_or(Value::Null),
+        "surfaceEditing":"Merge one surfacePresets entry into spec.surface or the full map.analyze surface/pausedSurface before map.surface. balanced contains the defaults. Set surface to null to pause.",
+        "terrain":{"limit":128,"requires":"--data","rect":["water","pave","green","sand","rough","hill","plateau","crag","massif"],
             "hill":"levels 1..4","plateau":"ramps: one or more of N,E,S,W",
+            "crag":"Four-level rock ridge without ramps. Short side exactly 2. Reserve one extra cell on the +x and +y sides for the foot.",
+            "massif":{"tiers":"1..3, each four levels high","cuts":"1..8 (4 by default)","passes":"1..4 {side:N/E/S/W,lanes:1..6,shift:signed cells}","bounds":"each bench 16..192 cells, inset by cuts + 8 per tier. Leave three cells outside for approaches."},
             "stamp":"kind template, at [rx,ry], tile integer and level 0..12"},
         "roads":"up to 128. from/to on one axis, 3 cells wide. bridge:true requires exactly one water crossing. Requires --data.",
         "homeOre":"default true. Each start receives one nearby field in plan mode.",
         "deposits":"up to 128. at, radius 1..12, density 1..12, gems (optional bool)",
+        "districts":{"kind":["village","farm","freight"],"at":"origin [rx,ry] of a 32x24 dry site, transpose:true for 24x32","limit":"6 sites, TEMPERATE. Stock civilian buildings and flat lots. Enable surface for scenery lines."},
         "objects":{"limit":2048,"kind":["unit","building","infantry","aircraft","tree","ship","shipyard"],"fields":["type","at","owner?","facing?","health?","footprint?","transferToSlot?"],"owner":"Neutral, computer or human (units only). transferToSlot grants a neutral building or shipyard to a zero-based start slot via a time-zero trigger. Multiple triggers can resolve on different simulation frames."},
         "lighting":"ambient, red, green, blue in 0..2, optional ground, level and fade {everyFrames:1..3600, stepPercent:1..200} for ambient triggers",
         "lighting.emitters":"Up to 32 overrides {type,radiusCells:0.25..32,intensity:0..2,tint:[red,green,blue] in -2..2}. Requires --data and a placed stock building. Applies to ALL buildings of each given type in this map.",
@@ -505,7 +551,11 @@ pub(super) fn describe() -> Value {
             "paths":"up to 32. from and to game cells. Optional sea:true for ships, maxSteps for a route budget"},
         "diagnostic":"Static planning only. Verify the actual map in simulations with the target mod and players.",
         "cartography":revision::describe(),
-        "examples":{"watershed":serde_json::from_str::<Value>(WATERSHED).unwrap_or(Value::Null),
+        "search":{"adjustStarts":"0 (fixed) or 1..12 cells. For explicit starts short of minBaseCells, try one local adjustment and rerun the original checks. Inspect attempts[].adjustments before applying."},
+        "examples":{"mistwater":serde_json::from_str::<Value>(MISTWATER).unwrap_or(Value::Null),
+            "dusk":serde_json::from_str::<Value>(DUSK).unwrap_or(Value::Null),
+            "emerald":serde_json::from_str::<Value>(EMERALD).unwrap_or(Value::Null),
+            "watershed":serde_json::from_str::<Value>(WATERSHED).unwrap_or(Value::Null),
                     "range":serde_json::from_str::<Value>(RANGE).unwrap_or(Value::Null),
                     "harbor":serde_json::from_str::<Value>(HARBOR).unwrap_or(Value::Null),
                     "random":serde_json::from_str::<Value>(RANDOM).unwrap_or(Value::Null),

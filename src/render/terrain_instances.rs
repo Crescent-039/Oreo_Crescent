@@ -17,7 +17,7 @@ use crate::render::draw_state::{
 use crate::render::native_z;
 
 /// Cull margin in screen pixels beyond the viewport on every side.
-const CULL_MARGIN: f32 = 120.0;
+pub(crate) const CULL_MARGIN: f32 = 120.0;
 
 /// Visible ordinary terrain instances drawn in the base terrain pass.
 pub struct TerrainInstances {

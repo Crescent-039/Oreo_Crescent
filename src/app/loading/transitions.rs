@@ -228,6 +228,14 @@ pub(crate) fn install_world_presentation(
         .as_ref()
         .and_then(|a| a.landscape.as_ref())
         .map(|surface| surface.profile());
+    // Capture authored marks before the first simulation step, including
+    // starts where the first visible picture arrives after several ticks.
+    if let Some(surface) = assets.tile_atlas.as_ref().and_then(|a| a.landscape.as_ref())
+        && let Some(runtime) = match_state.sim_runtime.runtime()
+        && let Some(grid) = runtime.simulation.smudge_grid()
+    {
+        let _ = surface.initial_decals(grid);
+    }
     match_state.match_presentation.tile_atlas = assets.tile_atlas;
     match_state.match_presentation.building_zshape = assets.building_zshape;
     // Growths prepared against the outgoing atlases never publish into these,

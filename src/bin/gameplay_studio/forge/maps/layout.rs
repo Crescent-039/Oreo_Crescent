@@ -2,6 +2,7 @@
 //! commands, asset paths or executable scripts are accepted here.
 use super::*;
 use std::fmt::Write as _;
+pub(super) mod districts;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -533,6 +534,7 @@ impl Occupancy {
         let [x, y] = obj.at;
         self.reserve(map, stock, &obj.name, obj.kind, obj.at)?;
         if obj.kind == Kind::Tree {
+            ensure!(x < 1000, "tree x={x} cannot be encoded in [Terrain]");
             ensure!(
                 obj.owner.is_none() && obj.facing.is_none() && obj.health.is_none(),
                 "trees have no owner, facing or health"

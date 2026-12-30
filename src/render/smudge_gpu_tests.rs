@@ -364,7 +364,7 @@ fn retail_paid_destruction_and_replacement_reach_smudge_rendering() {
         "a":127,"background":65535,"old_z":2000,"repeat":1,"clip":[0,0,192,160]}});
     let camera = view(&row, size);
     let instances = |scene: &crate::headless_scenario::HeadlessScenario| {
-        let lookup = |id, _| {
+        let lookup = |id, _, _| {
             let definition = scene.runtime.resources.rules.smudge_types.get(id)?;
             let entry = atlas.get(&smudge_key(&definition.name))?;
             Some(TilePlacement {

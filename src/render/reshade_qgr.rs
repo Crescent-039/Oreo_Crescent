@@ -465,6 +465,8 @@ impl QgrEffects {
                             "\n",
                             include_str!("building_receiver.wgsl"),
                             "\n",
+                            include_str!("column_trace.wgsl"),
+                            "\n",
                             include_str!("beam_illumination.wgsl"),
                             "\n",
                             include_str!("animation_spill.wgsl")

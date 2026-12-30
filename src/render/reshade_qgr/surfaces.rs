@@ -119,6 +119,7 @@ impl Surfaces {
         depth: &wgpu::TextureView,
         [x, y, w, h]: [u32; 4],
         draws: &[SurfaceDraw<'_>],
+        terrain: Option<crate::render::landscape::Receivers<'_>>,
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Visible VXL and GLB normals"),
@@ -140,6 +141,9 @@ impl Surfaces {
         });
         pass.set_scissor_rect(x, y, w, h);
         pass.set_bind_group(0, batch.camera_bind_group(), &[]);
+        if let Some(terrain) = terrain {
+            terrain.paint(&mut pass, batch);
+        }
         pass.set_bind_group(2, batch.default_zshape_bind_group(), &[]);
         let mut groups = std::collections::HashMap::new();
         for draw in draws {

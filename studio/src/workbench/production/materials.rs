@@ -243,7 +243,7 @@ impl Desk {
         let v = &self.info;
         let cases = arr(&self.data()["control"]["policy"]["navigation"]);
         p.heading(
-            "地形与地图",
+            "地图工坊",
             "PRODUCTION   /   02",
             &format!(
                 "{} 张工程地图    /    {} 组实战检查",
@@ -259,11 +259,24 @@ impl Desk {
             true,
         );
         p.button(
+            "land/frontier",
+            "暮色边境",
+            "map",
+            "预览四人地图。沿河分布着村庄、田野和山口，可调日照、四季和水流。",
+            false,
+        );
+        p.button(
+            "land/mistwater",
+            "雾岭水乡",
+            "map",
+            "预览六人地图。三座桥连接两岸，山路穿过村镇、农田和货运站。",
+            false,
+        );
+        p.action(
             "prod/map-help",
             "操作说明",
             "help",
             "了解区域坐标、自动摆放和实战测试之间的区别。",
-            false,
         );
         self.history_button(p);
         p.list(
@@ -440,4 +453,26 @@ fn terrain_notes_keep_both_warnings_when_validation_fails() {
     let text = terrain_notes(&report);
     assert!(text.contains(&notes) && text.contains(&problem(&report)));
     assert!(terrain_notes(&serde_json::json!({"ok":true})).is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn map_toolbar_keeps_presets_and_undo_on_campaign_maps() {
+    use slint::Model;
+    let mut d = Desk::new();
+    d.overview = serde_json::json!({"index":{"revision":"rev","maps":["Solo.map"]}});
+    d.last_edit = serde_json::json!({"revision":"rev","undo":"token"});
+    d.info =
+        serde_json::json!({"map":"project/Solo.map","ok":true,"players":0,"theater":"TEMPERATE"});
+    let mut page = Page::default();
+    d.terrain_page(&mut page);
+    let view = page.finish();
+    assert_eq!(view.buttons.row_count(), 4);
+    for key in ["land/new", "land/frontier", "land/mistwater", "prod/undo"] {
+        assert!(view.buttons.iter().any(|b| b.key == key), "{key}");
+    }
+    assert!(view.actions.iter().any(|a| a.key == "prod/map-help"));
+    assert!(view.actions.iter().any(|a| a.key == "land/style"));
+    assert!(!view.actions.iter().any(|a| a.key == "prod/region"));
+    assert!(view.facts.iter().any(|f| f.sub == "单人任务"));
 }

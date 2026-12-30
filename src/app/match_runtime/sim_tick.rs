@@ -21,7 +21,6 @@ use crate::app::match_runtime::session::SessionMode;
 use crate::app::match_runtime::sim_host::SimHost;
 use crate::app::match_runtime::state::MatchState;
 use crate::app::persistence::options_profile::RetailOptionsProfile;
-use crate::app::presentation::state::MatchPresentationState;
 use crate::app::process_assets::ProcessAssets;
 use crate::app::renderer_state::RendererState;
 use crate::app::spawn_frame_cost::Sample;
@@ -3316,6 +3315,7 @@ fn finish_simulation_frame(
     let mut drained_lifecycle_outputs: Vec<LifecycleOutput> = Vec::new();
     let mut drained_combat_lights = Vec::new();
     let mut frame_overlay_updates = Vec::new();
+    let mut surface_impacts = Vec::new();
     let mut frame_overlay_removals: Vec<(u16, u16)> = Vec::new();
     let mut trigger_effects: Vec<TriggerEffect> = Vec::new();
     let mut camera_logic_frame: Option<u32> = None;
@@ -3506,6 +3506,7 @@ fn finish_simulation_frame(
                 .note(sim.take_looks());
             trigger_effects = frame_trigger_effects;
             frame_overlay_updates = overlay_updates;
+            surface_impacts = output.surface_impacts;
             frame_overlay_removals = overlay_removals;
             frame_committed = tick_result.frame_committed;
             if tick_result.frame_committed {
@@ -4071,26 +4072,13 @@ fn finish_simulation_frame(
             );
         }
 
-        // Simulation has already finalized identity, passability, navigation,
-        // and the returned hash. The app only updates its render-side list.
-        // Removals first: a cell can be erased and re-marked in one frame, and
-        // the upsert must win.
-        if !frame_overlay_removals.is_empty() {
-            let dropped = state
-                .match_state
-                .match_presentation
-                .overlays
-                .remove_cells(&frame_overlay_removals);
-            if dropped != 0 {
-                log::trace!("Dropped {dropped} erased overlay cells from state.overlays");
-            }
-        }
-        if !frame_overlay_updates.is_empty() {
-            upsert_occupied_overlay_render_entries(
-                &mut state.match_state.match_presentation,
-                frame_overlay_updates,
-            );
-        }
+        state.match_state.present_surface_changes(
+            frame_committed,
+            local_owner_for_fog.as_deref(),
+            &frame_overlay_removals,
+            frame_overlay_updates,
+            &surface_impacts,
+        );
     }
 
     if frame_committed {
@@ -4748,36 +4736,6 @@ pub(crate) fn publish_entity_atlas_growth(
         if !wait {
             return;
         }
-    }
-}
-
-/// Upsert authoritative occupied-overlay entries into `presentation.overlays`.
-///
-/// Background: the overlay renderer iterates `presentation.overlays`, the static list
-/// loaded from the map's `[OverlayPack]`. Sim-side mutations that create new
-/// overlay cells (TIBTRE ore spawn, ore_growth spread) update `OverlayGrid`
-/// but never touched `presentation.overlays`, so the new cells were invisible even
-/// though their sim state and pathfinding were correct. A coordinate can also
-/// be cleared and later receive a different overlay variant; the renderer only
-/// accepts live data when the cached identity matches. This sync therefore
-/// inserts absent coordinates and updates identity plus frame in place for
-/// existing coordinates. Candidates may be one frame's delta or the full live
-/// occupied set returned after snapshot restoration.
-///
-/// Cleared cached entries are render-inert because the renderer treats live
-/// `OverlayGrid` state as authoritative; a later occupied update or post-load
-/// snapshot replaces their stale identity. Unrelated entries retain their order
-/// and fields.
-pub(crate) fn upsert_occupied_overlay_render_entries(
-    presentation: &mut MatchPresentationState,
-    candidates: Vec<crate::map::overlay::OverlayEntry>,
-) {
-    let synced = presentation.overlays.upsert_occupied(candidates);
-    if synced != 0 {
-        log::trace!(
-            "Synced {} occupied cells from OverlayGrid to state.overlays",
-            synced
-        );
     }
 }
 

@@ -4,6 +4,10 @@ use crate::rules::ini_parser::IniFile;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 
+mod scenery;
+mod trees;
+pub use scenery::{Feature, Scenery};
+pub use trees::{Tree, TreeId};
 pub const SECTION: &str = "OreoTerrain";
 /// This limit is in resolved cell coordinates, not the dimensions in [Map].
 pub const MAX_GRID_SIDE: u16 = 1024;
@@ -25,8 +29,11 @@ pub enum Weather {
     #[default]
     Clear,
     Rain,
+    Storm,
+    Blizzard,
     Snow,
     Seasons,
+    Sandstorm,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +59,9 @@ pub struct Surface {
     pub biome: Biome,
     pub seed: u16,
     pub strength: u8,
+    /// Keep the map's terrain and water art under the procedural plants.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_ground: bool,
     pub scale: u16,
     pub variation: u8,
     pub gravel: u8,
@@ -62,6 +72,45 @@ pub struct Surface {
     pub tracks: bool,
     pub scars: bool,
     pub layers: Layers,
+    // Rendering only. Leave legacy authored terrain byte-identical when zero.
+    pub forest: u8,
+    pub understory: u8,
+    pub wind: u8,
+    pub gusts: u8,
+    pub clouds: u8,
+    pub reflections: u8,
+    pub life: u8,
+    pub wear: u8,
+    pub precipitation: u8,
+    pub current: i8,
+    pub day_cycle: u32,
+    pub season_offset: u8,
+    /// Material and contact details. Surface erosion is visual only, separate
+    /// from the number of heightmap erosion passes in a Forge landform.
+    pub relief: u8,
+    pub ecology: u8,
+    pub erosion: u8,
+    pub craters: u8,
+    /// -1 keeps marks for this match, 0 uses their individual lifetimes.
+    pub retention: i32,
+    pub weathering: u8,
+    pub shore_detail: u8,
+    pub slope_contrast: u8,
+    pub sun_shadows: u8,
+    pub air_depth: u8,
+    pub water_motion: u8,
+    pub contact_fx: u8,
+    pub detail_budget: u8,
+    /// Visual cover on flat, green LAT fields. Never adds resource tiles.
+    pub crop_rows: u8,
+    /// Percentage of the solar arc at frame zero. Zero and 100 are noon.
+    pub day_offset: u8,
+    /// World-aligned visual lines on existing cells. No movement or collision changes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scenery: Vec<Scenery>,
+    /// Authored tree roots in resolved map cells, independent of forest density.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trees: Vec<Tree>,
 }
 
 impl Default for Surface {
@@ -70,6 +119,7 @@ impl Default for Surface {
             biome: Biome::Meadow,
             seed: 0,
             strength: 100,
+            keep_ground: false,
             scale: 100,
             variation: 65,
             gravel: 30,
@@ -80,6 +130,35 @@ impl Default for Surface {
             tracks: true,
             scars: true,
             layers: Layers::default(),
+            forest: 0,
+            understory: 0,
+            wind: 0,
+            gusts: 0,
+            clouds: 0,
+            reflections: 0,
+            life: 0,
+            wear: 0,
+            precipitation: 0,
+            current: 0,
+            day_cycle: 0,
+            season_offset: 0,
+            relief: 72,
+            ecology: 65,
+            erosion: 70,
+            craters: 85,
+            retention: 0,
+            weathering: 80,
+            shore_detail: 75,
+            slope_contrast: 85,
+            sun_shadows: 75,
+            air_depth: 40,
+            water_motion: 76,
+            contact_fx: 78,
+            detail_budget: 85,
+            crop_rows: 0,
+            day_offset: 0,
+            scenery: vec![],
+            trees: vec![],
         }
     }
 }
@@ -87,6 +166,14 @@ impl Default for Surface {
 const DDS_KEYS: [&str; 4] = ["BaseDDS", "SoilDDS", "RockDDS", "SnowDDS"];
 
 impl Surface {
+    pub fn has_trees(&self) -> bool {
+        self.forest != 0 || !self.trees.is_empty()
+    }
+
+    pub fn has_vegetation(&self) -> bool {
+        self.has_trees() || self.understory != 0
+    }
+
     pub fn validate(&self) -> Result<(), &'static str> {
         if [
             self.strength,
@@ -94,11 +181,45 @@ impl Surface {
             self.gravel,
             self.moisture,
             self.snow.unwrap_or(0),
+            self.forest,
+            self.understory,
+            self.wind,
+            self.gusts,
+            self.clouds,
+            self.reflections,
+            self.life,
+            self.wear,
+            self.precipitation,
+            self.relief,
+            self.ecology,
+            self.erosion,
+            self.craters,
+            self.weathering,
+            self.shore_detail,
+            self.slope_contrast,
+            self.sun_shadows,
+            self.air_depth,
+            self.water_motion,
+            self.contact_fx,
+            self.detail_budget,
+            self.crop_rows,
+            self.day_offset,
         ]
         .into_iter()
         .any(|v| v > 100)
         {
-            return Err("strength, variation, gravel, snow and moisture must be within 0..100");
+            return Err("terrain percentages must be within 0..100");
+        }
+        if !(-1..=216000).contains(&self.retention) {
+            return Err(
+                "retention must be -1 (match), 0 (per mark) or 1..216000 simulation frames",
+            );
+        }
+        if !(-100..=100).contains(&self.current) || self.season_offset > 3 {
+            return Err("current must be -100..100 and seasonOffset must be 0..3");
+        }
+        if self.day_cycle != 0 && !(240..=216000).contains(&self.day_cycle) {
+            return Err("dayCycle must be zero or 240..216000 simulation frames");
         }
         if !(20..=400).contains(&self.scale) {
             return Err("scale must be within 20..400 percent");
@@ -106,6 +227,13 @@ impl Surface {
         if !(240..=216000).contains(&self.period) {
             return Err("period must be within 240..216000 simulation frames");
         }
+        if self.scenery.len() > scenery::LIMIT {
+            return Err("up to 32 scenery lines");
+        }
+        for line in &self.scenery {
+            line.check()?;
+        }
+        Tree::check_all(&self.trees)?;
         for file in self.layers.ordered().into_iter().flatten() {
             if file.len() > 64
                 || file.len() <= 4
@@ -161,6 +289,9 @@ impl Surface {
             v.weather = match name.to_ascii_lowercase().as_str() {
                 "clear" => Weather::Clear,
                 "rain" => Weather::Rain,
+                "storm" => Weather::Storm,
+                "sandstorm" => Weather::Sandstorm,
+                "blizzard" => Weather::Blizzard,
                 "snow" => Weather::Snow,
                 "seasons" => Weather::Seasons,
                 _ => return Err("unknown terrain weather"),
@@ -180,11 +311,42 @@ impl Surface {
         number!("Gravel", v.gravel);
         number!("Moisture", v.moisture);
         number!("Period", v.period);
+        number!("Forest", v.forest);
+        number!("Understory", v.understory);
+        number!("Wind", v.wind);
+        number!("Gusts", v.gusts);
+        number!("Clouds", v.clouds);
+        number!("Reflections", v.reflections);
+        number!("Life", v.life);
+        number!("Wear", v.wear);
+        number!("Precipitation", v.precipitation);
+        number!("Current", v.current);
+        number!("DayCycle", v.day_cycle);
+        number!("SeasonOffset", v.season_offset);
+        number!("Relief", v.relief);
+        number!("Ecology", v.ecology);
+        number!("Erosion", v.erosion);
+        number!("Craters", v.craters);
+        number!("Retention", v.retention);
+        number!("Weathering", v.weathering);
+        number!("ShoreDetail", v.shore_detail);
+        number!("SlopeContrast", v.slope_contrast);
+        number!("SunShadows", v.sun_shadows);
+        number!("AirDepth", v.air_depth);
+        number!("WaterMotion", v.water_motion);
+        number!("ContactFX", v.contact_fx);
+        number!("ContactFx", v.contact_fx);
+        number!("DetailBudget", v.detail_budget);
+        number!("CropRows", v.crop_rows);
+        number!("DayOffset", v.day_offset);
         if let Some(n) = string("Snow") {
             v.snow = Some(n.parse().map_err(|_| "invalid terrain Snow")?);
         }
+        v.scenery = Scenery::parse(s)?;
+        v.trees = Tree::parse(s)?;
         v.tracks = s.read_bool("Tracks", true);
         v.scars = s.read_bool("Scars", true);
+        v.keep_ground = s.read_bool("KeepGround", false);
         v.validate()?;
         Ok(Some(v))
     }
@@ -205,13 +367,70 @@ impl Surface {
             self.tracks,
             self.scars,
         );
+        if self.keep_ground {
+            s.push_str("KeepGround=yes\n");
+        }
         if let Some(n) = self.snow {
             let _ = writeln!(s, "Snow={n}");
+        }
+        for (key, value) in [
+            ("Forest", i64::from(self.forest)),
+            ("Understory", i64::from(self.understory)),
+            ("Wind", i64::from(self.wind)),
+            ("Gusts", i64::from(self.gusts)),
+            ("Clouds", i64::from(self.clouds)),
+            ("Reflections", i64::from(self.reflections)),
+            ("Life", i64::from(self.life)),
+            ("Wear", i64::from(self.wear)),
+            ("Precipitation", i64::from(self.precipitation)),
+            ("Current", i64::from(self.current)),
+            ("DayCycle", i64::from(self.day_cycle)),
+            ("SeasonOffset", i64::from(self.season_offset)),
+            ("Retention", i64::from(self.retention)),
+        ] {
+            if value != 0 {
+                let _ = writeln!(s, "{key}={value}");
+            }
+        }
+        // Omit the defaults to keep existing recipes byte-stable. Zero
+        // explicitly disables each material detail and must round-trip.
+        let defaults = Self::default();
+        for (key, value, default) in [
+            ("Relief", self.relief, defaults.relief),
+            ("Ecology", self.ecology, defaults.ecology),
+            ("Erosion", self.erosion, defaults.erosion),
+            ("Craters", self.craters, defaults.craters),
+            ("Weathering", self.weathering, defaults.weathering),
+            ("ShoreDetail", self.shore_detail, defaults.shore_detail),
+            (
+                "SlopeContrast",
+                self.slope_contrast,
+                defaults.slope_contrast,
+            ),
+            ("SunShadows", self.sun_shadows, defaults.sun_shadows),
+            ("AirDepth", self.air_depth, defaults.air_depth),
+            ("WaterMotion", self.water_motion, defaults.water_motion),
+            ("ContactFx", self.contact_fx, defaults.contact_fx),
+            ("DetailBudget", self.detail_budget, defaults.detail_budget),
+            ("CropRows", self.crop_rows, defaults.crop_rows),
+            ("DayOffset", self.day_offset, defaults.day_offset),
+        ] {
+            if value != default {
+                let _ = writeln!(s, "{key}={value}");
+            }
         }
         for (k, name) in DDS_KEYS.into_iter().zip(self.layers.ordered()) {
             if let Some(name) = name {
                 let _ = writeln!(s, "{k}={name}");
             }
+        }
+        for (i, line) in self.scenery.iter().enumerate() {
+            let [x, y] = line.from;
+            let [u, v] = line.to;
+            let _ = writeln!(s, "Scenery.{i}={:?},{x},{y},{u},{v}", line.kind);
+        }
+        for (i, tree) in self.trees.iter().enumerate() {
+            tree.write(&mut s, i);
         }
         Ok(s)
     }
@@ -238,6 +457,12 @@ mod tests {
                 ..Surface::default()
             };
             s.layers.snow = Some("Snow_1.dds".into());
+            s.wind = 70;
+            s.forest = 30;
+            s.gusts = 98;
+            s.season_offset = 1;
+            s.current = -75;
+            s.day_cycle = 2400;
             let text = s.section().unwrap();
             assert_eq!(
                 Surface::parse(&IniFile::from_str(&text)).unwrap(),
@@ -251,6 +476,114 @@ mod tests {
         assert_eq!(Surface::parse(&IniFile::from_str("[Basic]")).unwrap(), None);
     }
     #[test]
+    fn named_plants_can_keep_the_original_terrain() {
+        let plain = Surface::default().section().unwrap();
+        assert!(!plain.contains("KeepGround"));
+        let map = IniFile::from_str(&format!("{plain}KeepGround=yes\nTree.0=GWT08B,96,97,110\n"));
+        let s = Surface::parse(&map).unwrap().unwrap();
+        assert!(s.keep_ground && s.has_vegetation());
+        assert_eq!(s.trees.len(), 1);
+        let section = s.section().unwrap();
+        assert!(section.contains("KeepGround=yes"));
+        assert_eq!(Surface::parse(&IniFile::from_str(&section)).unwrap(), Some(s));
+    }
+
+    #[test]
+    fn visual_controls_round_trip_without_requiring_a_day_cycle() {
+        let mut s = Surface::default();
+        s.crop_rows = 79;
+        s.day_offset = 25;
+        s.day_cycle = 0;
+        s.weather = Weather::Sandstorm;
+        let text = s.section().unwrap();
+        assert!(text.contains("CropRows=79"));
+        assert!(text.contains("DayOffset=25"));
+        assert_eq!(
+            Surface::parse(&IniFile::from_str(&text)).unwrap(),
+            Some(s.clone())
+        );
+        let spec = serde_json::to_value(&s).unwrap();
+        assert_eq!(spec["dayOffset"], 25);
+        assert_eq!(spec["cropRows"], 79);
+        for key in [
+            "CropRows",
+            "DayOffset",
+            "ContactFX",
+            "SlopeContrast",
+            "DetailBudget",
+            "SunShadows",
+            "AirDepth",
+            "WaterMotion",
+        ] {
+            let ini = IniFile::from_str(&format!("[OreoTerrain]\nEnabled=yes\n{key}=101\n"));
+            assert!(Surface::parse(&ini).is_err(), "{key}");
+        }
+    }
+
+    #[test]
+    fn contact_fx_accepts_acronym_and_emits_one_canonical_key() {
+        let ini = IniFile::from_str("[OreoTerrain]\nEnabled=yes\nContactFX=0\n");
+        let s = Surface::parse(&ini).unwrap().unwrap();
+        assert_eq!(s.contact_fx, 0);
+        let section = s.section().unwrap();
+        assert!(section.contains("ContactFx=0"));
+        assert!(!section.contains("ContactFX="));
+    }
+
+    #[test]
+    fn detail_defaults_leave_old_recipes_intact_and_zero_is_explicit() {
+        let legacy = IniFile::from_str("[OreoTerrain]\nEnabled=yes\n");
+        let base = Surface::parse(&legacy).unwrap().unwrap();
+        assert_eq!(base, serde_json::from_str::<Surface>("{}").unwrap());
+        assert_eq!(
+            (
+                base.relief,
+                base.ecology,
+                base.erosion,
+                base.craters,
+                base.retention,
+                base.weathering,
+                base.shore_detail
+            ),
+            (72, 65, 70, 85, 0, 80, 75)
+        );
+        let keys = [
+            "Relief",
+            "Ecology",
+            "Erosion",
+            "Craters",
+            "Weathering",
+            "ShoreDetail",
+        ];
+        let old = base.section().unwrap();
+        for key in keys.into_iter().chain(["Retention"]) {
+            assert!(!old.contains(&format!("{key}=")));
+        }
+        for retention in [-1, 0, 1, 216000] {
+            let style = Surface {
+                relief: 0,
+                ecology: 0,
+                erosion: 0,
+                craters: 0,
+                retention,
+                weathering: 0,
+                shore_detail: 0,
+                ..Surface::default()
+            };
+            let ini = style.section().unwrap();
+            for key in keys {
+                assert!(ini.contains(&format!("{key}=0\n")));
+            }
+            let read = Surface::parse(&IniFile::from_str(&ini)).unwrap().unwrap();
+            assert_eq!(read, style);
+            let json = serde_json::to_value(read).unwrap();
+            assert_eq!(json["shoreDetail"], 0);
+            assert_eq!(json["retention"], retention);
+            assert_eq!(serde_json::from_value::<Surface>(json).unwrap(), style);
+        }
+    }
+
+    #[test]
     fn no_paths_or_invalid_inputs_from_maps() {
         for bad in [
             "Scale=0",
@@ -260,6 +593,22 @@ mod tests {
             "Snow=101",
             "Period=0",
             "Weather=typo",
+            "Gusts=101",
+            "Forest=256",
+            "Current=-101",
+            "DayCycle=31",
+            "SeasonOffset=4",
+            "Relief=101",
+            "Ecology=101",
+            "Erosion=101",
+            "Craters=101",
+            "Weathering=101",
+            "ShoreDetail=101",
+            "Retention=-2",
+            "Retention=216001",
+            "Retention=1.5",
+            "Retention=permanent",
+            "Wind=-3",
             "BaseDDS=../bad.dds",
             "SoilDDS=D:/outside.dds",
             "RockDDS=é.dds",

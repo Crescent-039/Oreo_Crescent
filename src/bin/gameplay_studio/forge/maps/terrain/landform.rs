@@ -11,7 +11,10 @@ pub struct Landform {
     pub erosion: u8,
     pub base_radius: u8,
     pub cliffs: u8,
+    pub cuts: u8,
     pub river: Option<Channel>,
+    pub(super) links: Vec<links::Link>,
+    pub(super) features: Vec<features::Feature>,
     pub trees: u16,
     pub rocks: u16,
     pub spacing: u8,
@@ -25,7 +28,10 @@ impl Default for Landform {
             erosion: 8,
             base_radius: 13,
             cliffs: 1,
+            cuts: 0,
             river: None,
+            links: Vec::new(),
+            features: Vec::new(),
             trees: 96,
             rocks: 0,
             spacing: 2,
@@ -39,6 +45,7 @@ pub struct Channel {
     width: u8,
     bend: u8,
     bridges: u8,
+    approach: u8,
 }
 
 impl Default for Channel {
@@ -47,6 +54,7 @@ impl Default for Channel {
             width: 9,
             bend: 8,
             bridges: 2,
+            approach: 11,
         }
     }
 }
@@ -64,8 +72,8 @@ impl Landform {
             "landform height 0..8, wavelength 12..80, erosion 0..24"
         );
         ensure!(
-            (8..=16).contains(&self.base_radius) && self.cliffs <= 8,
-            "landform baseRadius 8..16, cliffs 0..8"
+            (8..=16).contains(&self.base_radius) && self.cliffs <= 8 && self.cuts <= 8,
+            "landform baseRadius 8..16, cliffs 0..8, cuts 0..8"
         );
         ensure!(
             self.trees <= 512 && self.rocks <= 256 && (1..=8).contains(&self.spacing),
@@ -75,13 +83,15 @@ impl Landform {
             self.rocks == 0 || matches!(s.theater, Theater::Temperate),
             "rock overlays require TEMPERATE. Use surface.gravel for other theaters"
         );
+        links::validate(&self.links)?;
         if let Some(r) = &self.river {
             ensure!(
                 w.min(h) >= 96
                     && (5..=16).contains(&r.width)
-                    && r.bend <= 12
+                    && r.bend <= 36
+                    && (6..=96).contains(&r.approach)
                     && (1..=3).contains(&r.bridges),
-                "river requires 96x96 or larger, width 5..16, bend 0..12, bridges 1..3"
+                "river requires 96x96 or larger, width 5..16, bend 0..36, bridges 1..3, approach 6..96"
             );
         }
         Ok(())
@@ -89,8 +99,17 @@ impl Landform {
 }
 
 impl Canvas<'_> {
-    pub(super) fn channel(&mut self, s: &Recipe, form: &Landform) -> Result<()> {
-        let Some(r) = &form.river else { return Ok(()) };
+    pub(super) fn channel(
+        &mut self,
+        s: &Recipe,
+        form: &Landform,
+        features: &features::Features,
+    ) -> Result<()> {
+        if form.river.is_none() && !features.wet {
+            return Ok(());
+        }
+        let fallback = Channel::default();
+        let r = form.river.as_ref().unwrap_or(&fallback);
         ensure!(
             self.ids.water_base >= 0 && self.ids.shore >= 0,
             "theater lacks water or shoreline"
@@ -102,7 +121,7 @@ impl Canvas<'_> {
         let cx = (w + h) / 2;
         let cy = cx - 1;
         let span = i32::from(size[0].min(size[1])) / 5;
-        let count = i32::from(r.bridges);
+        let count = form.river.as_ref().map_or(0, |r| i32::from(r.bridges));
         let rows = (0..count)
             .map(|i| cy + (2 * i + 1 - count) * span / (count - 1).max(1))
             .collect::<Vec<_>>();
@@ -123,7 +142,16 @@ impl Canvas<'_> {
                 relief::noise(0, y, 25, s.seed ^ 0x5c67) * i32::from(r.bend) * fade / (12 * 1024);
             let extra = relief::noise(0, y, 14, s.seed ^ 0x38b1) * 3 * fade / (12 * 1024);
             let left = cx - width / 2 + drift;
-            cell.tile = if (left..left + (width + extra).max(5)).contains(&x) {
+            let main = count != 0 && (left..left + (width + extra).max(5)).contains(&x);
+            let branch = features.get(x, y).water;
+            // The bridge optimizer needs three continuous lanes and an abutment.
+            let approach =
+                count != 0 && d <= 6 && (x - cx).abs() <= width / 2 + i32::from(r.approach) + 2;
+            cell.tile = if if approach {
+                main
+            } else {
+                branch > 0 || (branch == 0 && main)
+            } {
                 self.ids.water_base
             } else {
                 self.ids.clear
@@ -161,7 +189,11 @@ impl Canvas<'_> {
         }
         for row in rows {
             self.op += 1;
-            let reach = width / 2 + 11;
+            let reach = width / 2 + i32::from(r.approach);
+            ensure!(
+                cx > reach && cx + reach < w + h,
+                "bridge approach outside map"
+            );
             self.road(&Road {
                 from: [(cx - reach) as u16, row as u16],
                 to: [(cx + reach) as u16, row as u16],
@@ -172,7 +204,12 @@ impl Canvas<'_> {
         Ok(())
     }
 
-    pub(super) fn highlands(&mut self, s: &Recipe, form: &Landform) -> Result<()> {
+    pub(super) fn highlands(
+        &mut self,
+        s: &Recipe,
+        form: &Landform,
+        features: &features::Features,
+    ) -> Result<()> {
         let w = (self.map.header.width + self.map.header.height) as usize + 2;
         let mut open = vec![false; w * w];
         let cell = |x: i32, y: i32| y as usize * w + x as usize;
@@ -203,8 +240,26 @@ impl Canvas<'_> {
                 }
             }
         }
-        self.scarps(&mut open, w, form.cliffs)?;
-        let heights = relief::field(w, &open, form, self.seed);
+        if features.data.iter().any(|v| v.trail) {
+            let tile = self.ids.sand;
+            ensure!(
+                tile >= 0
+                    && self
+                        .stock
+                        .block(tile)
+                        .is_ok_and(|t| t.width == 1 && t.height == 1),
+                "trails require a sand LAT in this theater"
+            );
+            self.op += 1;
+            for (i, v) in features.data.iter().enumerate() {
+                if v.trail && open[i] {
+                    self.set((i % w) as i32, (i / w) as i32, tile, 0, 0)?;
+                    open[i] = false;
+                }
+            }
+        }
+        self.scarps(&mut open, w, form.cliffs, form.cuts)?;
+        let heights = relief::sculpt(w, &open, form, self.seed, &features.data);
         self.op += 1;
         let candidates = [self.ids.rough, self.ids.green, self.ids.sand].map(|id| {
             if id < 0
@@ -236,7 +291,7 @@ impl Canvas<'_> {
                     candidates[0]
                 } else if wet > 480 {
                     candidates[1]
-                } else if wet < -580 && z <= 1 {
+                } else if wet < -580 && z <= 1 && features.data.is_empty() {
                     candidates[2]
                 } else {
                     -1
@@ -248,10 +303,11 @@ impl Canvas<'_> {
                 }
             }
         }
-        Ok(())
+        self.op += 1;
+        self.links(s, &form.links)
     }
 
-    fn scarps(&mut self, open: &mut [bool], w: usize, count: u8) -> Result<()> {
+    fn scarps(&mut self, open: &mut [bool], w: usize, count: u8, cuts: u8) -> Result<()> {
         if count == 0 {
             return Ok(());
         }
@@ -267,8 +323,11 @@ impl Canvas<'_> {
                     continue;
                 }
                 let q = relief::key(x as i32, y as i32, self.seed ^ 0x50cc);
-                let a = 20 + (q % 6) as usize;
-                let b = 20 + (q / 6 % 6) as usize;
+                let (a, b) = if cuts == 0 {
+                    (20 + (q % 6) as usize, 20 + (q / 6 % 6) as usize)
+                } else {
+                    (28 + (q % 23) as usize, 27 + (q / 23 % 15) as usize)
+                };
                 if x <= a || y <= b {
                     continue;
                 }
@@ -291,10 +350,21 @@ impl Canvas<'_> {
             } else {
                 [Side::N, Side::S]
             };
-            self.plateau(
-                [l as i32 + 4, t as i32 + 4, r as i32 - 4, b as i32 - 4],
-                &ramps,
-            )?;
+            let rect = [l as i32 + 4, t as i32 + 4, r as i32 - 4, b as i32 - 4];
+            if cuts == 0 {
+                self.plateau(rect, &ramps)?;
+            } else {
+                let passes = ramps.map(|side| massif::Pass {
+                    side,
+                    lanes: if matches!(side, Side::N | Side::E) {
+                        2
+                    } else {
+                        3 + (q % 2) as u8
+                    },
+                    shift: 0,
+                });
+                self.massif(rect, 1, cuts, &passes)?;
+            }
             for y in t..=b {
                 open[y * w + l..=y * w + r].fill(false);
             }

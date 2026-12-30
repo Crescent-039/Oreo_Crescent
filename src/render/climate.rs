@@ -610,8 +610,11 @@ fn from_terrain(s: &Surface, tick: u32) -> Option<Sample> {
         Weather::Clear => None,
         Weather::Rain => Some(fixed(Kind::Rain)),
         Weather::Snow => Some(fixed(Kind::Snow)),
+        Weather::Storm => Some(fixed(Kind::Storm)),
+        Weather::Blizzard => Some(fixed(Kind::Blizzard)),
+        Weather::Sandstorm => Some(fixed(Kind::Sand)),
         Weather::Seasons => {
-            let v = (tick % s.period) as f32 * 4. / s.period as f32;
+            let v = ((tick % s.period) as f32 * 4. / s.period as f32 + s.season_offset as f32) % 4.;
             let i = (v as usize).min(3);
             let kinds = [Kind::Clear, Kind::Rain, Kind::Snow, Kind::Rain, Kind::Clear];
             Some(fixed(kinds[i]).lerp(fixed(kinds[i + 1]), smooth(v - i as f32)))
@@ -808,6 +811,25 @@ mod tests {
         let mut next = world("Mode=Rain");
         assert!(next.begin_effects_setup(None));
         assert!(!next.begin_effects_setup(None));
+    }
+
+    #[test]
+    fn terrain_extremes_and_initial_season_drive_the_same_climate() {
+        let mut s = Surface {
+            weather: Weather::Seasons,
+            period: 1440,
+            season_offset: 2,
+            ..Default::default()
+        };
+        assert!(from_terrain(&s, 0).unwrap().fall[1] > 0.);
+        for (weather, channel) in [
+            (Weather::Storm, 0),
+            (Weather::Blizzard, 1),
+            (Weather::Sandstorm, 3),
+        ] {
+            s.weather = weather;
+            assert!(from_terrain(&s, 0).unwrap().fall[channel] > 0.);
+        }
     }
 
     #[test]

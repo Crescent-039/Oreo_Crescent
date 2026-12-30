@@ -1806,6 +1806,20 @@ impl Run<'_, '_, '_, '_> {
         let source_house = source.and_then(|s| self.sim.entities().get(s).map(|e| e.owner()));
         let coord = self.cell_center(cell)?;
         let warhead_ref = self.sim.interner.intern(&warhead.id);
+        // Scripted detonations do not spawn a projectile or necessarily an
+        // animation. Publish the same transient visual observation as a shot
+        // without allocating a simulation object or using the simulation RNG.
+        let stamp = source.unwrap_or_default()
+            ^ u64::from(self.sim.session().binary_frame()).rotate_left(32)
+            ^ u64::from(coord.x as u32).rotate_left(16)
+            ^ u64::from(coord.y as u32);
+        self.sim.surface_impacts.emit(crate::sim::world::SurfaceImpact::Detonation {
+            id: stamp,
+            at: [coord.x, coord.y, coord.z],
+            weapon: None,
+            warhead: warhead_ref,
+            damage,
+        });
         let applied = crate::sim::combat::world_receiver::apply_area_damage(
             self.sim,
             rules,

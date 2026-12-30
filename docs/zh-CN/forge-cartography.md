@@ -106,7 +106,7 @@ with connect(studio, data, project) as call:
 | --- | --- |
 | `removeTrees` | 矩形数组，如 `[[50,88,1,1]]`。只清除 `TREE01` 至 `TREE25` |
 | `removeOre` | 矩形数组，只清除矿石和宝石覆盖层。清理矩形必须完全位于区域内，每层最多 64 个 |
-| `terrain` | 最多 128 个 v1 地形操作。包括 `water`、`green`、`rough`、`sand`、`pave`、`hill`、`plateau`、`template` |
+| `terrain` | 最多 128 个 v1 地形操作。包括 `water`、`green`、`rough`、`sand`、`pave`、`hill`、`plateau`、`crag`、`massif`、`template` |
 | `roads` | 最多 128 条 v1 直线道路。使用 `from`、`to`，跨越一条水道时加 `bridge=true` |
 | `relocate` | 最多 256 个对象。用 `kind`、`type`、`from`、`to` 唯一匹配。保留原行的属主、任务、触发器、队伍和扩展列。禁止交换或重叠搬移 |
 | `objects` | 最多 512 个 v1 对象。类别包括 `building`、`unit`、`infantry`、`aircraft`、`ship`、`shipyard`、`tree`。使用已登记的原版类型，不支持 `transferToSlot` 和自定义 `footprint`。树只支持标准树种，移动树可组合清理与重植 |
@@ -174,6 +174,34 @@ with connect(studio, data, project) as call:
 **造船与驶出**。可用 `scout` 先让己方地面单位走到海岸开视野。正常生产并放置前置建筑和船厂，要求唯一有效造船设施是新建的那一座。`near` 是船厂搜索中心，搜索半径 16 格。默认组合依次为 `GAYARD/DEST`、`NAYARD/SUB`、`YAYARD/BSUB`。尤里默认组合还会建造 `NAPSIS`。可用 `ship` 指定可生产的纯水面移动舰艇。检查生产队列持有实体与出厂舰艇的 ID 一致，观察舰艇在船厂附近水面出现，再沿水面驶到 `to`。目标离厂址至少 7 格、离出厂位置至少 4 格。证据位于 `construction`、`ship` 和 `sailing`。
 
 **断桥再寻路**。`at` 选择一段完好低桥的中间车道，`gun` 与可选 `gunAt` 指向己方另一台能破坏桥梁的武器单位。先让测试单位从起点穿过指定桥段并返回，再按玩家强制攻击命令轰桥。确认三个车道覆盖物全部成为破坏状态后停火，给同一单位重新下达相同目的地的移动命令。新路线必须绕开整段断桥并成功抵达，抵达时桥仍处于断裂状态。查看 `bridge.changes`、`collapsedAt`、`bypass` 和 `detour`。这项验证断桥后重新下达命令的寻路，未覆盖车辆在桥上时坍塌或行军途中自动改线。
+
+### 从基地车开始测试六个起点
+
+[《暮色边境》自动实测](../../tools/forge_examples/dusk.py) 包含四个起点的矿车回款、跨河移动、三阵营船厂出港、三座桥被毁后的绕路与两处坡口的逐格检查。命令与输出见[暮色边境全流程](forge-landscape.md#暮色边境全流程)。
+
+[《翡翠河谷》自动实测](../../tools/forge_examples/emerald.py) 针对六名玩家分别开局。下面的 `checks` 节选用了两个可选生产步骤，完整调用与输出说明见[全流程](forge-landscape.md#翡翠河谷全流程)。
+
+```json
+[
+  {
+    "kind":"shipyard","country":"Russia","start":1,"frames":8000,
+    "scout":{"unit":"SMCV","to":[431,215]},
+    "survey":{"facility":"NAHAND","unit":"DOG","to":[433,222]},
+    "near":[436,214],"to":[447,237]
+  },
+  {
+    "kind":"bridge","country":"Russia","start":0,"frames":15000,
+    "mobilize":["NAHAND","NAWEAP"],
+    "unit":"HTNK","from":[290,247],"to":[326,247],
+    "gun":"HTNK","gunAt":[299,246],"at":[304,247]
+  }
+]
+```
+
+- `shipyard.survey` 让测试在展开基地、建好电厂和矿场后，再建造指定兵营，训练一名步兵并移动到 `to`。等待视野刷新后再选船厂位置。`scout` 仍可先移动已有单位，包括尚未展开的基地车。
+- `bridge.mobilize` 填写 1 至 6 个前置建筑 ID。测试按顺序生产建筑，再分别生产射击车和试走车。此时必须给出 `unit`、`from`、`gun` 和 `gunAt`。两辆车从工厂开到各自集结点，之后执行过桥、折返、拆桥和绕行。省略该列表可选用地图中原有的载具。
+- 对手仍会行动。检查失败时先看发令回执、单位 ID 和 `stage`。从试走车开始过桥到桥面塌陷，`evidence.bridge.shooterHistory` 只记录射击车位置、血量发生变化的帧。超过 32 条时保留最初 31 条和最近一条，并标记 `shooterHistoryTruncated`。射击车提前不可用时，`unavailableAt` 给出首次观察到此状态的帧。此字段本身无法判定伤害来源。
+- 可在调试时打开 `includeReplay`。将包含 `battle` 的 `record.setup` 传给 `player.open`，用 `sim.step` 推进，在 `inputs` 标注的帧提交同样的 `orders`，再用 `sim.query` 检查单位血量、位置与在途弹头。最后将 `sim.status.hash` 与 `record.expected.stateHash` 比对。
 
 ### 读取失败信息
 
