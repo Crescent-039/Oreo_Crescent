@@ -56,6 +56,69 @@ fn png_asset(w: u32, h: u32) -> std::sync::Arc<[u8]> {
 }
 
 #[test]
+fn playback_preserves_required_textures_when_enhancement_is_unavailable() {
+    let shader = b"fn shade(f:Fx)->vec4f{return fx_smooth_image(f,f.uv);}";
+    let mut m = paged();
+    m["materials"]["shared"] = m["materials"]["smoke"].clone();
+    m["materials"]["intact"] = m["materials"]["smoke"].clone();
+    m["materials"]["intact"]["detail"]["pages"] = json!(["a.png", "c.png"]);
+    let data = serde_json::to_vec(&m).unwrap();
+    let fetch = |file: &str, _: usize| -> anyhow::Result<std::sync::Arc<[u8]>> {
+        Ok(match file {
+            "a.png" | "base.png" | "c.png" => png_asset(8, 8),
+            "b.png" => anyhow::bail!("missing"),
+            _ => shader.as_slice().into(),
+        })
+    };
+    assert!(load(&data, fetch).is_err());
+    let mut pages = 0;
+    let low = load_at_quality(&data, false, |name, cap| {
+        assert!(matches!(name, "smoke.fx.wgsl" | "base.png"));
+        fetch(name, cap)
+    })
+    .unwrap();
+    assert!(low.pages.is_empty() && low.detail_fallbacks.is_empty());
+    assert!(low.manifest.materials.values().all(|m| m.detail.is_none()));
+    let high = load_for_play(&data, |name, cap| {
+        if name == "b.png" {
+            pages += 1;
+        }
+        fetch(name, cap)
+    })
+    .unwrap();
+    assert_eq!(pages, 1);
+    assert_eq!(high.detail_fallbacks.len(), 2);
+    assert_eq!((high.textures.len(), high.pages.len()), (1, 2));
+    assert!(high.manifest.materials["intact"].detail.is_some());
+    assert!(high.manifest.materials["smoke"].detail.is_none());
+    for corrupt in [std::sync::Arc::from([0_u8; 8].as_slice()), png_asset(8, 10)] {
+        let d = serde_json::to_vec(&paged()).unwrap();
+        let broken = load_for_play(&d, |name, cap| {
+            if name == "b.png" {
+                Ok(corrupt.clone())
+            } else {
+                fetch(name, cap)
+            }
+        })
+        .unwrap();
+        assert_eq!(broken.detail_fallbacks.len(), 1);
+        assert!(broken.pages.is_empty());
+        assert_eq!(broken.textures.len(), 1);
+    }
+    for full in [false, true] {
+        assert!(
+            load_at_quality(&data, full, |file, cap| {
+                if file == "base.png" {
+                    anyhow::bail!("missing")
+                }
+                fetch(file, cap)
+            })
+            .is_err()
+        );
+    }
+}
+
+#[test]
 fn paged_join_end_and_budget_are_explicit() {
     let body = b"fn shade(f:Fx)->vec4f{return fx_smooth_image(f,f.uv);}";
     let d = serde_json::to_vec(&paged()).unwrap();

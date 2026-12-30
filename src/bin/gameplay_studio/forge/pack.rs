@@ -713,6 +713,17 @@ pub(super) fn run(s: &mut Service, mode: &str, p: &Value) -> Result<Value> {
                 .get("player")
                 .map(|v| serde_json::from_value(v.clone()))
                 .transpose()?;
+            // Only a local, one-shot operator may request a sequence. Never
+            // promote background jobs or a listening service to a recorder.
+            if !s.persistent
+                && s.ws.report_root.is_none()
+                && std::env::args_os().any(|a| a == "--rpc")
+                && let Ok(flag) = std::env::var("OREO_STUDIO_REEL")
+            {
+                return s
+                    .ws
+                    .record_package(id, &archive, map, frames, player.as_ref(), &flag);
+            }
             let mut result = s.ws.play_compiled(
                 map,
                 frames,

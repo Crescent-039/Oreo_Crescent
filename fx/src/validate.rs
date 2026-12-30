@@ -16,6 +16,7 @@ pub struct Book {
     pub shaders: BTreeMap<String, Shader>,
     pub textures: BTreeMap<String, Image>,
     pub pages: BTreeMap<String, Page>,
+    pub detail_fallbacks: Vec<String>,
     pub files: BTreeMap<String, usize>,
 }
 
@@ -517,23 +518,33 @@ pub fn parse(data: &[u8]) -> Result<Manifest> {
 }
 
 pub fn load(data: &[u8], mut read: impl FnMut(&str, usize) -> Result<Arc<[u8]>>) -> Result<Book> {
-    load_internal(data, &mut read, true)
+    load_internal(data, &mut read, true, true)
 }
 
-/// Header checks and quotas always run. Decode optional pages on demand in the
-/// game. Full offline validation and hot reload decode every page first.
+/// Playback may omit enhancement pages. Required textures and shaders and all
+/// names, grids, binding combinations and document limits remain mandatory.
+/// A high-quality read records the first failure for each affected clip.
 pub fn load_for_play(
     data: &[u8],
+    read: impl FnMut(&str, usize) -> Result<Arc<[u8]>>,
+) -> Result<Book> {
+    load_at_quality(data, true, read)
+}
+pub fn load_at_quality(
+    data: &[u8],
+    detail: bool,
     mut read: impl FnMut(&str, usize) -> Result<Arc<[u8]>>,
 ) -> Result<Book> {
-    load_internal(data, &mut read, false)
+    load_internal(data, &mut read, false, detail)
 }
 fn load_internal(
     data: &[u8],
     read: &mut impl FnMut(&str, usize) -> Result<Arc<[u8]>>,
     full: bool,
+    detail: bool,
 ) -> Result<Book> {
-    let m = parse(data)?;
+    let mut m = parse(data)?;
+    let mut detail_fallbacks = Vec::new();
     let mut pages: BTreeMap<String, Page> = BTreeMap::new();
     let mut detail_pixels = MAX_DETAIL_PIXELS;
     let mut encoded = MAX_PNG_BYTES;
@@ -578,27 +589,43 @@ fn load_internal(
                 "{path} is not divisible by its atlas grid"
             );
         }
-        if let Some(d) = &mat.detail {
+        if mat.detail.is_some() {
             let shader = &shaders[&mat.shader];
             ensure!(
                 shader.smooth && !shader.auxiliary,
                 "detail material {key} must use fx_smooth_image and cannot use auxiliary samplers"
             );
+        }
+    }
+    // Load every required atlas before spending any of the encoded budget on
+    // optional material. Each unique detail file is read at most once, even
+    // across several clips sharing a broken page. Never refund a failed read.
+    let mut unreadable = BTreeSet::new();
+    let mut retained = BTreeSet::new();
+    for (key, mat) in &mut m.materials {
+        if !detail {
+            mat.detail = None;
+            continue;
+        }
+        let Some(d) = &mat.detail else { continue };
+        let result = (|| -> Result<()> {
             let mut dimensions = None;
             for path in &d.pages {
                 if !pages.contains_key(path) {
+                    ensure!(!unreadable.contains(path), "unavailable detail page {path}");
+                    unreadable.insert(path.clone());
                     let cap = encoded.min(MAX_TEXTURE);
                     let bytes = read(path, cap).with_context(|| path.clone())?;
                     ensure!(
                         bytes.len() <= cap,
                         "oversized {path} or PNG budget exceeded"
                     );
+                    encoded -= bytes.len();
                     let (width, height) = reader(&bytes, detail_pixels.min(MAX_PAGE_PIXELS))
                         .with_context(|| path.clone())?
                         .info()
                         .size();
                     detail_pixels -= (width * height) as usize;
-                    encoded -= bytes.len();
                     files.insert(path.clone(), bytes.len());
                     let page = Page {
                         width,
@@ -609,6 +636,7 @@ fn load_internal(
                         page.decode().with_context(|| path.clone())?;
                     }
                     pages.insert(path.clone(), page);
+                    unreadable.remove(path);
                 }
                 let p = &pages[path];
                 ensure!(
@@ -620,10 +648,21 @@ fn load_internal(
                     "detail pages for {key} must have identical dimensions divisible by their grid: {path}"
                 );
             }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => retained.extend(d.pages.iter().cloned()),
+            Err(error) if full => return Err(error),
+            Err(error) => {
+                detail_fallbacks.push(format!("{key}: {error:#}"));
+                mat.detail = None;
+            }
         }
     }
+    pages.retain(|name, _| retained.contains(name));
     Ok(Book {
         pages,
+        detail_fallbacks,
         manifest: m,
         shaders,
         textures,
@@ -668,7 +707,7 @@ pub fn capabilities() -> Value {
         "events":["start","launch","detonate","fire","weapon","wreck","preview","depart","arrive","strike","shield","transport","projectile","animation","object","signal"],
         "motion":["static","burst","orbit","fly","beam","trail"],
         "handles":["FX.spawn","FX.update","FX.stop","FX.signal"],
-        "detail":{"format":"material.detail = {atlas:[cols,rows], rate:1..4, pages:[flat PNG names]}. Base texture with >=2 frames required. Each page advances cols*rows-1 tiles, repeating the join. Required pages = ceil((frames-1)*rate/(cols*rows-1)). Only fx_smooth_image, no auxiliary or directional clips. High quality only. Never waits for a page to draw.","maxPages":MAX_DETAIL_PAGES,"maxPagePixels":MAX_PAGE_PIXELS,"maxTotalPixels":MAX_DETAIL_PIXELS,"residentPages":MAX_RESIDENT_PAGES,"allPngBytes":MAX_PNG_BYTES},
+        "detail":{"format":"material.detail = {atlas:[cols,rows], rate:1..4, pages:[flat PNG names]}. Base texture with >=2 frames required. Each page advances cols*rows-1 tiles, repeating the join. Required pages = ceil((frames-1)*rate/(cols*rows-1)). Only fx_smooth_image, no auxiliary or directional clips. High quality only. Fixed low/medium skip pages. Optional page failures use the base atlas during playback. Place retiming in tracks/frame or playback, as high-resolution sampling uses the instance playhead, not an edited Fx.frame. Never waits for a page to draw.","maxPages":MAX_DETAIL_PAGES,"maxPagePixels":MAX_PAGE_PIXELS,"maxTotalPixels":MAX_DETAIL_PIXELS,"residentPages":MAX_RESIDENT_PAGES,"allPngBytes":MAX_PNG_BYTES},
         "shade":"fn shade(f: Fx) -> vec4f", "art":"flat .fx.wgsl functions and PNG atlases. texture and optional auxiliary use the same grid. fx_integrate samples density from alpha, accumulated front-to-back at 8 steps.",
         "inputs":["fx_scene","fx_underlay","fx_visibility","fx_depth","fx_soft","fx_object","fx_target","fx_terrain",
             "fx_world","fx_image","fx_smooth_image","fx_aux","fx_aux_frame","fx_integrate","fx_frame","fx_volume","fx_hash","fx_noise","fx_ring"],
@@ -700,6 +739,7 @@ pub fn receipt(book: &Book) -> Value {
     json!({"ok":true,"schema":VERSION,"files":book.files,"materials":book.manifest.materials,
         "textureBytes":book.textures.values().map(|i|i.rgba.len()).sum::<usize>(),
         "detailPages":book.pages.len(),
+        "detailFallbacks":&book.detail_fallbacks,
         "detailEncodedBytes":book.pages.values().map(Page::bytes).sum::<usize>(),
         "detailPixels":book.pages.values().map(|p|(p.width*p.height) as usize).sum::<usize>(),
         "detailGpuLimitBytes":MAX_RESIDENT_PAGES * MAX_PAGE_PIXELS * 4,

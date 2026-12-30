@@ -5,7 +5,10 @@ use super::*;
 pub(super) mod controls;
 #[path = "player_profile.rs"]
 mod player_profile;
+#[path = "reel.rs"]
+mod reel;
 use controls::Script;
+pub(super) use reel::Reel;
 use vera20k_core::{map::map_file::MapFile, util::config::GameConfig};
 
 pub(super) const SAMPLE: &[u8] =
@@ -79,6 +82,7 @@ impl Launch {
 /// the project's Lua. Never mix asynchronous image readback with a benchmark.
 pub(super) enum Measurement {
     Capture(u32),
+    Reel(Reel),
     Performance(u32),
     Blind,
 }
@@ -91,6 +95,7 @@ pub(super) struct Preview {
     expected: Option<u32>,
     plugins: Vec<String>,
     live: bool,
+    reel: Option<Reel>,
 }
 
 impl Preview {
@@ -597,6 +602,7 @@ impl Workspace {
             .env_remove("OREO_LUA_SYNC_PROBE")
             .env_remove("OREO_LUA_SYNC_LOG")
             .env_remove("OREO_STUDIO_PROBE")
+            .env_remove("OREO_STUDIO_REEL")
             .env_remove("OREO_STUDIO_VOICE_VOLUME")
             .env_remove("OREO_STUDIO_CAMPAIGN")
             .env_remove("VERA20K_SPAWN_FRAME_COST")
@@ -619,6 +625,7 @@ impl Workspace {
                 .env_remove("VERA20K_SPAWN_LEAVE_AT_FRAME");
         }
         let live = matches!(measurement, Some(Measurement::Blind));
+        let mut reel = None;
         if let Some(count) = frames {
             ensure!((1..=18000).contains(&count), "--frames 取值 1 到 18000");
             let mut probe = json!({"protocol":1,"frames":plan.map_or(count,|p|p.frames),"visual":plan.is_some_and(|p|p.visual),
@@ -634,6 +641,11 @@ impl Workspace {
                     probe["captures"] = json!([frame]);
                     probe["visual"] = json!(true);
                 }
+                Some(Measurement::Reel(window)) => {
+                    ensure!(plan.is_none(), "a compiled reel cannot inject a scenario");
+                    window.configure(&mut probe, count, player)?;
+                    reel = Some(window);
+                }
                 Some(Measurement::Blind) => {
                     ensure!(
                         player.is_some() && plan.is_none() && !campaign,
@@ -648,7 +660,10 @@ impl Workspace {
                     );
                     command.env("VERA20K_SPAWN_FRAME_COST", warmup.to_string());
                 }
-                None => {}
+                None => reel = plan.and_then(Reel::scenario),
+            }
+            if let Some(window) = reel {
+                command.env("OREO_STUDIO_REEL", window.first.to_string());
             }
             put_file(
                 tmp.path(),
@@ -668,6 +683,7 @@ impl Workspace {
             expected: frames,
             plugins,
             live,
+            reel,
         });
         Ok(json!({"started":true,"spawn":true,"map":id}))
     }
@@ -816,7 +832,7 @@ impl Workspace {
         &mut self,
         doc: &Document,
         plan: &Trial,
-    ) -> Result<(Value, tempfile::TempDir)> {
+    ) -> Result<(Value, tempfile::TempDir, Option<Reel>)> {
         // Let the last requested observation and GPU readback finish before
         // the existing spawn driver asks the player to leave the game.
         let frames = plan.frames + 2;
@@ -828,12 +844,9 @@ impl Workspace {
             plan.player.as_ref(),
         )?;
         let result = self.await_exit(frames)?;
-        let folder = self
-            .child
-            .take()
-            .and_then(|mut run| run.folder.take())
-            .context("缺少试玩副本")?;
-        Ok((result, folder))
+        let mut run = self.child.take().context("缺少试玩记录")?;
+        let folder = run.folder.take().context("缺少试玩副本")?;
+        Ok((result, folder, run.reel))
     }
 
     fn await_exit(&mut self, frames: u32) -> Result<Value> {

@@ -32,7 +32,7 @@ pub(super) struct Trial {
     actions: Vec<Action>,
     assertions: Vec<Check>,
 }
-fn default_seed() -> u32 {
+pub(super) fn default_seed() -> u32 {
     1592590337
 }
 
@@ -494,7 +494,7 @@ impl Workspace {
         self.staged_check(&doc)?;
         plan.instrument(&mut doc)?;
         self.staged_check(&doc)?;
-        let (mut report, tmp) = self.play_trial(&doc, &plan)?;
+        let (mut report, tmp, reel) = self.play_trial(&doc, &plan)?;
         let (actions, checks, passed) = plan.verdict(&report["probe"]["samples"]);
         let mut ok = report["ok"] == true && passed;
         if let Some(player) = &plan.player {
@@ -537,28 +537,17 @@ impl Workspace {
             capture["file"] = json!(pretty(&artifacts.path().join(file)));
             pictures.push(capture);
         }
-        // Developer opt-in, never a field in a map, scenario or plugin.
-        if std::env::var("OREO_STUDIO_REEL").as_deref() == Ok("1")
-            && plan.frames <= 900
-            && !plan.visual
-            && !plan.captures.is_empty()
-            && plan.player.as_ref().is_some_and(|p| p.size == [1280, 720])
-        {
-            let frames = artifacts.path().join("Frames");
-            for tick in 1..=plan.frames {
-                let file = format!("frame-{tick:04}.png");
-                let bytes = read_bounded(&tmp.path().join(&file), 4 << 20)?;
-                put_file(&frames, Path::new(&file), &bytes)?;
-            }
-        }
         if let Some(probe) = report["probe"].as_object_mut() {
             probe.remove("samples");
         }
-        let result = json!({"ok":ok,"protocol":1,"title":plan.title,"plugin":plan.plugin,"map":plan.map,"seed":plan.seed,
+        let mut result = json!({"ok":ok,"protocol":1,"title":plan.title,"plugin":plan.plugin,"map":plan.map,"seed":plan.seed,
             "frames":plan.frames,"revision":doc.revision,"draft":draft.is_some(),"saved":false,
             "actions":actions,"assertions":checks,"captures":pictures,"preview":report,
             "trial":artifacts.path().file_name().and_then(|s|s.to_str()),
             "report":pretty(&artifacts.path().join("report.json"))});
+        if let Some(window) = reel {
+            result["reel"] = window.collect(&self.task, tmp.path(), artifacts.path(), None)?;
+        }
         put_file(
             artifacts.path(),
             Path::new("report.json"),

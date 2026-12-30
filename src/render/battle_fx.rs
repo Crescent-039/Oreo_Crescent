@@ -233,6 +233,20 @@ fn blend(mode: Blend) -> wgpu::BlendState {
     }
 }
 
+/// Capture allocation errors where the resource is created. Keep the normal
+/// draw path free of error scopes, polling and CPU/GPU synchronization.
+fn allocate<T>(device: &wgpu::Device, area: &str, make: impl FnOnce() -> T) -> Result<T> {
+    let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let outcome = make();
+    let errors = [validation, internal, memory].map(|scope| super::gpu::block_on(scope.pop()));
+    if let Some(e) = errors.into_iter().flatten().next() {
+        anyhow::bail!("BattleFX {area}: {e}");
+    }
+    Ok(outcome)
+}
+
 impl Renderer {
     pub fn matches(&self, gpu: &GpuContext, format: TextureFormat) -> bool {
         &self.device == gpu.device() && self.format == format
@@ -244,15 +258,7 @@ impl Renderer {
             !super::gpu::webgl_fallback(device),
             "BattleFX requires a native backend"
         );
-        let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let outcome = Self::build(gpu, format, book);
-        let errors = [validation, internal, memory].map(|scope| super::gpu::block_on(scope.pop()));
-        if let Some(e) = errors.into_iter().flatten().next() {
-            anyhow::bail!("BattleFX pipeline: {e}");
-        }
-        outcome
+        allocate(device, "pipeline", || Self::build(gpu, format, book))?
     }
 
     fn build(gpu: &GpuContext, format: TextureFormat, book: &Book) -> Result<Self> {
@@ -412,6 +418,56 @@ impl Renderer {
         self.stream.as_ref().map(|s| s.stats())
     }
 
+    /// Allocate copies *before* replacing any native drawing. A failed
+    /// reservation leaves the native animation in the parent instance list.
+    pub fn reserve(&mut self, plan: &Plan, (width, height): (u32, u32)) -> Result<()> {
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let resized = |c: &Canvas| c.snapshot.size() != size;
+        let make_canvas = |label| {
+            allocate(&self.device, label, || {
+                let snapshot = self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.format,
+                    usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                    view_formats: super::webgl::view_formats(&self.device, &[self.encoded]),
+                });
+                let read = snapshot.create_view(&wgpu::TextureViewDescriptor {
+                    format: Some(self.encoded),
+                    ..Default::default()
+                });
+                Canvas { snapshot, read }
+            })
+        };
+        if plan.copies > u32::from(plan.underlay) && self.canvas.as_ref().is_none_or(resized) {
+            self.canvas = Some(make_canvas("battlefield snapshot")?);
+        }
+        if plan.underlay && self.underlay.as_ref().is_none_or(resized) {
+            self.underlay = Some(make_canvas("ground before objects")?);
+        }
+        Ok(())
+    }
+
+    pub fn snapshot_bytes(&self) -> u64 {
+        let stride = if self.format == TextureFormat::Rgba16Float {
+            8
+        } else {
+            4
+        };
+        self.canvas
+            .iter()
+            .chain(&self.underlay)
+            .map(|c| u64::from(c.snapshot.width()) * u64::from(c.snapshot.height()) * stride)
+            .sum()
+    }
+
     pub fn upload(
         &mut self,
         gpu: &GpuContext,
@@ -427,30 +483,6 @@ impl Renderer {
             return;
         }
         let size = target.size();
-        let resized = |c: &Canvas| c.snapshot.size() != size;
-        let make_canvas = |label| {
-            let snapshot = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.format,
-                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                view_formats: super::webgl::view_formats(&self.device, &[self.encoded]),
-            });
-            let read = snapshot.create_view(&wgpu::TextureViewDescriptor {
-                format: Some(self.encoded),
-                ..Default::default()
-            });
-            Canvas { snapshot, read }
-        };
-        if plan.copies > u32::from(plan.underlay) && self.canvas.as_ref().is_none_or(resized) {
-            self.canvas = Some(make_canvas("BattleFX battlefield snapshot"));
-        }
-        if plan.underlay && self.underlay.as_ref().is_none_or(resized) {
-            self.underlay = Some(make_canvas("BattleFX ground before objects"));
-        }
         let [x, y, w, h] = viewport;
         let srgb = self.encoded.is_srgb() || self.encoded == TextureFormat::Rgba16Float;
         let constants = [

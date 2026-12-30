@@ -58,6 +58,7 @@ pub(super) struct Stream {
     ready: BTreeMap<Key, Ready>,
     chosen: Vec<Option<Key>>,
     uploaded: u64,
+    gpu_failures: u32,
     hits: u64,
     misses: u64,
     active: usize,
@@ -101,6 +102,7 @@ impl Stream {
             ready: BTreeMap::new(),
             chosen: Vec::new(),
             uploaded: 0,
+            gpu_failures: 0,
             hits: 0,
             misses: 0,
             active: 0,
@@ -115,7 +117,7 @@ impl Stream {
         serde_json::json!({"residentPages":self.ready.len(),"residentBytes":self.resident(),
             "peakBytes":self.peak,"requested":self.pending.len(),"uploads":self.uploaded,
             "active":self.active,"base":self.plain,"hits":self.hits,"misses":self.misses,
-            "decodeErrors":self.bad.len(),"worker":self.worker.is_some()})
+            "decodeErrors":self.bad.len(),"gpuErrors":self.gpu_failures,"worker":self.worker.is_some()})
     }
     pub fn choice(&self, i: usize) -> Option<Key> {
         self.chosen.get(i).copied().flatten()
@@ -159,25 +161,40 @@ impl Stream {
                 };
                 self.ready.remove(&old);
             }
-            let view = blank(device, TextureFormat::Rgba8Unorm, image.width, image.height);
-            gpu.queue().write_texture(
-                view.texture().as_image_copy(),
-                &image.rgba,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(4 * image.width),
-                    rows_per_image: None,
-                },
-                view.texture().size(),
-            );
-            let binding = bind(
-                device,
-                &self.layout,
-                &[
-                    BindingResource::TextureView(&self.clips[&key.0].base),
-                    BindingResource::TextureView(&view),
-                ],
-            );
+            let binding = super::allocate(device, "enhancement page", || {
+                let view = blank(device, TextureFormat::Rgba8Unorm, image.width, image.height);
+                gpu.queue().write_texture(
+                    view.texture().as_image_copy(),
+                    &image.rgba,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(4 * image.width),
+                        rows_per_image: None,
+                    },
+                    view.texture().size(),
+                );
+                bind(
+                    device,
+                    &self.layout,
+                    &[
+                        BindingResource::TextureView(&self.clips[&key.0].base),
+                        BindingResource::TextureView(&view),
+                    ],
+                )
+            });
+            let binding = match binding {
+                Ok(group) => group,
+                Err(error) => {
+                    // Stop uploading on this device. The preloaded atlases
+                    // are complete and the clip can finish with them alone.
+                    log::warn!("BattleFX disabling page streaming: {error:#}");
+                    self.gpu_failures += 1;
+                    self.worker = None;
+                    self.ready.clear();
+                    self.pending.clear();
+                    break;
+                }
+            };
             self.ready.insert(
                 key,
                 Ready {

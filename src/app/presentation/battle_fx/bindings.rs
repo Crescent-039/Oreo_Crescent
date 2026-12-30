@@ -1,9 +1,18 @@
 use super::*;
+use crate::rules::superweapon_type::SuperWeaponKind;
 use crate::sim::{
     combat::TargetKind,
     world::{SimFireEvent, SimSoundEvent, SurfaceImpact},
 };
 use oreo_fx::{Anchor, Binding, Op};
+
+// Source selection is private, even if a generic launch binding matches,
+// the viewer sees that cell or an observer is allowed to see the whole map.
+// The second activation and the two public ChronoFold anchors still pass
+// through their ordinary, independent visibility checks.
+fn allow_launch(local: bool, kind: Option<SuperWeaponKind>, source_only: bool) -> bool {
+    local || (!source_only && kind != Some(SuperWeaponKind::ChronoSphere))
+}
 
 fn trigger_matches(b: &Binding, event: Event, name: &str) -> bool {
     b.event == event && b.name.as_ref().is_none_or(|n| n.eq_ignore_ascii_case(name))
@@ -262,7 +271,23 @@ impl BattleFx {
         for (i, event) in sounds.iter().enumerate() {
             let seed = (now as u32).wrapping_mul(7177) ^ i as u32;
             match *event {
-                SimSoundEvent::SuperWeaponLaunched { sw_type, world, .. } if has(Event::Launch) => {
+                SimSoundEvent::SuperWeaponLaunched {
+                    owner,
+                    sw_type,
+                    world,
+                } if has(Event::Launch) => {
+                    let local = view.viewer == Some(owner);
+                    let kind = rules.super_weapon(names.resolve(sw_type)).map(|sw| sw.kind);
+                    if !allow_launch(
+                        local,
+                        kind,
+                        !local
+                            && sim
+                                .next_paid_super_weapon_selection(rules, owner, sw_type)
+                                .is_some(),
+                    ) {
+                        continue;
+                    }
                     let mut p = [world.x, world.y, world.z];
                     if !view.sees(p) {
                         continue;
@@ -530,6 +555,34 @@ impl BattleFx {
                     c.target.unwrap_or(c.origin).xyz,
                 );
             }
+        }
+    }
+}
+
+#[cfg(all(test, tests_app_presentation))]
+mod tests {
+    use super::*;
+    #[test]
+    fn generic_launch_never_reveals_a_remote_source_selection() {
+        for local in [false, true] {
+            assert_eq!(
+                allow_launch(local, Some(SuperWeaponKind::ChronoSphere), false),
+                local
+            );
+            assert_eq!(
+                allow_launch(local, Some(SuperWeaponKind::GenericWarhead), true),
+                local
+            );
+            assert!(allow_launch(
+                local,
+                Some(SuperWeaponKind::ChronoWarp),
+                false
+            ));
+            assert!(allow_launch(
+                local,
+                Some(SuperWeaponKind::GenericWarhead),
+                false
+            ));
         }
     }
 }

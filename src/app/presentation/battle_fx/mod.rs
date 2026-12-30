@@ -264,8 +264,8 @@ pub(crate) struct BattleFx {
     terrain: Option<wgpu::TextureView>,
 }
 
-fn read(assets: &AssetManager, bytes: &[u8]) -> Result<Book> {
-    oreo_fx::load_for_play(bytes, |file, max| {
+fn read(assets: &AssetManager, bytes: &[u8], detail: bool) -> Result<Book> {
+    oreo_fx::load_at_quality(bytes, detail, |file, max| {
         assets
             .read_mod_file_bounded(file, max)?
             .with_context(|| format!("missing {file} in selected mod"))
@@ -410,7 +410,7 @@ impl BattleFx {
                 };
                 Arc::new(next)
             } else {
-                Arc::new(read(assets, &raw)?)
+                Arc::new(read(assets, &raw, self.quality >= 2 || self.adaptive)?)
             };
             if self.book.is_some() {
                 // Commit the replacement only after wgpu accepts all pipelines.
@@ -428,6 +428,9 @@ impl BattleFx {
     fn activate(&mut self, book: Arc<Book>) {
         self.revision += 1;
         self.failed = false;
+        for reason in &book.detail_fallbacks {
+            log::warn!("BattleFX detail unavailable, using base atlas for {reason}");
+        }
         log::info!(
             "BattleFX ready revision={} materials={} effects={} quality={} watch={}",
             self.revision,

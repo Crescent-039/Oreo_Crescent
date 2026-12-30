@@ -308,6 +308,7 @@ impl BattleFx {
     pub fn plan_world(
         &mut self,
         renderer: &RendererState,
+        composition: (u32, u32),
         viewport: [u32; 4],
         motion: &crate::app::presentation::unit_motion::UnitMotion,
         poses: &[(u64, crate::app::presentation::instances::glb_shatter::Pose)],
@@ -390,6 +391,13 @@ impl BattleFx {
             },
         );
         if let Some(renderer) = self.renderer.as_mut() {
+            if let Err(e) = renderer.reserve(&self.plan, composition) {
+                self.plan = Plan::default();
+                self.renderer = None;
+                self.failed = true;
+                self.warn(&format!("frame allocation, retaining native draws: {e:#}"));
+                return;
+            }
             renderer.page(gpu, &mut self.plan, self.quality);
         }
     }
@@ -531,6 +539,8 @@ impl BattleFx {
             "missingCoverage":self.missing_coverage.get(),"passes":p.passes,"copies":p.copies,"underlay":p.underlay,"batches":p.batches,
             "tracked":self.observations.active.len(),
             "detail":self.renderer.as_ref().and_then(|r|r.page_stats()),
+            "snapshotBytes":self.renderer.as_ref().map_or(0,|r|r.snapshot_bytes()),
+            "detailFallbacks":self.book.as_ref().map_or(0,|b|b.detail_fallbacks.len()),
             "glbMarkers":p.markers,"flatMarkers":p.flat_markers,"missingMarkers":p.missing_markers,"unavailablePoses":p.no_pose,
             "audioCues":self.audio.sent,"limitedCues":self.audio.limited,"reducedLayers":p.reduced,
             "historySamples":self.casts.iter().map(|c|c.track.len()).sum::<usize>(),

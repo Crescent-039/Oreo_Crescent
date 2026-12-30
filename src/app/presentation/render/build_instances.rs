@@ -1016,7 +1016,8 @@ pub(super) fn build_world_instances(
     {
         let p = &mut match_state.match_presentation;
         let tactical = renderer.frame_to_composition(&frontend.screen, tactical_rect);
-        p.battle_fx.plan_world(renderer, tactical, &p.unit_motion, &planned_objects.glb_poses);
+        let composition = renderer.composition_size(&frontend.screen);
+        p.battle_fx.plan_world(renderer, composition, tactical, &p.unit_motion, &planned_objects.glb_poses);
     }
     // Keep animation objects, sound, damage, triggers and expiry in
     // simulation. Only skip a matched standalone drawing on this client.

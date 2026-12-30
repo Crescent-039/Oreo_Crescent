@@ -7,7 +7,9 @@ pub use motion::{Envelope, Particle, Sample, directed_frame, playhead, recorded_
 use serde::{Deserialize, Serialize};
 pub use shader::{Shader, compile};
 use std::collections::BTreeMap;
-pub use validate::{Book, Image, Page, capabilities, load, load_for_play, parse, receipt};
+pub use validate::{
+    Book, Image, Page, capabilities, load, load_at_quality, load_for_play, parse, receipt,
+};
 
 pub const MANIFEST: &str = "BattleFX.json";
 pub const VERSION: &str = "oreo.fx/1";
