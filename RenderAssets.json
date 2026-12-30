@@ -382,6 +382,7 @@
     "RenderFilters/cherry-blossoms.wgsl": "d9caa407ba9c69560e3c5def742191a79fbf223fde615b69789a18b45a61d16f",
     "RenderFilters/dappled-moonlight.wgsl": "8dde1366c0388dca85d45938c354907d7d9c2e3038c047a39d1977014ac8c0a2",
     "RenderFilters/grayscale.wgsl": "181126840c1a013dfe2b9bfcadaa6877d5ed5a567b4a0e2e2f281da04af36fb0",
+    "RenderFilters/polar-signal.wgsl": "0dbc8184b39ac23cb91c432091aacca2038a72f9acbda91d326d18203efbda1a",
     "RenderFilters/rain.wgsl": "9c0f361de0e2394bc52d0893406bb0f32eec5a5383d29141c3f172a7f08bdd5b",
     "RenderFilters/sandstorm.wgsl": "f60f7a88b47b295b5042e44a3725705a7fe3d28f9c0859fe68205730cf7360e1",
     "RenderFilters/volumetric-fog.wgsl": "c7435cb1c1a813c6ed03e0971ddd01a3c45644ad74e65b9ef87b085088982478"

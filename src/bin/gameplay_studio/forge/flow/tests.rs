@@ -236,6 +236,46 @@ fn gameplay_studio_flow_locks_restarts_and_prevents_stale_decisions() {
 }
 
 #[test]
+fn gameplay_studio_flow_interrupted_slot_can_be_archived_and_restored() -> Result<()> {
+    let (_d, ws) = setup();
+    let initial = content::Image::read(&ws)?.revision();
+    let menu = run(&ws, "status", &json!({}))?;
+    let brief = run(
+        &ws,
+        "change",
+        &json!({"version":menu["version"],"action":"continue"}),
+    )?;
+    {
+        let mut session = Session::open(&ws, &brief)?;
+        session.slot.profile.begin(&initial)?;
+        session.slot.persist(&session.campaign, &session.name)?;
+        // Release the lease without settling the mission.
+    }
+    let dir = transaction::home(&ws)?.join("Flows/flow-campaign-v1/slot-default");
+    let original = fs::read(dir.join("progress.json"))?;
+    let interrupted = run(&ws, "status", &json!({}))?;
+    assert_eq!(interrupted["last"]["outcome"], "interrupted");
+    {
+        let mut session = Session::open(&ws, &interrupted)?;
+        session.slot.archive(&session.campaign, &session.name, false)?;
+    }
+    let reset = run(&ws, "status", &json!({}))?;
+    assert_eq!(reset["screen"], "menu");
+    assert!(Slot::has_archive(&ws, &campaign(), "default")?);
+    let historical = dir.join(format!("History/{}.json", sha256_hex(&original)));
+    assert_eq!(fs::read(historical)?, original);
+    {
+        let mut session = Session::open(&ws, &reset)?;
+        session.slot.archive(&session.campaign, &session.name, true)?;
+    }
+    let restored = run(&ws, "status", &json!({}))?;
+    assert_eq!(restored["last"]["outcome"], "interrupted");
+    assert_eq!(restored["running"], false);
+    assert_eq!(restored["credits"], 0);
+    Ok(())
+}
+
+#[test]
 fn gameplay_studio_flow_default_projects_have_no_campaign() {
     let (_d, ws) = setup();
     fs::remove_file(ws.root.join("flow.json")).unwrap();

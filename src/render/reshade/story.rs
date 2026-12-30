@@ -25,17 +25,20 @@ impl Effects {
             t.snow_transparency = 0.;
             t.snow_color = Default::default();
         }
+        t.snow_density = self.quality.snow(t.snow_density);
         t
     }
 
     pub(super) fn selected(&self) -> Option<&CustomFilter> {
-        if self.story.active {
+        let selected = if self.story.active {
             self.story.filter.as_ref()
         } else {
             self.custom.as_ref()
-        }
+        };
+        selected.filter(|f| self.quality.allow_filter(f.options.live_lighting))
     }
     pub(super) fn selected_mut(&mut self) -> Option<&mut CustomFilter> {
+        self.selected()?;
         if self.story.active {
             self.story.filter.as_mut()
         } else {

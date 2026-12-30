@@ -7,6 +7,9 @@ use storage::Slot;
 
 mod definition;
 mod menu;
+// The shared project tree is also linked into the authoring-only executable.
+#[allow(dead_code)]
+pub(crate) mod player;
 pub(super) use menu::{entries as menu_entries, remember as remember_slot, saved as saved_slot};
 mod profile;
 mod runner;

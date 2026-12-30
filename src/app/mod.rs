@@ -194,11 +194,7 @@ pub(crate) mod worker;
 /// Main window title. The single-instance gate finds a running copy's window by
 /// this exact title, so `main` hands the same constant to
 /// `util::single_instance::acquire`.
-pub const WINDOW_TITLE: &str = if crate::rules::PHOBOS_ENABLED {
-    "VERA20K [Phobos]"
-} else {
-    "VERA20K"
-};
+pub const WINDOW_TITLE: &str = "Oreo";
 
 /// Identity stamp shared by the status screen and the telemetry capture. Not a
 /// retail build string, and not the tactical view's version description —
