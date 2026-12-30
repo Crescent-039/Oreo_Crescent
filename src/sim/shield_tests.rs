@@ -384,3 +384,43 @@ fn a_temporal_warhead_still_applies_the_minimum_shield_damage() {
     assert_eq!(shield(&sim).hp(), 90);
     assert_eq!(health(&sim), 200);
 }
+
+#[test]
+fn shield_break_before_damage_respects_type_filter() {
+    let data = rules("", "Shield.Break=yes");
+    let (mut sim, _) = scene(&data);
+    hit(&mut sim, &data, 40);
+    assert_eq!((shield(&sim).hp(), health(&sim)), (0, 160));
+    let other = rules("", "Shield.Break=yes\nShield.AffectTypes=Other");
+    let (mut sim, _) = scene(&other);
+    hit(&mut sim, &other, 40);
+    assert_eq!((shield(&sim).hp(), health(&sim)), (60, 200));
+}
+
+#[test]
+fn shield_attachment_once_and_replace_spent_only() {
+    let data = rules(
+        "",
+        "Shield.AttachTypes=TestShield\nShield.ReplaceNonRespawning=yes",
+    );
+    let (mut sim, _) = scene(&data);
+    sim.substrate.entities.get_mut(1).unwrap().seldom.shield = None;
+    hit(&mut sim, &data, 30);
+    assert_eq!((shield(&sim).hp(), health(&sim)), (70, 200));
+    hit(&mut sim, &data, 70);
+    assert_eq!(shield(&sim).hp(), 0);
+    hit(&mut sim, &data, 15);
+    assert_eq!(shield(&sim).hp(), 85);
+}
+
+#[test]
+fn shield_uses_custom_ares_armor_and_versus() {
+    let _ares = crate::rules::ares_switch::read_ares_way(true);
+    let data = rules(
+        "Armor=PlateX\n[ArmorTypes]\nPlateX=medium",
+        "Versus.PlateX=50%",
+    );
+    let (mut sim, _) = scene(&data);
+    hit(&mut sim, &data, 40);
+    assert_eq!((shield(&sim).hp(), health(&sim)), (80, 200));
+}

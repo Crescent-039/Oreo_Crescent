@@ -1791,6 +1791,18 @@ fn commit_entity(
             );
             world.apply_call_follow_ups(rules, run.effects());
         }
+        // Opt-in combat trace includes packets absorbed before the HP commit.
+        if log::log_enabled!(target: "combat_receipt", log::Level::Trace)
+            && let Some(unit) = world.substrate.entities.get(target_id)
+        {
+            log::trace!(target: "combat_receipt",
+                "frame={} type={} at={},{} warhead={} packet={} remainder={} shield={} hp={} delta={} armor={}",
+                world.session.binary_frame(), world.interner.resolve(unit.type_ref()),
+                unit.position.rx(), unit.position.ry(), world.interner.resolve(event.warhead_ref),
+                entry_packet, post_shield_input, unit.shield().map_or(0, |s| s.hp()),
+                unit.health.current(), receiver_outcome.as_ref().map_or(0, |value| value.outcome.hp_delta),
+                world.interner.object_type(unit.type_ref(), rules).map_or(0, |ty| ty.armor_id().index()));
+        }
         let kratos_before = rules.kratos_ae_enabled().then(|| {
             world
                 .substrate

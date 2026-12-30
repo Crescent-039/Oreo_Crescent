@@ -13,7 +13,7 @@
 //! catalog owns the type values. `GameEntity::shield` is the only copy. The
 //! break/respawn animations, hit animations/falashes, break/respawn weapons,
 //! idle animations, transfer on type conversion and the warhead
-//! `Shield.Break`/`AttachTypes`/`RemoveTypes` effects are not part of this
+//! `Shield.RemoveTypes` effects are not part of this
 //! chain and remain residuals.
 
 use crate::rules::phobos_shields::ShieldType;
@@ -184,7 +184,8 @@ fn clamp_native(value: i32, min: i32, max: i32) -> i32 {
 /// `ShieldClass::GetArmorType`: inherit the techno armor when the shield type
 /// asks for it and the type's name gates allow it, otherwise the shield type's
 /// own armor.
-fn shield_armor(
+pub(crate) fn shield_armor(
+    rules: &RuleSet,
     ty: &ShieldType,
     object: Option<&crate::rules::object_type::ObjectType>,
 ) -> crate::rules::armor::ArmorId {
@@ -204,7 +205,7 @@ fn shield_armor(
             return object.armor_id();
         }
     }
-    crate::rules::armor::armor_index(ty.armor())
+    rules.shield_armor_id(ty.armor())
 }
 
 /// `WarheadTypeExt::CanTargetHouse` (`src/Ext/WarheadType/Body.cpp:9..35`):
@@ -304,7 +305,62 @@ fn shield_stage(
     let warhead = interner.warhead_type(event.warhead_ref, rules)?;
     let frame = session.binary_frame() as i32;
 
-    let mut state = target.seldom.shield.clone()?;
+    // A warhead replaces only a spent, non-respawning shield. The new
+    // shield participates in this same damage packet, including zero HP loss.
+    let mut current = target.seldom.shield.clone();
+    let effect = &warhead.shield;
+    if (effect.break_active || effect.attach.is_some())
+        && rules.phobos()
+        && !target_type.immune
+        && !target.invulnerability.as_ref().is_some_and(|invuln| {
+            crate::sim::superweapon::invulnerability::is_invulnerable(
+                Some(invuln),
+                session.binary_frame(),
+            )
+        })
+        && can_target_house(
+            warhead,
+            event
+                .source_house
+                .or_else(|| entities.get(event.attacker_id).map(|source| source.owner())),
+            target.owner(),
+            interner,
+            alliances,
+            houses,
+        )
+        && f64::from_bits(
+            warhead
+                .interaction(warhead_versus_armor(target, rules, warhead, target_type))
+                .multiplier()
+                .bits(),
+        ) != 0.0
+    {
+        if let Some(name) = effect.attach.as_ref()
+            && let Some(added) = rules.shield_type(name)
+            && added.strength() > 0
+            && current.as_ref().is_none_or(|old| {
+                effect.replace_non_respawning
+                    && rules
+                        .shield_type(old.type_name())
+                        .is_some_and(|ty| old.broken_non_respawning(ty))
+            })
+        {
+            current = Some(ShieldState::new(
+                name.clone(),
+                added.initial_strength(),
+                added.strength(),
+            ));
+        }
+        if effect.break_active
+            && let Some(old) = current.as_mut()
+            && old.is_active()
+            && effect.affects(old.type_name())
+            && let Some(old_type) = rules.shield_type(old.type_name())
+        {
+            break_shield(old, old_type, frame);
+        }
+    }
+    let mut state = current?;
     let ty = rules.shield_type(state.type_name())?;
     let shield_was_active = state.is_active();
 
@@ -354,7 +410,7 @@ fn shield_stage(
                 .get(event.attacker_id)
                 .map(|attacker| attacker.owner())
         });
-        let armor = shield_armor(ty, Some(target_type));
+        let armor = shield_armor(rules, ty, Some(target_type));
         let arms_multiplier = warhead.interaction(armor).multiplier();
         let apply_armor_mult = ty.apply_armor_mult(rules.shield_globals.apply_armor_mult);
 
@@ -506,7 +562,7 @@ fn shield_stage(
         remaining,
         shield_was_active,
         warhead,
-        restart_armor(&state, ty, warhead, target_type),
+        restart_armor(rules, &state, ty, warhead, target_type),
     );
     Some(finish_stage(
         state,
@@ -536,7 +592,7 @@ pub(crate) fn warhead_armor_for_target(
     let Some(ty) = rules.shield_type(state.type_name()) else {
         return object.armor_id();
     };
-    restart_armor(state, ty, warhead, object)
+    restart_armor(rules, state, ty, warhead, object)
 }
 
 /// Phobos `ShieldClass::CanBePenetrated`, used by the receive hook at
@@ -569,7 +625,7 @@ pub(crate) fn warhead_versus_armor(
         .shield()
         .and_then(|state| Some((state, rules.shield_type(state.type_name())?)))
     {
-        Some((state, ty)) => restart_armor(state, ty, warhead, target_type),
+        Some((state, ty)) => restart_armor(rules, state, ty, warhead, target_type),
         None => target_type.armor_id(),
     }
 }
@@ -578,13 +634,14 @@ pub(crate) fn warhead_versus_armor(
 /// armor while it is active and the warhead cannot penetrate it, else the
 /// techno's.
 fn restart_armor(
+    rules: &RuleSet,
     state: &ShieldState,
     ty: &ShieldType,
     warhead: &crate::rules::warhead_type::WarheadType,
     target_type: &crate::rules::object_type::ObjectType,
 ) -> crate::rules::armor::ArmorId {
     if state.is_active() && !can_be_penetrated(state, ty, warhead) {
-        shield_armor(ty, Some(target_type))
+        shield_armor(rules, ty, Some(target_type))
     } else {
         target_type.armor_id()
     }

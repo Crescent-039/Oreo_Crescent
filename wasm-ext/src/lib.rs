@@ -336,6 +336,8 @@ pub const PROPERTIES: &[&str] = &[
     "FrameCapture",
     "FrameAngle",
     "BridgeState",
+    // Read-only shield state. Append to preserve existing property IDs.
+    "ShieldHP", "ShieldActive", "ShieldArmor", "ShieldImmuneToCrit",
 ];
 
 /// `Domain` (appendix 8.3, enum 25): the bits of a house's `ControlDomains`.

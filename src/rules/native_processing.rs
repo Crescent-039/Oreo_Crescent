@@ -931,6 +931,11 @@ fn process_native_rules_cold_start_inner(
         0x20,
     );
     let after_building_master = processor.native_type_construction_events.len();
+    // Cold start visits building bodies before the ordinary TypeData pass.
+    // Bind against this root only. Later map layers must not resolve names early.
+    if let Some(catalog) = processor.ares_armors.as_mut() {
+        catalog.read_pass(selected_rules_root);
+    }
     processor.process_techno_family(
         RulesTypeFamily::Building,
         selected_rules_root,

@@ -309,6 +309,21 @@ impl Reader<'_> {
                     (None, _) => return (0, Status::Unsupported),
                 }
             }
+            "ShieldHP" => entity.shield().map_or(0, |s| i64::from(s.hp())),
+            "ShieldActive" => i64::from(entity.shield().is_some_and(|s| s.is_active())),
+            "ShieldArmor" | "ShieldImmuneToCrit" => {
+                let ty = entity
+                    .shield()
+                    .filter(|s| s.is_active())
+                    .and_then(|s| self.rules.shield_type(s.type_name()));
+                if name == "ShieldImmuneToCrit" {
+                    i64::from(ty.is_some_and(|t| t.immune_to_crit()))
+                } else {
+                    ty.map_or(-1, |t| {
+                        crate::sim::shield::shield_armor(self.rules, t, object()).index() as i64
+                    })
+                }
+            }
             "Armor" => match object() {
                 Some(o) => o.armor_id().index() as i64,
                 None => return (0, Status::NotFound),
