@@ -203,6 +203,7 @@ pub(crate) struct BattleFx {
     checked: bool,
     now: u64,
     quality: u8,
+    adaptive: bool,
     trace: bool,
     watch: bool,
     recheck: u64,
@@ -331,6 +332,7 @@ impl BattleFx {
                 Ok("medium") => 1,
                 _ => 2,
             };
+            self.adaptive = std::env::var("OREO_FX_QUALITY").as_deref() == Ok("auto");
             self.watch = !online && std::env::var("OREO_FX_WATCH").as_deref() == Ok("1");
             self.trace = std::env::var("OREO_FX_TRACE").as_deref() == Ok("1");
         }

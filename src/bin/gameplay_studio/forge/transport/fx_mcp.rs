@@ -102,9 +102,9 @@ fn tools(play: bool) -> Vec<Tool> {
         add(
             "fx_trial",
             "trial.run",
-            "base scenario",
+            "base scenario checks?",
             false,
-            "Render a muted, isolated, offline scenario at the inspected revision on the configured game. Supply 1..4 capture frames. Returns a trial ID and BattleFX counters.",
+            "Render a muted, isolated, offline scenario at the inspected revision on the configured game. Supply 1..4 capture frames. Optional checks assert effect and frame counters. Returns a trial ID and BattleFX counters.",
         );
         add(
             "fx_frame",
@@ -141,6 +141,12 @@ fn schema(key: &str) -> Value {
         "point" => {
             json!({"type":"array","items":{"type":"integer","minimum":0},"minItems":2,"maxItems":2})
         }
+        "checks" => json!({"type":"array","minItems":1,"maxItems":64,
+            "items":{"type":"object","additionalProperties":false,
+                "required":["frame","metric","op","value"],
+                "properties":{"frame":{"type":"integer","minimum":1},"effect":{"type":"string"},
+                "metric":{"type":"string","enum":METRICS},"value":{"type":"number","minimum":0},
+                "op":{"type":"string","enum":["eq","ne","lt","le","gt","ge"]}}}}),
         "scenario" => {
             json!({"type":"object","description":"Use fx_describe for the trial format and fx_maps for trusted map IDs."})
         }
@@ -174,6 +180,98 @@ fn list(play: bool) -> Value {
     json!({"tools":tools})
 }
 
+const EFFECT_METRICS: &[&str] = &["active", "playing", "drawn", "stopping", "historySamples"];
+const METRICS: &[&str] = &[
+    "active",
+    "playing",
+    "drawn",
+    "stopping",
+    "historySamples",
+    "quality",
+    "tracked",
+    "culled",
+    "degraded",
+    "dropped",
+    "castDrops",
+    "rejected",
+    "missingCoverage",
+    "nativeReplacements",
+    "coverage",
+    "batches",
+    "copies",
+    "passes",
+];
+
+fn checks(params: &Value) -> Result<Vec<Value>> {
+    let Some(request) = params.get("checks") else {
+        return Ok(Vec::new());
+    };
+    let list = request.as_array().context("checks must be an array")?;
+    ensure!((1..=64).contains(&list.len()), "supply 1..64 checks");
+    let frames = params["scenario"]["captures"]
+        .as_array()
+        .context("checks need captured frames")?;
+    for test in list {
+        object(test, "frame metric op value effect?")?;
+        ensure!(
+            test["frame"].as_u64().is_some() && frames.contains(&test["frame"]),
+            "check needs a captured frame"
+        );
+        let metric = field(test, "metric")?;
+        if test.get("effect").is_some() {
+            ensure!(
+                oreo_fx::identifier(field(test, "effect")?) && EFFECT_METRICS.contains(&metric),
+                "unsupported per-effect check"
+            );
+        } else {
+            ensure!(
+                METRICS.contains(&metric) && !matches!(metric, "playing" | "stopping"),
+                "unsupported frame check"
+            );
+        }
+        ensure!(
+            matches!(field(test, "op")?, "eq" | "ne" | "lt" | "le" | "gt" | "ge")
+                && test["value"]
+                    .as_f64()
+                    .is_some_and(|v| v.is_finite() && v >= 0.),
+            "invalid comparison or value"
+        );
+    }
+    Ok(list.clone())
+}
+fn evaluate(tests: &[Value], captures: &[Value]) -> Vec<Value> {
+    tests
+        .iter()
+        .map(|t| {
+            let result = captures
+                .iter()
+                .find(|c| c["frame"] == t["frame"] && c["captured"] == true);
+            let key = t["metric"].as_str().unwrap_or("");
+            let actual = result.and_then(|c| {
+                let fx = &c["battleFX"];
+                if let Some(name) = t["effect"].as_str() {
+                    fx["byEffect"][name][key].as_f64()
+                } else {
+                    fx[key].as_f64()
+                }
+            });
+            let passed =
+                actual
+                    .zip(t["value"].as_f64())
+                    .is_some_and(|(v, n)| match t["op"].as_str() {
+                        Some("eq") => v == n,
+                        Some("ne") => v != n,
+                        Some("lt") => v < n,
+                        Some("le") => v <= n,
+                        Some("gt") => v > n,
+                        Some("ge") => v >= n,
+                        _ => false,
+                    });
+            json!({"check":t,"actual":actual,"observed":actual.is_some(),"passed":passed})
+        })
+        .collect()
+}
+
 #[derive(Default)]
 struct Session {
     ready: bool,
@@ -184,6 +282,7 @@ impl Session {
     fn invoke(&mut self, s: &mut Service, t: &Tool, mut p: Value) -> Result<Value> {
         object(&p, t.keys)?;
         if t.name == "fx_trial" {
+            let tests = checks(&p)?;
             let base = field(&p, "base")?.to_owned();
             transaction::snapshot(&s.ws, &base)?;
             let scenario = p["scenario"]
@@ -208,10 +307,11 @@ impl Session {
                 json!({"frame":c["frame"],"captured":c["captured"],"layers":c["visual"]["layers"],
                 "battleFX":c["visual"]["geometry"]["battleFX"],"sha256":c["sha256"]})
             ).collect();
-            return Ok(
-                json!({"ok":result["ok"],"revision":base,"trial":id,"captures":captures,
-                "assertions":result["assertions"],"actions":result["actions"]}),
-            );
+            let reviews = evaluate(&tests, &captures);
+            let ok = result["ok"] == true && reviews.iter().all(|c| c["passed"] == true);
+            return Ok(json!({"ok":ok,"gameplayOk":result["ok"],"checks":reviews,
+                "revision":base,"trial":id,"captures":captures,
+                "assertions":result["assertions"],"actions":result["actions"]}));
         }
         if matches!(t.name, "fx_frame" | "fx_compare") {
             ensure!(
@@ -241,6 +341,9 @@ impl Session {
             result["trialEnabled"] = json!(s.ws.game.is_some());
             if s.ws.game.is_some() {
                 result["scenario"] = Workspace::trial_format();
+                result["checks"] = json!({"max":64,"metrics":METRICS,"requireEffect":["playing","stopping"],"perEffect":EFFECT_METRICS,
+                    "meaning":"A drawn instance passed culling and admission. Alpha, depth, masks and fog can still hide pixels. Check fx_frame or fx_compare.",
+                    "example":{"frame":12,"effect":"pulse","metric":"drawn","op":"ge","value":1}});
                 result["visual"] = visual::describe();
             }
         }
@@ -340,6 +443,26 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn counter_checks_require_observed_frames_and_declared_effects() {
+        let test = json!({"frame":27,"effect":"pulse","metric":"drawn","op":"eq","value":0});
+        let mut p = json!({"scenario":{"captures":[27]},"checks":[test]});
+        let request = checks(&p).unwrap();
+        let mut capture =
+            json!({"captured":true,"frame":27,"battleFX":{"byEffect":{"pulse":{"drawn":0}}}});
+        assert_eq!(evaluate(&request, &[capture.clone()])[0]["passed"], true);
+        capture["captured"] = json!(false);
+        assert_eq!(evaluate(&request, &[capture])[0]["observed"], false);
+        assert_eq!(
+            evaluate(&request, &[json!({"captured":true,"frame":27})])[0]["passed"],
+            false
+        );
+        p["checks"][0]["metric"] = json!("quality");
+        assert!(checks(&p).is_err());
+        p["checks"][0]["metric"] = json!("active");
+        p["checks"][0]["frame"] = json!(28);
+        assert!(checks(&p).is_err());
+    }
     #[test]
     fn limited_tool_surface_and_strict_revisions() {
         let v = list(false);

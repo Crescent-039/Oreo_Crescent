@@ -1077,6 +1077,9 @@ pub(super) fn dispatch_draw_passes(
         let p = &mut match_state.match_presentation;
         let config = p.lighting.saved_config();
         let tint = [config.red, config.green, config.blue].map(|c| c * config.ambient);
+        if p.battle_fx.has_stage(oreo_fx::Stage::Ground) {
+            timing.phase(encoder, GpuPhase::BattleFx);
+        }
         p.battle_fx.prepare(
             renderer,
             encoder,
@@ -1210,6 +1213,19 @@ pub(super) fn dispatch_draw_passes(
         Some(&mut renderer.combat_light_renderer),
     );
 
+    // Count the optional object-ID pass only for a material that requested it.
+    let fx_body = match_state
+        .match_presentation
+        .battle_fx
+        .has_stage(oreo_fx::Stage::Body)
+        || match_state
+            .match_presentation
+            .battle_fx
+            .coverage_keys()
+            .is_some();
+    if fx_body {
+        timing.phase(encoder, GpuPhase::BattleFx);
+    }
     let coverage = super::visual_owners::coverage(
         renderer,
         &match_state.sim_runtime,
@@ -1230,6 +1246,9 @@ pub(super) fn dispatch_draw_passes(
         match_state.match_presentation.shroud_buffer.as_ref(),
         coverage.as_ref(),
     );
+    if fx_body {
+        timing.phase(encoder, GpuPhase::Objects);
+    }
     if let Some(probe) = visual.as_deref_mut()
         && probe.valid(view.texture())
     {
@@ -1566,7 +1585,18 @@ pub(super) fn dispatch_draw_passes(
             &hull_windows,
         );
     }
-    timing.phase(encoder, GpuPhase::Other);
+    let fx_world = match_state
+        .match_presentation
+        .battle_fx
+        .has_stage(oreo_fx::Stage::World);
+    timing.phase(
+        encoder,
+        if fx_world {
+            GpuPhase::BattleFx
+        } else {
+            GpuPhase::Other
+        },
+    );
     // After the scene's lighting, before tactical extras, selection and HUD.
     match_state.match_presentation.battle_fx.draw(
         encoder,
@@ -1577,6 +1607,9 @@ pub(super) fn dispatch_draw_passes(
         match_state.match_presentation.shroud_buffer.as_ref(),
         coverage.as_ref(),
     );
+    if fx_world {
+        timing.phase(encoder, GpuPhase::Other);
+    }
     if let Some(probe) = visual.as_deref_mut() {
         probe.geometry["battleFX"] = match_state.match_presentation.battle_fx.diagnostic();
         if let Some(cover) = match_state

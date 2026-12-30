@@ -10,6 +10,9 @@ use oreo_fx::{Blend, Envelope, MAX_INSTANCES, Mask, Particle, Stage};
 use serde_json::{Value, json};
 
 impl BattleFx {
+    pub fn has_stage(&self, stage: Stage) -> bool {
+        self.plan.draws.iter().any(|d| d.stage == stage)
+    }
     pub fn tracks_owners(&self) -> bool {
         self.pending.is_some()
             || self.book.as_ref().is_some_and(|book| {
@@ -81,6 +84,7 @@ impl BattleFx {
             .map(|(i, (k, m))| (k, (i, m)))
             .collect();
         for c in order {
+            let before = plan.draws.len();
             let origin = project(c.origin);
             let target = project(c.target.unwrap_or(c.origin));
             let e = &book.manifest.effects[&c.name];
@@ -118,10 +122,12 @@ impl BattleFx {
                     0
                 };
                 if owner == 0 && l.mask == Mask::Target {
+                    plan.no_subject += l.count as usize;
                     continue;
                 }
                 for index in 0..l.count {
                     if work == 0 || plan.draws.len() >= cap {
+                        plan.capacity += (l.count - index) as usize;
                         plan.dropped += (l.count - index) as usize;
                         break;
                     }
@@ -153,6 +159,7 @@ impl BattleFx {
                     };
                     if rx > 65536.0 || ry > 65536.0 || cx.abs() > 1e7 || cy.abs() > 1e7 {
                         plan.dropped += 1;
+                        plan.bounds += 1;
                         continue;
                     }
                     let (sn, cs) = s.angle.sin_cos();
@@ -168,6 +175,7 @@ impl BattleFx {
                     let cost = visible * (shader.cost as f32 / 1200.0).clamp(1.0, 4.0);
                     if cost > budget && !plan.draws.is_empty() {
                         plan.dropped += 1;
+                        plan.overdraw += 1;
                         continue;
                     }
                     budget -= cost;
@@ -219,6 +227,7 @@ impl BattleFx {
                     });
                 }
             }
+            plan.admissions.push((c.serial, plan.draws.len() - before));
         }
         plan.sort(book);
         plan
@@ -240,6 +249,13 @@ impl BattleFx {
         }
         self.plan = Plan::default();
         let gpu = &renderer.gpu;
+        if self.adaptive {
+            self.quality = match gpu.timer().landscape_cap(false) {
+                0..=36 => 0,
+                37..=72 => 1,
+                _ => 2,
+            };
+        }
         if let Some(next) = self.pending.take() {
             match Renderer::new(gpu, gpu.surface_format(), &next) {
                 Ok(r) => {
@@ -378,6 +394,25 @@ impl BattleFx {
 
     pub fn diagnostic(&self) -> Value {
         let p = &self.plan;
+        let counts: BTreeMap<_, _> = p.admissions.iter().copied().collect();
+        let mut groups = BTreeMap::new();
+        // Start groups at zero, so a misspelled expected name is distinct
+        // from a declared effect that correctly ended before this capture.
+        if let Some(book) = &self.book {
+            for name in book.manifest.effects.keys() {
+                groups.insert(name.as_str(), [0usize; 5]);
+            }
+        }
+        for c in &self.casts {
+            let g = groups.entry(c.name.as_str()).or_default();
+            g[0] += 1;
+            g[1] += usize::from(c.start <= self.now);
+            g[2] += counts.get(&c.serial).copied().unwrap_or(0);
+            g[3] += usize::from(c.stop.is_some());
+            g[4] += c.track.len();
+        }
+        let by_effect=groups.into_iter().map(|(name,[active,playing,drawn,stopping,history])|
+            (name,json!({"active":active,"playing":playing,"drawn":drawn,"stopping":stopping,"historySamples":history}))).collect::<BTreeMap<_,_>>();
         json!({"schema":oreo_fx::VERSION,"revision":self.revision,"quality":self.quality,
             "enabled":self.book.is_some()&&!self.failed,"tick":self.now,"active":self.casts.len(),
             "drawn":p.draws.len(),"nativeReplacements":p.replaced.len(),"culled":p.culled,"dropped":p.dropped,"degraded":p.degraded,
@@ -385,9 +420,11 @@ impl BattleFx {
             "missingCoverage":self.missing_coverage.get(),"passes":p.passes,"copies":p.copies,"batches":p.batches,
             "tracked":self.observations.active.len(),
             "historySamples":self.casts.iter().map(|c|c.track.len()).sum::<usize>(),
+            "adaptive":self.adaptive,"byEffect":by_effect,"truncated":self.casts.len()>64,
+            "limits":{"workOrInstances":p.capacity,"coverage":p.overdraw,"bounds":p.bounds,"noSubject":p.no_subject},
             "effects":self.casts.iter().take(64).map(|c|json!({"id":c.serial,"name":c.name,
                 "event":c.event,"start":c.start,"duration":c.duration,"subject":c.subject(),
-                "stopping":c.stop.is_some(),"history":c.track.len()})).collect::<Vec<_>>()})
+                "stopping":c.stop.is_some(),"history":c.track.len(),"drawn":counts.get(&c.serial).copied().unwrap_or(0)})).collect::<Vec<_>>()})
     }
 }
 

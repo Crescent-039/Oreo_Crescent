@@ -3,7 +3,7 @@
 //! limiter, so the same map, fog, foundations and cached ground stay intact.
 use super::QUERIES_PER_SLOT;
 
-const GROUPS: usize = 7;
+const GROUPS: usize = 8;
 const WINDOW: usize = 30;
 const SPANS: usize = (QUERIES_PER_SLOT / 2) as usize;
 
@@ -18,6 +18,7 @@ pub(crate) enum Phase {
     Objects,
     Light,
     Air,
+    BattleFx,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -96,6 +97,7 @@ pub(super) struct History {
     used: usize,
     frames: [f64; WINDOW],
     means: Spent,
+    effects: [f64; WINDOW],
     policy: Policy,
 }
 
@@ -126,6 +128,9 @@ impl History {
                 *count += u8::from(present);
             }
         }
+        if options.trace {
+            self.effects[self.used] = spent_ns[Phase::BattleFx as usize] / 1e6;
+        }
         self.frames[self.used] = total;
         self.used += 1;
         if self.used == WINDOW {
@@ -133,7 +138,7 @@ impl History {
             let p50 = self.frames[WINDOW / 2 - 1] * 0.5 + self.frames[WINDOW / 2] * 0.5;
             let p95 = self.frames[(95 * WINDOW).div_ceil(100) - 1];
             if options.trace {
-                let [other, ground, water, foliage, objects, light, air] = self.means;
+                let [other, ground, water, foliage, objects, light, air, fx] = self.means;
                 // Means are contributions per frame so they add to the total.
                 // n_* counts frames with a marked region, once per frame even
                 // across split encoders. Zero means that region was absent.
@@ -145,15 +150,21 @@ impl History {
                     n_objects,
                     n_light,
                     n_air,
+                    n_fx,
                 ] = self.phase_frames;
                 let [width, height, tactical_w, tactical_h] = surface.extent;
                 let total = self.means.iter().sum::<f64>();
                 // Preserve the valid distribution so multiple windows can
                 // be combined without taking a percentile of percentiles.
                 log::info!("Landscape GPU sorted ms: {:?}", self.frames);
+                if n_fx > 0 {
+                    let mut sorted = self.effects;
+                    sorted.sort_by(f64::total_cmp);
+                    log::info!("BattleFX GPU sorted ms: {sorted:?}");
+                }
                 let separated = options.inside;
                 log::info!(
-                    "Landscape GPU: n={WINDOW} mean={total:.3} p50={p50:.3} p95={p95:.3} ground={ground:.3} water={water:.3} foliage={foliage:.3} objects={objects:.3} light={light:.3} air={air:.3} other={other:.3} water_split={separated} cap={} width={width} height={height} tactical_w={tactical_w} tactical_h={tactical_h} n_ground={n_ground} n_water={n_water} n_foliage={n_foliage} n_objects={n_objects} n_light={n_light} n_air={n_air} n_other={n_other}",
+                    "Landscape GPU: n={WINDOW} mean={total:.3} p50={p50:.3} p95={p95:.3} ground={ground:.3} water={water:.3} foliage={foliage:.3} objects={objects:.3} light={light:.3} air={air:.3} other={other:.3} water_split={separated} cap={} width={width} height={height} tactical_w={tactical_w} tactical_h={tactical_h} n_ground={n_ground} n_water={n_water} n_foliage={n_foliage} n_objects={n_objects} n_light={n_light} n_air={n_air} n_other={n_other} battle_fx={fx:.3} n_battle_fx={n_fx}",
                     surface.cap
                 );
             }
@@ -263,6 +274,12 @@ mod tests {
         }
     }
 
+    fn fx_only(ms: f64) -> Spent {
+        let mut sample = Spent::default();
+        sample[Phase::BattleFx as usize] = ms * 1e6;
+        sample
+    }
+
     #[test]
     fn previous_tier_cannot_fill_a_new_window_on_reduction_or_recovery() {
         let mut history = History::default();
@@ -270,8 +287,8 @@ mod tests {
             target_ms: Some(10.),
             ..Default::default()
         };
-        let slow = [20e6, 0., 0., 0., 0., 0., 0.];
-        let fast = [4e6, 0., 0., 0., 0., 0., 0.];
+        let slow = fx_only(20.);
+        let fast = fx_only(4.);
         for _ in 0..6 + WINDOW {
             history.sample(options, &tagged(100), slow);
         }
@@ -325,7 +342,7 @@ mod tests {
             ..Default::default()
         };
         let tags = tagged(100);
-        let mut trial = |ms| log.sample(options, &tags, [ms * 1e6, 0., 0., 0., 0., 0., 0.]);
+        let mut trial = |ms| log.sample(options, &tags, fx_only(ms));
         for _ in 0..6 {
             assert_eq!(trial(300.), 100);
         }

@@ -484,7 +484,7 @@ pub fn capabilities() -> Value {
         },
         "direct":["battlefield-refraction","heat-shimmer","depth-fade","target-outline","ground-projection","sprite-replacement","screen-tint","animated-atlas","paired-channel-atlas","fixed-step-volume-projection","particle-arc","recorded-path","object-state","client-side-HUD-control","ordered-multipass","terrain-wave-front"],
         "runtime":{"scope":"Desktop Oreo with BattleFX v1. GPU, visibility, enabled terrain and available assets are checked during play.",
-            "quality":["low","medium","high"],"watch":"opt-in offline only","probes":"geometry.battleFX contains active, dropped, degraded, replacements, masks and vegetation counters."},
+            "quality":["low","medium","high","auto","off"],"adaptive":"auto follows the existing OREO_TERRAIN_TARGET_MS GPU budget on procedural maps when supported; otherwise high. OREO_TERRAIN_PROFILE=1 reports BattleFX phase time.","watch":"opt-in offline only","probes":"geometry.battleFX contains active, dropped, degraded, replacements, masks and vegetation counters."},
         "stages":["ground","body","world"],"blend":["alpha","add","multiply"],"masks":["none","ground","object","target"],
         "events":["start","launch","detonate","fire","weapon","wreck","preview","depart","arrive","strike","shield","transport","projectile","animation","object","signal"],
         "motion":["static","burst","orbit","fly","beam","trail"],

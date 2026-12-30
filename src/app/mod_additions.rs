@@ -187,9 +187,7 @@ impl MapAdditions {
             // As the pre-match check compares a mod's files: only what can
             // be read as a file counts.
             if !file_system::metadata(&path).is_ok_and(|entry| entry.is_file())
-                || crate::app::mods::left_by_a_system(&name)
-                || crate::app::mod_files::uncompared(&name)
-                || is_note(&name)
+                || ignores_file(&name)
             {
                 continue;
             }
@@ -244,6 +242,13 @@ impl MapAdditions {
     }
 }
 
+fn ignores_file(name: &str) -> bool {
+    crate::app::mods::left_by_a_system(name)
+        || crate::app::mod_files::uncompared(name)
+        || crate::util::mod_package::identity::battle_fx_source(name)
+        || is_note(name)
+}
+
 fn is_note(name: &str) -> bool {
     Path::new(name).extension().is_none_or(|extension| {
         NOTES
@@ -283,6 +288,21 @@ mod tests {
     use crate::map::source::test_support::TestDirectory;
 
     #[test]
+    fn client_fx_files_do_not_change_which_rules_are_loaded() {
+        for name in [
+            "BattleFX.json",
+            "BATTLEFX.JSON",
+            "ripple.fx.wgsl",
+            "Smoke.PNG",
+        ] {
+            assert!(ignores_file(name), "{name}");
+        }
+        for name in ["game.json", "rules.ini", "custom.wgsl", "foo.fx.wgsl.ini"] {
+            assert!(!ignores_file(name), "{name}");
+        }
+    }
+
+    #[test]
     fn a_folder_of_unread_ini_files_adds_them_and_a_game_file_makes_it_a_mod() {
         let dir = TestDirectory::new("map-additions");
         // As its author ships it: the last line has no line end.
@@ -297,6 +317,8 @@ mod tests {
             // The mod's text (`i18n::is_mod_strings_file`).
             "strings.ini",
             "strings.th.ini",
+            "BattleFX.json",
+            "warp.FX.wgsl",
         ] {
             dir.write(other, b"[Mod]\nName=Hard\n");
         }
@@ -308,7 +330,13 @@ mod tests {
         assert_eq!(basic.get_for_test("IgnoreGlobalAITriggers"), Some("yes"));
         // An archive, a campaign mission's INI, and a Rules file under the
         // name config.toml picked.
-        for game_file in ["expandmd99.mix", "ALL04DMD.INI", "RulesX.ini"] {
+        for game_file in [
+            "expandmd99.mix",
+            "ALL04DMD.INI",
+            "RulesX.ini",
+            "rules.json",
+            "other.wgsl",
+        ] {
             dir.write(game_file, b"[General]\n");
             let read = MapAdditions::read(dir.path(), &roots).unwrap();
             assert!(read.is_none(), "{game_file}");

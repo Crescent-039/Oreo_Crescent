@@ -36,6 +36,12 @@ pub(crate) struct Plan {
     pub owners: bool,
     pub terrain: bool,
     pub dropped: usize,
+    pub capacity: usize,
+    pub overdraw: usize,
+    pub bounds: usize,
+    pub no_subject: usize,
+    /// Count successful admissions by local identity. Fill once per cast.
+    pub admissions: Vec<(u64, usize)>,
     pub culled: usize,
     pub degraded: usize,
     pub coverage: f32,
