@@ -47,7 +47,7 @@ struct Instance {
 };
 
 struct VertexOutput {
-    @builtin(position) position: vec4f,
+    @invariant @builtin(position) position: vec4f,
     @location(0) uv: vec2f,
     @location(1) tint: vec3f,
     @location(2) @interpolate(flat) canvas_top: f32,

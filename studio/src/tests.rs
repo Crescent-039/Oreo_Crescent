@@ -184,6 +184,234 @@ fn desktop_resolution_picker() -> Result<()> {
 }
 
 #[test]
+#[ignore = "needs stock digital game data via OREO_FORGE_TEST_DATA"]
+fn desktop_emerald_valley() -> Result<()> {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let data = std::env::var_os("OREO_FORGE_TEST_DATA").context("missing stock data")?;
+    let base = tempfile::tempdir()?;
+    let root = base.path().join("Mods/Watershed");
+    project::create_project(&root)?;
+    let mut ws = project::Workspace::open(&root, None, false)?;
+    let desk = project::forge::desktop::Desktop::open(&ws, Some(data.into()))?;
+    let (w, _poll) = create(move |op, v| {
+        if op == "workbench" {
+            desk.dispatch(v)
+        } else {
+            ws.dispatch(&format!("/api/{op}"), &serde_json::to_vec(&v)?)
+        }
+    })?;
+    let window = w.window();
+    window.set_size(PhysicalSize::new(1366, 810));
+    w.show()?;
+    let wait = |ready: fn(&WorkView) -> bool| {
+        let start = std::time::Instant::now();
+        while start.elapsed().as_secs() < 45 {
+            slint::platform::update_timers_and_animations();
+            if ready(&w.get_work()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!(
+            "timeout at {} ({}, {})",
+            w.get_work().heading,
+            w.get_feedback(),
+            w.get_dialog_title()
+        );
+    };
+    let act = |op: &str, id: &str| w.invoke_desk_click(op.into(), id.into());
+    wait(|p| p.revision.len() == 10 && p.revision.bytes().all(|v| v.is_ascii_hexdigit()));
+    act("page", "production");
+    wait(|p| p.section == "production" && p.tabs.row_count() == 4);
+    act("sub", "maps");
+    wait(|p| p.buttons.iter().any(|b| b.key == "land/new"));
+    assert!(
+        w.get_work()
+            .buttons
+            .iter()
+            .any(|b| b.key == "land/frontier")
+    );
+    snapshot(window, "dusk-project")?;
+    assert!(
+        w.get_work()
+            .buttons
+            .iter()
+            .any(|b| b.key == "land/mistwater")
+    );
+    window.set_size(PhysicalSize::new(1080, 680));
+    snapshot(window, "mistwater-project")?;
+    // Hit the rightmost map shortcut at the minimum editor width.
+    pointer(window, 702., 120., true);
+    wait(|p| {
+        p.heading == "雾岭水乡" && p.has_image && p.actions.iter().any(|a| a.key == "prod/apply")
+    });
+    assert_eq!(w.get_work().caption, "LANDSCAPE   /   24");
+    assert!(w.get_work().rows.iter().any(|r| r.key == "land/valley"));
+    assert!(!w.get_work().rows.iter().any(|r| r.key == "land/mist"));
+    assert_eq!(w.get_work().side_heading, "雾岭水乡 · 草甸河谷");
+    snapshot(window, "mistwater-narrow")?;
+    window.set_size(PhysicalSize::new(1366, 810));
+    snapshot(window, "mistwater-preview")?;
+    act("select", "biome/tundra");
+    wait(|p| {
+        p.side_heading == "雾岭水乡 · 积雪苔原"
+            && p.has_image
+            && p.actions.iter().any(|a| a.key == "prod/apply")
+    });
+    assert!(!root.join("Maps/Mistwater.map").exists());
+    act("do", "land/back");
+    wait(|p| p.buttons.iter().any(|b| b.key == "land/frontier"));
+    act("do", "land/frontier");
+    wait(|p| {
+        p.heading == "暮色边境" && p.has_image && p.actions.iter().any(|b| b.key == "prod/apply")
+    });
+    let frontier = root.join("Maps/DuskFrontier.map");
+    assert!(!frontier.exists());
+    snapshot(window, "dusk-preview")?;
+    act("do", "land/details");
+    wait(|p| {
+        p.rows
+            .iter()
+            .any(|r| r.key == "land/edit//surface/slopeContrast" && r.tag == "100")
+    });
+    snapshot(window, "dusk-details")?;
+    act("select", "land/edit//surface/dayOffset");
+    assert_eq!(w.get_dialog_title(), "起始日照");
+    w.invoke_action("confirm".into(), "75".into());
+    wait(|p| {
+        p.rows
+            .iter()
+            .any(|r| r.key == "land/edit//surface/dayOffset" && r.tag == "75")
+    });
+    assert!(!w.get_work().actions.iter().any(|a| a.key == "prod/apply"));
+    window.dispatch_event(WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(440., 435.),
+        delta_x: 0.,
+        delta_y: -660.,
+    });
+    snapshot(window, "dusk-light")?;
+    act("select", "land/edit//surface/contactFx");
+    assert_eq!(w.get_dialog_title(), "接触扬尘");
+    w.invoke_action("confirm".into(), "61".into());
+    act("do", "land/preview");
+    wait(|p| {
+        p.heading == "暮色边境" && p.has_image && p.actions.iter().any(|b| b.key == "prod/apply")
+    });
+    assert!(!frontier.exists());
+    act("do", "land/options");
+    act("do", "land/layout");
+    wait(|p| p.heading == "生成地形" && p.has_image && p.rows.iter().any(|r| r.key == "land/dusk"));
+    assert!(w.get_work().rows.iter().any(|r| r.key == "land/mist"));
+    act("select", "land/mist");
+    wait(|p| p.heading == "雾岭水乡" && p.has_image);
+    assert!(w.get_work().rows.iter().any(|r| r.key == "land/dusk"));
+    act("select", "land/dusk");
+    wait(|p| p.heading == "暮色边境" && p.has_image);
+    act("do", "land/details");
+    assert!(
+        w.get_work()
+            .rows
+            .iter()
+            .any(|r| r.key == "land/edit//surface/contactFx" && r.tag == "61")
+    );
+    assert!(!frontier.exists());
+    act("do", "land/back");
+    wait(|p| p.buttons.iter().any(|b| b.key == "land/new"));
+    act("do", "land/new");
+    wait(|p| p.buttons.iter().any(|b| b.key == "land/layout"));
+    snapshot(window, "emerald-new")?;
+    act("do", "land/layout");
+    wait(|p| p.has_image && p.actions.iter().any(|b| b.key == "prod/apply"));
+    let target = root.join("Maps/EmeraldValley.map");
+    assert!(!target.exists());
+    assert!(
+        w.get_work()
+            .facts
+            .iter()
+            .any(|f| f.title == "程序化林地" && f.sub == "目标 30%")
+    );
+    snapshot(window, "emerald-preview")?;
+    // Exercise the actual hit areas, including the last numeric row below
+    // the fold. A new preset invalidates the old write approval immediately.
+    pointer(window, 570., 128., true);
+    assert!(
+        w.get_work()
+            .rows
+            .iter()
+            .any(|r| r.key == "land/preset/battlefield")
+    );
+    snapshot(window, "emerald-details")?;
+    pointer(window, 440., 435., true);
+    assert!(
+        w.get_work()
+            .rows
+            .iter()
+            .any(|r| r.key == "land/edit//surface/retention" && r.tag == "-1")
+    );
+    assert!(!w.get_work().actions.iter().any(|a| a.key == "prod/apply"));
+    snapshot(window, "emerald-battlefield")?;
+    window.dispatch_event(WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(440., 435.),
+        delta_x: 0.,
+        delta_y: -1500.,
+    });
+    snapshot(window, "emerald-detail-scroll")?;
+    pointer(window, 440., 719., true);
+    assert_eq!(w.get_dialog_title(), "痕迹保留帧数");
+    w.invoke_action("confirm".into(), "1200".into());
+    assert!(
+        w.get_work()
+            .rows
+            .iter()
+            .any(|r| r.key == "land/edit//surface/retention" && r.tag == "1200")
+    );
+    assert!(!target.exists());
+    // Return to styles, then open the full parameter list.
+    act("do", "land/options");
+    act("do", "land/options");
+    wait(|p| {
+        p.rows
+            .iter()
+            .any(|r| r.key == "land/edit//surface/forest" && r.tag == "30")
+    });
+    snapshot(window, "emerald-controls")?;
+    window.set_size(PhysicalSize::new(1040, 680));
+    snapshot(window, "emerald-narrow")?;
+    act("select", "land/edit//surface/forest");
+    assert!(!w.get_dialog_title().is_empty());
+    w.invoke_action("confirm".into(), "35".into());
+    wait(|p| {
+        p.rows
+            .iter()
+            .any(|r| r.key == "land/edit//surface/forest" && r.tag == "35")
+    });
+    assert!(!w.get_work().actions.iter().any(|a| a.key == "prod/apply"));
+    assert!(w.get_work().actions.iter().any(|a| a.key == "land/preview"));
+    act("do", "land/preview");
+    wait(|p| {
+        p.facts
+            .iter()
+            .any(|f| f.title == "程序化林地" && f.sub == "目标 35%")
+    });
+    assert!(!target.exists());
+    act("do", "prod/apply");
+    assert_eq!(w.get_dialog_title(), "确认工程改动");
+    w.invoke_action("confirm".into(), "".into());
+    let start = std::time::Instant::now();
+    while !target.is_file() && start.elapsed().as_secs() < 45 {
+        slint::platform::update_timers_and_animations();
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let map = std::fs::read(&target)?;
+    let raw = String::from_utf8_lossy(&map);
+    assert!(raw.contains("Forest=35") && raw.contains("Weather=Seasons"));
+    assert!(raw.contains("Retention=1200") && raw.contains("Craters=100"));
+    assert!(raw.contains("ShoreDetail=52") && raw.contains("Erosion=96"));
+    w.hide()?;
+    Ok(())
+}
+
+#[test]
 fn desktop_editor() -> Result<()> {
     slint::platform::set_platform(Box::new(Headless)).unwrap();
     let base = tempfile::tempdir()?;

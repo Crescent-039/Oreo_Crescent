@@ -30,6 +30,7 @@ use crate::util::native_x87::X87Chop53;
 /// The Verses field determines damage effectiveness against each armor type.
 #[derive(Debug, Clone)]
 pub struct WarheadType {
+    pub terrain_impact: super::terrain_impact::TerrainImpact,
     /// Section name in rules.ini (e.g., "AP", "HE", "SA").
     pub id: String,
     /// The resolved `Particle=` pointer at WarheadTypeClass+0x140. Constructor
@@ -713,6 +714,7 @@ impl WarheadType {
 
         Self {
             id: id.to_string(),
+            terrain_impact: super::terrain_impact::TerrainImpact::read(section),
             particle_system: None,
             verses_f64,
             ares_verses: crate::rules::ares_switch::ares_way().then(AresWarheadVerses::default),

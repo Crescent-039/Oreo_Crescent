@@ -584,8 +584,11 @@ fn from_terrain(s: &Surface, tick: u32) -> Option<Sample> {
         Weather::Clear => None,
         Weather::Rain => Some(fixed(Kind::Rain)),
         Weather::Snow => Some(fixed(Kind::Snow)),
+        Weather::Storm => Some(fixed(Kind::Storm)),
+        Weather::Blizzard => Some(fixed(Kind::Blizzard)),
+        Weather::Sandstorm => Some(fixed(Kind::Sand)),
         Weather::Seasons => {
-            let v = (tick % s.period) as f32 * 4. / s.period as f32;
+            let v = ((tick % s.period) as f32 * 4. / s.period as f32 + s.season_offset as f32) % 4.;
             let i = (v as usize).min(3);
             let kinds = [Kind::Clear, Kind::Rain, Kind::Snow, Kind::Rain, Kind::Clear];
             Some(fixed(kinds[i]).lerp(fixed(kinds[i + 1]), smooth(v - i as f32)))
@@ -751,6 +754,25 @@ mod tests {
     fn world(lines: &str) -> Climate {
         Climate::new(Plan::parse(&IniFile::from_str(&format!("[OreoWeather]\n{lines}\n"))).unwrap())
     }
+    #[test]
+    fn terrain_extremes_and_initial_season_drive_the_same_climate() {
+        let mut s = Surface {
+            weather: Weather::Seasons,
+            period: 1440,
+            season_offset: 2,
+            ..Default::default()
+        };
+        assert!(from_terrain(&s, 0).unwrap().fall[1] > 0.);
+        for (weather, channel) in [
+            (Weather::Storm, 0),
+            (Weather::Blizzard, 1),
+            (Weather::Sandstorm, 3),
+        ] {
+            s.weather = weather;
+            assert!(from_terrain(&s, 0).unwrap().fall[channel] > 0.);
+        }
+    }
+
     #[test]
     fn wind_turns_preserve_path_continuity_even_after_many_loops() {
         let mut weather = world("Mode=Rain\nWind=-70\nPeriod=1200\nStep1=600,Snow,95,-6,90,90");

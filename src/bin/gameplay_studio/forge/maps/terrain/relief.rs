@@ -127,19 +127,37 @@ fn limit(field: &mut [u8], w: usize) {
     }
 }
 
-pub(super) fn field(w: usize, open: &[bool], plan: &Landform, seed: u16) -> Vec<u8> {
+#[cfg(test)]
+fn field(w: usize, open: &[bool], plan: &Landform, seed: u16) -> Vec<u8> {
+    sculpt(w, open, plan, seed, &[])
+}
+
+pub(super) fn sculpt(
+    w: usize,
+    open: &[bool],
+    plan: &Landform,
+    seed: u16,
+    shapes: &[super::features::Influence],
+) -> Vec<u8> {
     let mut f = vec![0; w * w];
     if plan.height == 0 {
         return f;
     }
     let mut raw: Vec<i32> = (0..w * w)
         .map(|i| {
-            sample(
+            let base = sample(
                 (i % w) as i32,
                 (i / w) as i32,
                 i32::from(plan.wavelength),
                 seed,
-            ) * i32::from(plan.height)
+            );
+            let delta = shapes.get(i).map_or(0, |p| i32::from(p.relief));
+            let profile = if delta > 0 {
+                base + (UNIT - base) * delta / UNIT
+            } else {
+                (base + delta).max(0)
+            };
+            profile * i32::from(plan.height)
         })
         .collect();
     erode(&mut raw, w, plan.erosion);

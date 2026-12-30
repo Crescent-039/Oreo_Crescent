@@ -312,7 +312,7 @@ fn a_turreted_shp_units_body_and_turret_share_the_composite() {
             crate::render::native_z::pack_voxel_z_gradient(
                 crate::render::native_z::ZGradient::Vertical,
                 false
-            )
+            ) | crate::render::native_z::Z_GRADIENT_SHARED_FOOT_FLAG
         );
         assert_eq!(part.z_adjust, body.z_adjust);
     }

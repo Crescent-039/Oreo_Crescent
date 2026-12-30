@@ -110,9 +110,10 @@ export component Workbench inherits Rectangle {
         Label {x:head.indent;y:root.hero ? (root.small ? 73px : 92px) : (root.small ? 53px : 60px);width:root.player ? parent.width * 0.61 : root.hero ? parent.width * 0.53 : parent.width;height:21px;
             text:root.data.intro;font-size:13px;color:Theme.paint.muted;}
         for action[i] in root.data.buttons: Btn {
-            x:root.hero ? head.indent + i * 125px : parent.width - (root.data.buttons.length - i) * 118px + 6px;
+            private property<length> step:head.width < 576px && root.data.buttons.length == 4 ? 104px : 118px;
+            x:root.hero ? head.indent + i * 125px : parent.width - (root.data.buttons.length - i) * self.step + 6px;
             y:root.hero ? parent.height - self.height - (root.small ? 16px : 25px) : 22px;
-            height:root.small ? 33px : 36px;width:root.player ? 182px : root.hero ? 116px : 112px;
+            height:root.small ? 33px : 36px;width:root.player ? 182px : root.hero ? 116px : self.step - 6px;
             glyph:action.glyph;title:action.title;tip:action.tip;outline:!action.active;strong:action.active;click=>{root.act("do",action.key);}
         }
     }

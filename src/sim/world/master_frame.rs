@@ -336,6 +336,7 @@ impl Simulation {
         self.frame_sync_checksum = None;
         self.combat_light_requests.discard();
         self.screen_shake_updates.discard();
+        self.surface_impacts.discard();
         // The wrapping native frame counter is committed LATE (the tail's
         // FrameCommit, beside self.session.tick) so every step sees the same
         // pre-increment frame N. execute_tick is fixed here: command
@@ -1498,6 +1499,7 @@ impl Simulation {
             &mut self.fire_events,
             &mut self.combat_light_requests,
             &mut self.screen_shake_updates,
+            &mut self.surface_impacts,
             &mut self.frame_sync_checksum,
             frame,
             effects,
@@ -1673,6 +1675,7 @@ impl Simulation {
             &mut self.fire_events,
             &mut self.combat_light_requests,
             &mut self.screen_shake_updates,
+            &mut self.surface_impacts,
             &mut self.frame_sync_checksum,
             output,
             &mut inputs.effects,
@@ -1853,6 +1856,7 @@ impl Simulation {
             &mut self.fire_events,
             &mut self.combat_light_requests,
             &mut self.screen_shake_updates,
+            &mut self.surface_impacts,
             &mut self.frame_sync_checksum,
             frame,
             &mut inputs.effects,
@@ -1900,6 +1904,7 @@ impl Simulation {
             &mut self.fire_events,
             &mut self.combat_light_requests,
             &mut self.screen_shake_updates,
+            &mut self.surface_impacts,
             &mut self.frame_sync_checksum,
             output,
             &mut inputs.effects,
@@ -1917,6 +1922,7 @@ fn collect_frame_output(
     fire_events_owner: &mut FrameChannel<SimFireEvent>,
     combat_light_requests: &mut FrameChannel<CombatLightRequest>,
     screen_shake_updates_owner: &mut FrameChannel<ScreenShakeUpdate>,
+    surface_impacts_owner: &mut FrameChannel<super::SurfaceImpact>,
     frame_sync_checksum_slot: &mut Option<crate::sim::world::FrameSyncChecksum>,
     frame: MasterFrameOutput,
     effects: &mut FrameEffects<'_>,
@@ -1943,6 +1949,11 @@ fn collect_frame_output(
     // Preserve the established terminal-frame gate: these are committed
     // light-vector facts and the next admitted frame clears the producer
     // buffer before combat runs.
+    let surface_impacts = if tick.frame_committed {
+        surface_impacts_owner.take()
+    } else {
+        Vec::new()
+    };
     let combat_lights = if tick.frame_committed {
         combat_light_requests.take()
     } else {
@@ -1996,6 +2007,7 @@ fn collect_frame_output(
         fire_events,
         combat_lights,
         screen_shake_updates,
+        surface_impacts,
         lighting_events,
         multiplayer_checksum,
     }

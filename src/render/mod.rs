@@ -107,6 +107,8 @@ mod filter_sources;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) mod live_light;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub(crate) mod solar_voxel;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) mod reshade;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) mod reshade_qgr;

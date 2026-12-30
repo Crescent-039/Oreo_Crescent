@@ -614,6 +614,12 @@ impl ScenarioElapsedClock {
             })
     }
 
+    /// Local, pause-aware time for real-duration presentation effects.
+    /// Preserve the millisecond counter's wrap across long matches.
+    pub(super) fn active_millis(&self, now_ms: u64) -> u32 {
+        self.elapsed_buckets(now_ms) << FRAME_BUCKET_SHIFT
+    }
+
     /// gamemd provenance: Score elapsed-time formatting; verified
     /// ScoreDialog__WndProc @ 0x005C9B10 reads ScenarioClass+0x614/+0x61C,
     /// treats the wrapped accumulator as signed, and divides it by 60.
@@ -1349,6 +1355,23 @@ mod tests {
     }
 
     #[test]
+    fn active_presentation_time_skips_local_pause_and_relay_holds() {
+        let mut clock = ScenarioElapsedClock::new();
+        clock.start(1_600);
+        clock.pause(5_600);
+        assert_eq!(clock.active_millis(19_600), 4_000);
+        clock.resume(20_000);
+        clock.set_multiplayer_paused(true, 22_000);
+        assert_eq!(clock.active_millis(66_000), 6_000);
+        clock.set_multiplayer_paused(false, 70_000);
+        assert_eq!(clock.active_millis(74_000), 10_000);
+        let saved = clock.begin_save(74_000);
+        let copy =
+            ScenarioElapsedClock::from_saved_accumulator(saved.accumulated_buckets(), 94_000);
+        assert_eq!(copy.active_millis(94_000), 10_000);
+    }
+
+    #[test]
     fn multiplayer_clock_preserves_native_pause_and_resume_intent() {
         let mut clock = ScenarioElapsedClock::new();
         clock.start(0);
@@ -1412,5 +1435,4 @@ mod tests {
         // subtraction becomes negative only when the score path casts to i32.
         assert_eq!(clock.elapsed_seconds(u64::from(u32::MAX) + 1), -4_473_924);
     }
-
 }

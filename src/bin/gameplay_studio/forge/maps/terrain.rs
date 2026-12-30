@@ -3,7 +3,10 @@
 use super::*;
 use vera20k_core::map::lat::{LatConfig, SlopeFixupConfig, apply_load_recalc_sweeps};
 
+mod features;
 mod landform;
+mod links;
+mod massif;
 mod relief;
 pub(super) use landform::Landform;
 
@@ -22,11 +25,44 @@ pub(super) enum Side {
 pub(super) enum Patch {
     Water { rect: [u16; 4] },
     Green { rect: [u16; 4] },
-    Rough { rect: [u16; 4] },
-    Sand { rect: [u16; 4] },
-    Pave { rect: [u16; 4] },
-    Hill { rect: [u16; 4], levels: u8 },
-    Plateau { rect: [u16; 4], ramps: Vec<Side> },
+    // These internal district lots stay clear of solid props. Regular
+    // authored meadows and naturally green ground still accept roads.
+    #[serde(skip)]
+    Lane {
+        rect: [u16; 4],
+    },
+    #[serde(skip)]
+    Cropland {
+        rect: [u16; 4],
+    },
+    Rough {
+        rect: [u16; 4],
+    },
+    Sand {
+        rect: [u16; 4],
+    },
+    Pave {
+        rect: [u16; 4],
+    },
+    Hill {
+        rect: [u16; 4],
+        levels: u8,
+    },
+    Plateau {
+        rect: [u16; 4],
+        ramps: Vec<Side>,
+    },
+    Crag {
+        rect: [u16; 4],
+    },
+    Massif {
+        rect: [u16; 4],
+        #[serde(default = "massif::one")]
+        tiers: u8,
+        #[serde(default = "massif::cuts")]
+        cuts: u8,
+        passes: Vec<massif::Pass>,
+    },
     Template { at: Point, tile: u16, level: u8 },
 }
 
@@ -39,7 +75,11 @@ pub(super) struct Road {
     bridge: bool,
 }
 
-pub(super) fn paint(map: &mut MapFile, s: &Recipe, data: Option<&Catalog>) -> Result<()> {
+pub(super) fn paint(
+    map: &mut MapFile,
+    s: &Recipe,
+    data: Option<&Catalog>,
+) -> Result<BTreeSet<Point>> {
     paint_all(
         map,
         &s.terrain,
@@ -57,7 +97,7 @@ pub(super) fn paint_parts(
     seed: u16,
     data: Option<&Catalog>,
 ) -> Result<()> {
-    paint_all(map, terrain, roads, seed, data, None)
+    paint_all(map, terrain, roads, seed, data, None).map(drop)
 }
 
 fn paint_all(
@@ -67,9 +107,9 @@ fn paint_all(
     seed: u16,
     data: Option<&Catalog>,
     procedural: Option<(&Recipe, &Landform)>,
-) -> Result<()> {
+) -> Result<BTreeSet<Point>> {
     if procedural.is_none() && terrain.is_empty() && roads.is_empty() {
-        return Ok(());
+        return Ok(BTreeSet::new());
     }
     let stock = data.context("terrain and roads require --data")?;
     let cells = map
@@ -88,9 +128,15 @@ fn paint_all(
         seed,
         op: 0,
         decks: BTreeSet::new(),
+        lanes: BTreeSet::new(),
     };
+    let features = features::Features::build(
+        board.map,
+        procedural.map_or(&[], |(_, f)| f.features.as_slice()),
+        seed,
+    )?;
     if let Some((s, form)) = procedural {
-        board.channel(s, form)?;
+        board.channel(s, form, &features)?;
     }
     for (i, patch) in terrain.iter().enumerate() {
         board.op += 1;
@@ -103,7 +149,7 @@ fn paint_all(
         board.road(road).with_context(|| format!("roads[{i}]"))?;
     }
     if let Some((s, form)) = procedural {
-        board.highlands(s, form)?;
+        board.highlands(s, form, &features)?;
     }
     // Match the authored-map loader, including slope smoothing. Every
     // painted tile was validated above. The emitted cells are checked again.
@@ -120,7 +166,7 @@ fn paint_all(
                 .map_or(0, |s| s.slope)
         },
     );
-    Ok(())
+    Ok(board.lanes)
 }
 
 struct Canvas<'a> {
@@ -131,6 +177,9 @@ struct Canvas<'a> {
     cells: BTreeMap<(i32, i32), usize>,
     used: Vec<usize>,
     decks: BTreeSet<usize>,
+    // Authoring only. Leave routed links free of solid scenery, including
+    // shoulders and the unpainted portions on existing ramps and decks.
+    lanes: BTreeSet<Point>,
     seed: u16,
     op: usize,
 }
@@ -223,14 +272,23 @@ impl Canvas<'_> {
             Patch::Water { rect } => self.water(bounds(rect)?),
             Patch::Hill { rect, levels } => self.hill(bounds(rect)?, levels),
             Patch::Plateau { rect, ref ramps } => self.plateau(bounds(rect)?, ramps),
+            Patch::Crag { rect } => self.crag(bounds(rect)?),
+            Patch::Massif {
+                rect,
+                tiers,
+                cuts,
+                ref passes,
+            } => self.massif(bounds(rect)?, tiers, cuts, passes),
             Patch::Pave { rect }
             | Patch::Green { rect }
+            | Patch::Cropland { rect }
+            | Patch::Lane { rect }
             | Patch::Rough { rect }
             | Patch::Sand { rect } => {
                 let tile = match p {
                     Patch::Pave { .. } => self.ids.pave,
-                    Patch::Green { .. } => self.ids.green,
-                    Patch::Sand { .. } => self.ids.sand,
+                    Patch::Green { .. } | Patch::Cropland { .. } => self.ids.green,
+                    Patch::Sand { .. } | Patch::Lane { .. } => self.ids.sand,
                     _ => self.ids.rough,
                 };
                 ensure!(tile >= 0, "theater lacks that ground type");
@@ -243,6 +301,9 @@ impl Canvas<'_> {
                 for x in l..=r {
                     for y in t..=b {
                         self.set(x, y, tile, 0, 0)?;
+                        if matches!(p, Patch::Lane { .. } | Patch::Cropland { .. }) {
+                            self.lanes.insert([x as u16, y as u16]);
+                        }
                     }
                 }
                 Ok(())
@@ -367,6 +428,35 @@ impl Canvas<'_> {
             !ramps.is_empty() && ramps.len() == sides.len(),
             "provide 1..4 distinct ramp sides"
         );
+        self.cliff_ring([l, t, r, b], sides)
+    }
+
+    // Two opposing edges meet along the spine. Wider rectangles would leave
+    // a stranded strip of walkable ground between them.
+    fn crag(&mut self, rect: [i32; 4]) -> Result<()> {
+        let [l, t, r, b] = rect;
+        ensure!((r - l).min(b - t) == 1, "crag needs a two-cell short side");
+        ensure!(
+            !self.stock.ground(LandType::Rock).0,
+            "crag requires Rock to block wheeled movement in the loaded rules"
+        );
+        self.cliff_ring(rect, BTreeSet::new())?;
+        // The east and south faces extend past the high rectangle. Verify
+        // the low corner too, since different theaters can redirect a set.
+        for y in t..=b + 1 {
+            for x in l..=r + 1 {
+                let c = &self.map.cells[self.index(x, y)?];
+                let z = if x <= r && y <= b { 4 } else { 0 };
+                ensure!(
+                    c.z == z && self.stock.terrain(c)? == (LandType::Rock, 0),
+                    "incomplete crag at {x},{y}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn cliff_ring(&mut self, [l, t, r, b]: [i32; 4], sides: BTreeSet<Side>) -> Result<()> {
         let cliff = i32::from(self.ids.cliffs.cliff_set.context("theater lacks cliffs")?);
         let cx = (l + r + 1) / 2;
         let cy = (t + b + 1) / 2;
@@ -411,51 +501,68 @@ impl Canvas<'_> {
             }
         }
         for side in sides {
-            let base = self.ids.slope_set_pieces;
-            ensure!(base >= 0, "theater lacks ramp caps");
-            let (x, y, slope, offsets) = match side {
-                Side::S => (
-                    cx - 1,
-                    b - 1,
-                    4,
-                    &[(cx - 4, b - 1, 0), (cx + 1, b - 1, 1)][..],
-                ),
-                Side::E => (
-                    r - 1,
-                    cy - 1,
-                    3,
-                    &[(r - 1, cy - 4, 3), (r - 1, cy + 1, 2)][..],
-                ),
-                Side::N => (
-                    cx - 1,
-                    t - 2,
-                    2,
-                    &[(cx - 4, t - 2, 4), (cx + 1, t - 2, 5), (cx + 2, t, 6)][..],
-                ),
-                Side::W => (
-                    l - 2,
-                    cy - 1,
-                    1,
-                    &[(l - 2, cy - 4, 7), (l - 2, cy + 1, 8), (l, cy + 2, 9)][..],
-                ),
+            let center = if matches!(side, Side::N | Side::S) {
+                cx
+            } else {
+                cy
             };
-            for &(u, v, offset) in offsets {
-                self.stamp(u, v, base + offset, 0)?;
-            }
-            for step in 0..4 {
-                for lane in 0..2 {
-                    let (dx, dy) = if matches!(side, Side::N | Side::S) {
-                        (lane, step)
-                    } else {
-                        (step, lane)
-                    };
-                    let z = if matches!(side, Side::S | Side::E) {
-                        3 - step
-                    } else {
-                        step
-                    };
-                    self.slope(x + dx, y + dy, slope, z as u8)?;
-                }
+            self.open_pass([l, t, r, b], side, center - 1, center + 1, 0)?;
+        }
+        Ok(())
+    }
+
+    fn open_pass(
+        &mut self,
+        [l, t, r, b]: [i32; 4],
+        side: Side,
+        first: i32,
+        end: i32,
+        level: u8,
+    ) -> Result<()> {
+        let base = self.ids.slope_set_pieces;
+        ensure!(base >= 0, "theater lacks ramp caps");
+        let (x, y, slope, offsets) = match side {
+            Side::S => (
+                first,
+                b - 1,
+                4,
+                &[(first - 3, b - 1, 0), (end, b - 1, 1)][..],
+            ),
+            Side::E => (
+                r - 1,
+                first,
+                3,
+                &[(r - 1, first - 3, 3), (r - 1, end, 2)][..],
+            ),
+            Side::N => (
+                first,
+                t - 2,
+                2,
+                &[(first - 3, t - 2, 4), (end, t - 2, 5), (end + 1, t, 6)][..],
+            ),
+            Side::W => (
+                l - 2,
+                first,
+                1,
+                &[(l - 2, first - 3, 7), (l - 2, end, 8), (l, end + 1, 9)][..],
+            ),
+        };
+        for &(u, v, offset) in offsets {
+            self.stamp(u, v, base + offset, level)?;
+        }
+        for step in 0..4 {
+            for lane in 0..end - first {
+                let (dx, dy) = if matches!(side, Side::N | Side::S) {
+                    (lane, step)
+                } else {
+                    (step, lane)
+                };
+                let z = if matches!(side, Side::S | Side::E) {
+                    3 - step
+                } else {
+                    step
+                };
+                self.slope(x + dx, y + dy, slope, level + z as u8)?;
             }
         }
         Ok(())

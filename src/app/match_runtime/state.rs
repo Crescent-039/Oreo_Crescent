@@ -218,6 +218,60 @@ impl MatchState {
         self.sim_runtime.runtime().map(|rt| rt.view())
     }
 
+    /// Process visual contacts at the committed tick, even outside the camera.
+    /// Movement, occupation, navigation and the frame hash are already final.
+    pub(super) fn present_surface_changes(
+        &mut self,
+        committed: bool,
+        local: Option<&str>,
+        removals: &[(u16, u16)],
+        updates: Vec<crate::map::overlay::OverlayEntry>,
+        impacts: &[crate::sim::world::SurfaceImpact],
+    ) {
+        if committed
+            && let Some(surface) = self
+                .match_presentation
+                .tile_atlas
+                .as_mut()
+                .and_then(|a| a.landscape.as_mut())
+        {
+            if let Some(cover) = &mut surface.cover {
+                let now = super::frame_pacer::wall_clock_ms();
+                cover.advance_clock(self.scenario_elapsed_clock.active_millis(now));
+            }
+            crate::app::presentation::render::observe_impacts(
+                surface,
+                &self.sim_runtime,
+                local,
+                self.sandbox_full_visibility,
+                impacts,
+            );
+            crate::app::presentation::render::observe_ground_cover(
+                surface,
+                &self.sim_runtime,
+                local,
+                self.sandbox_full_visibility,
+                &updates,
+            );
+        }
+        // The same tick may clear a cell and then place a wall on it.
+        // Remove stale identities before inserting the final occupied set.
+        if !removals.is_empty() {
+            let dropped = self.match_presentation.overlays.remove_cells(removals);
+            if dropped != 0 {
+                log::trace!("Dropped {dropped} erased overlay cells from state.overlays");
+            }
+        }
+        if !updates.is_empty() {
+            // OverlayGrid is authoritative. Keep the render index in sync
+            // for new ore, walls and changes of identity on existing cells.
+            let synced = self.match_presentation.overlays.upsert_occupied(updates);
+            if synced != 0 {
+                log::trace!("Synced {synced} occupied cells from OverlayGrid to state.overlays");
+            }
+        }
+    }
+
     /// Current terrain authority, replaced together with the running world on
     /// map load and restore. No presentation height projection is retained.
     pub(crate) fn resolved_terrain(

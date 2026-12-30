@@ -3,6 +3,12 @@
 use crate::assets::{asset_manager::AssetManager, picture_file::decode_dds};
 use crate::map::landscape::{Biome, Surface};
 
+mod grains;
+mod relief;
+
+#[cfg(all(test, tests_render_a_r))]
+mod relief_gpu_tests;
+
 pub(super) const SIZE: u32 = 512;
 pub(super) const LEVELS: u32 = 10;
 const DDS_LIMIT: usize = 24 << 20;
@@ -22,7 +28,7 @@ fn rand(x: i32, y: i32, seed: u32) -> f32 {
 }
 
 /// Tileable noise. All sampling cycles divide a texture side exactly.
-fn noise(x: u32, y: u32, step: u32, seed: u32) -> f32 {
+pub(super) fn noise(x: u32, y: u32, step: u32, seed: u32) -> f32 {
     let period = SIZE / step;
     let px = (x / step) % period;
     let py = (y / step) % period;
@@ -76,6 +82,17 @@ fn fissures(x: f32, y: f32, seed: u32) -> f32 {
     ((b.sqrt() - a.sqrt()) * 2.45).min(1.0)
 }
 
+// A one-texel difference on a four-texel grid lights every fourth
+// row alike. Those rows project to long diagonal stripes. An integer
+// rotation and stretch gives the flakes a similar size while retaining
+// the exact tile period on both axes. Only the rock's RGB uses this.
+fn stone_facet(x: u32, y: u32, seed: u32) -> [f32; 2] {
+    let u = 2 * x + y;
+    let v = SIZE + 2 * y - x % SIZE;
+    let chip = noise(u, v, 8, seed);
+    [chip, noise(u + 2, v + 1, 8, seed) - chip]
+}
+
 fn generated(style: &Surface, layer: usize) -> Vec<u8> {
     let seed = hash(style.seed as u32 ^ (layer as u32 + 15) * 941);
     let base = palette(style.biome)[layer];
@@ -97,10 +114,10 @@ fn generated(style: &Surface, layer: usize) -> Vec<u8> {
                     n * 7.0,
                 ),
                 2 => {
-                    let ledge = noise(x, y + 1, 4, seed ^ 179) - chip;
+                    let [chip, ledge] = stone_facet(x, y, seed ^ 179);
                     let crack = (0.095 - (patch * 0.6 + chip * 0.7 + grit * 0.12).abs()).max(0.0);
                     (
-                        ledge * 65.0 + fine * 20.0 + chip * 19.0 + grit * 17.0 + patch * 14.0
+                        ledge * 40.0 + fine * 20.0 + chip * 19.0 + grit * 17.0 + patch * 14.0
                             - crack * 380.0,
                         n * 5.0,
                     )
@@ -128,6 +145,7 @@ fn generated(style: &Surface, layer: usize) -> Vec<u8> {
             pixels.push(alpha as u8);
         }
     }
+    grains::enrich(&mut pixels, style, layer, seed);
     pixels
 }
 
@@ -145,18 +163,90 @@ fn load(assets: &AssetManager, name: &str) -> anyhow::Result<Vec<u8>> {
     Ok(image::imageops::resize(&img, SIZE, SIZE, image::imageops::FilterType::Triangle).into_raw())
 }
 
+// Derive a periodic signed gradient from the actual albedo, after optional
+// DDS replacement. Two independent materials fit in one RGBA8 plane.
+fn derivative(src: &[u8], packed: &mut [u8], channel: usize, gain: f32) {
+    let width = SIZE as usize;
+    let lum = |x: usize, y: usize| {
+        let i = ((y % width) * width + x % width) * 4;
+        src[i] as f32 * 0.27 + src[i + 1] as f32 * 0.62 + src[i + 2] as f32 * 0.11
+    };
+    for y in 0..width {
+        for x in 0..width {
+            // A Sobel footprint limits false ridges from a single bright
+            // fleck. The neighbouring row and column also wrap for DDS.
+            let left = x + width - 1;
+            let up = y + width - 1;
+            let tl = lum(left, up);
+            let tr = lum(x + 1, up);
+            let bl = lum(left, y + 1);
+            let br = lum(x + 1, y + 1);
+            let dx = (tr + br - tl - bl) * 0.25 + (lum(x + 1, y) - lum(left, y)) * 0.5;
+            let dy = (bl + br - tl - tr) * 0.25 + (lum(x, y + 1) - lum(x, up)) * 0.5;
+            let start = (y * width + x) * 4 + channel;
+            packed[start] = (128. + dx * gain).round() as u8;
+            packed[start + 1] = (128. + dy * gain).round() as u8;
+        }
+    }
+}
+
+fn upload_mips(queue: &wgpu::Queue, tex: &wgpu::Texture, index: u32, mut data: Vec<u8>) {
+    for mip in 0..LEVELS {
+        let side = SIZE >> mip;
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: tex,
+                mip_level: mip,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: index,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            &data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(side * 4),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: side,
+                height: side,
+                depth_or_array_layers: 1,
+            },
+        );
+        if side > 1 {
+            minify(&mut data, side as usize);
+        }
+    }
+}
+
+// Tile art still uses the first alpha plane for atmospheric motion.
+// No ground, waterfall, water mask or relief pass samples the other layers.
+fn material_count(style: &Surface) -> u32 {
+    if style.keep_ground {
+        1
+    } else if style.relief > 0 {
+        6 + u32::from(relief::enabled(style))
+    } else {
+        4
+    }
+}
+
 pub(super) fn upload(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     assets: &AssetManager,
     style: &Surface,
 ) -> wgpu::TextureView {
+    let layers = material_count(style);
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Landscape · base, earth, stone, snow"),
         size: wgpu::Extent3d {
             width: SIZE,
             height: SIZE,
-            depth_or_array_layers: 4,
+            depth_or_array_layers: layers,
         },
         mip_level_count: LEVELS,
         sample_count: 1,
@@ -165,6 +255,14 @@ pub(super) fn upload(
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
+    if layers == 1 {
+        upload_mips(queue, &tex, 0, generated(style, 0));
+        return tex.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+    }
+    let mut packed = Vec::new();
     for (index, custom) in style.layers.ordered().into_iter().enumerate() {
         let mut data = generated(style, index);
         if let Some(name) = custom {
@@ -180,35 +278,27 @@ pub(super) fn upload(
                 }
             }
         }
-        for mip in 0..LEVELS {
-            let side = SIZE >> mip;
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &tex,
-                    mip_level: mip,
-                    origin: wgpu::Origin3d {
-                        x: 0,
-                        y: 0,
-                        z: index as u32,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
+        if style.relief > 0 {
+            packed.resize((SIZE * SIZE * 4) as usize, 0);
+            derivative(
                 &data,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(side * 4),
-                    rows_per_image: None,
-                },
-                wgpu::Extent3d {
-                    width: side,
-                    height: side,
-                    depth_or_array_layers: 1,
-                },
+                &mut packed,
+                2 * (index % 2),
+                [2.96, 2.54, 1.42, 3.09][index],
             );
-            if side > 1 {
-                minify(&mut data, side as usize);
+            if index % 2 == 1 {
+                upload_mips(
+                    queue,
+                    &tex,
+                    4 + (index / 2) as u32,
+                    std::mem::take(&mut packed),
+                );
             }
         }
+        upload_mips(queue, &tex, index as u32, data);
+    }
+    if layers == 7 {
+        upload_mips(queue, &tex, 6, relief::bake(style));
     }
     tex.create_view(&Default::default())
 }
@@ -287,7 +377,7 @@ pub(super) fn sea(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureVi
     texture.create_view(&Default::default())
 }
 
-fn minify(data: &mut Vec<u8>, side: usize) {
+pub(super) fn minify(data: &mut Vec<u8>, side: usize) {
     let half = side / 2;
     for y in 0..half {
         for x in 0..half {
@@ -307,6 +397,66 @@ fn minify(data: &mut Vec<u8>, side: usize) {
 #[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::*;
+    #[test]
+    fn tile_art_keeps_only_the_atmosphere_plane() {
+        let mut s = Surface {
+            keep_ground: true,
+            relief: 100,
+            ..Surface::default()
+        };
+        assert_eq!(material_count(&s), 1);
+        s.keep_ground = false;
+        assert!(matches!(material_count(&s), 6 | 7));
+        s.relief = 0;
+        assert_eq!(material_count(&s), 4);
+    }
+
+    #[test]
+    fn packed_normals_wrap_albedo_and_leave_the_other_layer_intact() {
+        let mut src = vec![32; (SIZE * SIZE * 4) as usize];
+        let mut slopes = vec![64; src.len()];
+        src[..3].fill(96);
+        derivative(&src, &mut slopes, 2, 1.);
+        let right = 4 * (SIZE - 1) as usize;
+        let bottom = right * SIZE as usize;
+        assert_eq!(&slopes[..4], &[64, 64, 128, 128]);
+        assert_eq!(&slopes[right..right + 4], &[64, 64, 160, 128]);
+        assert_eq!(&slopes[bottom..bottom + 4], &[64, 64, 128, 160]);
+        assert_eq!(&slopes[4..8], &[64, 64, 96, 128]);
+        src[3] = 255;
+        derivative(&src, &mut slopes, 0, 1.);
+        assert!(slopes.chunks_exact(4).all(|p| p[..2] == p[2..]));
+    }
+
+    #[test]
+    fn stone_facets_repeat_without_regular_bright_rows_or_columns() {
+        for (x, y) in [(0, 0), (17, 81), (SIZE - 1, SIZE - 1)] {
+            let sample = stone_facet(x, y, 1742);
+            assert_eq!(sample, stone_facet(x + SIZE, y, 1742));
+            assert_eq!(sample, stone_facet(x, y + SIZE, 1742));
+        }
+        // Check phases of the old four-pixel pattern over the whole
+        // repeat. Neither the horizontal nor the vertical energy should
+        // concentrate in alternating bands. Flat colour also fails.
+        let mut rows = [0_f64; 4];
+        let mut columns = [0_f64; 4];
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let slope = f64::from(stone_facet(x, y, 1742)[1]);
+                rows[y as usize % 4] += slope * slope;
+                columns[x as usize % 4] += slope * slope;
+            }
+        }
+        for bands in [rows, columns] {
+            let low = bands.into_iter().fold(f64::MAX, f64::min);
+            let high = bands.into_iter().fold(0., f64::max);
+            assert!(
+                low > 0. && high < 1.25 * low,
+                "uneven stone detail {bands:?}"
+            );
+        }
+    }
+
     #[test]
     fn filtering_preserves_tile_period_and_color() {
         for step in [2, 4, 16, 64] {

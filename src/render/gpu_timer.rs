@@ -20,6 +20,10 @@
 //! timestamp queries or compute shaders (WebGL2), the timer does nothing and
 //! the panel leaves out its GPU row.
 
+mod landscape;
+pub(crate) use landscape::Phase;
+use landscape::{History, Options, Spent, Surface, Tags};
+
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -54,6 +58,8 @@ const FAILED: u8 = 2;
 pub(crate) struct GpuTimer(Option<Arc<Timer>>);
 
 struct Timer {
+    options: Options,
+    cap: AtomicU8,
     /// Nanoseconds per timestamp tick.
     period_ns: f64,
     queries: wgpu::QuerySet,
@@ -66,6 +72,9 @@ struct Timer {
 
 #[derive(Default)]
 struct State {
+    history: History,
+    extent: Option<[u32; 4]>,
+    order: SubmissionOrder,
     active: bool,
     /// The frame being recorded, from `begin_frame` to `end_frame`.
     frame: Option<OpenFrame>,
@@ -75,7 +84,26 @@ struct State {
     busy_ns: f64,
 }
 
+/// Permutation of the fixed slots, oldest submission first. No sequence
+/// counter to wrap and no queue that can grow behind a missed callback.
+struct SubmissionOrder([usize; SLOTS]);
+
+impl Default for SubmissionOrder {
+    fn default() -> Self {
+        Self(std::array::from_fn(|i| i))
+    }
+}
+
+impl SubmissionOrder {
+    fn submitted(&mut self, slot: usize) {
+        if let Some(at) = self.0.iter().position(|&i| i == slot) {
+            self.0[at..].rotate_left(1);
+        }
+    }
+}
+
 struct OpenFrame {
+    tags: Tags,
     slot: usize,
     /// Timestamps written so far.
     used: u32,
@@ -91,6 +119,7 @@ enum Slot {
     Free,
     Recording,
     Reading {
+        tags: Tags,
         used: u32,
         mapped: Arc<AtomicU8>,
     },
@@ -105,7 +134,11 @@ impl GpuTimer {
             .flags
             .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS);
         if compute {
-            adapter.features() & wgpu::Features::TIMESTAMP_QUERY
+            let mut flags = wgpu::Features::TIMESTAMP_QUERY;
+            if Options::requested().trace {
+                flags |= wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES;
+            }
+            adapter.features() & flags
         } else {
             wgpu::Features::empty()
         }
@@ -114,7 +147,11 @@ impl GpuTimer {
     /// A timer for `device`, which does nothing unless the device was made
     /// with [`GpuTimer::features`].
     pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let mut options = Options::requested();
         if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            if options.enabled() {
+                log::warn!("Landscape GPU timing unavailable. Keeping authored detail.");
+            }
             return Self::default();
         }
         let queries = device.create_query_set(&wgpu::QuerySetDescriptor {
@@ -164,7 +201,12 @@ impl GpuTimer {
                 resource: word.as_entire_binding(),
             }],
         });
+        options.inside = device
+            .features()
+            .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES);
         Self(Some(Arc::new(Timer {
+            options,
+            cap: AtomicU8::new(100),
             period_ns: f64::from(queue.get_timestamp_period()),
             queries,
             resolve,
@@ -189,7 +231,10 @@ impl GpuTimer {
         // Frames that came back while hidden are not counted.
         timer.collect(state);
         state.active = active;
-        state.drop_frame();
+        // Toggling the panel need not interrupt a landscape measurement.
+        if !timer.options.enabled() {
+            state.drop_frame();
+        }
         state.frames = 0;
         state.busy_ns = 0.0;
     }
@@ -204,7 +249,7 @@ impl GpuTimer {
         let state = &mut *guard;
         // A frame dropped before its submission leaves its slot behind.
         state.drop_frame();
-        if !state.active {
+        if !state.active && !timer.options.enabled() {
             return;
         }
         timer.collect(state);
@@ -217,12 +262,107 @@ impl GpuTimer {
         };
         state.slots[slot] = Slot::Recording;
         state.frame = Some(OpenFrame {
+            tags: Tags::default(),
             slot,
             used: 0,
             open: false,
             overflow: false,
         });
         timer.begin(state, encoder);
+    }
+
+    /// Transient render detail ceiling. Unrelated to simulation-frame pacing.
+    pub(crate) fn landscape_cap(&self, new_map: bool) -> u8 {
+        let Some(timer) = self.0.as_ref().filter(|t| t.options.enabled()) else {
+            return 100;
+        };
+        if new_map {
+            timer.lock().reset_landscape();
+            timer.cap.store(100, Ordering::Relaxed);
+        }
+        timer.cap.load(Ordering::Relaxed)
+    }
+
+    /// Only take an owned reference when a procedural map requested timing.
+    pub(crate) fn for_landscape(&self) -> Option<Self> {
+        self.0
+            .as_ref()
+            .filter(|t| t.options.enabled())
+            .map(|_| self.clone())
+    }
+
+    /// Called after updating the uniforms. A resize starts a fresh sample
+    /// window, just like changing maps. Never mix tactical or target sizes.
+    pub(crate) fn landscape_ground(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        applied_cap: u8,
+        extent: [u32; 4],
+    ) {
+        let Some(timer) = self.0.as_ref().filter(|t| t.options.enabled()) else {
+            return;
+        };
+        if extent.contains(&0) {
+            return;
+        }
+        let mut state = timer.lock();
+        if state.set_extent(extent) {
+            timer.cap.store(100, Ordering::Relaxed);
+        }
+        let Some(frame) = state.frame.as_mut().filter(|f| f.open) else {
+            return;
+        };
+        frame.tags.surface = Some(Surface {
+            cap: applied_cap,
+            extent,
+        });
+        if timer.options.trace {
+            timer.switch(&mut state, encoder, Phase::Ground);
+        }
+    }
+
+    pub(crate) fn tracing_landscape(&self) -> bool {
+        self.0.as_ref().is_some_and(|t| t.options.trace)
+    }
+
+    /// Limiter-only mode needs no intermediate timestamps or locks.
+    pub(crate) fn phase(&self, encoder: &mut wgpu::CommandEncoder, next: Phase) {
+        if let Some(timer) = self.0.as_ref().filter(|t| t.options.trace) {
+            timer.switch(&mut timer.lock(), encoder, next);
+        }
+    }
+
+    /// On capable devices measure the river without breaking an existing
+    /// render pass. Else report the whole base pass under ground.
+    pub(crate) fn in_pass(&self, pass: &mut wgpu::RenderPass<'_>, next: Phase) {
+        let Some(timer) = self
+            .0
+            .as_ref()
+            .filter(|t| t.options.trace && t.options.inside)
+        else {
+            return;
+        };
+        let mut state = timer.lock();
+        let Some(frame) = state
+            .frame
+            .as_mut()
+            .filter(|f| f.open && f.tags.surface.is_some())
+        else {
+            return;
+        };
+        if frame.tags.current == next || frame.overflow {
+            return;
+        }
+        if frame.used + 3 > QUERIES_PER_SLOT {
+            frame.overflow = true;
+            return;
+        }
+        let index = frame.slot as u32 * QUERIES_PER_SLOT + frame.used;
+        pass.write_timestamp(&timer.queries, index);
+        pass.write_timestamp(&timer.queries, index + 1);
+        frame.tags.current = next;
+        frame.tags.begin(frame.used + 1);
+        frame.used += 2;
     }
 
     /// Start a span at the top of the frame's next encoder, after an earlier
@@ -274,7 +414,11 @@ impl GpuTimer {
             let state = if result.is_ok() { MAPPED } else { FAILED };
             flag.store(state, Ordering::Release);
         });
+        if frame.tags.surface.is_some() {
+            state.order.submitted(frame.slot);
+        }
         state.slots[frame.slot] = Slot::Reading {
+            tags: frame.tags,
             used: frame.used,
             mapped,
         };
@@ -299,6 +443,21 @@ impl Timer {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn switch(&self, state: &mut State, encoder: &mut wgpu::CommandEncoder, next: Phase) {
+        let Some(frame) = state
+            .frame
+            .as_mut()
+            .filter(|f| f.open && f.tags.surface.is_some())
+        else {
+            return;
+        };
+        if frame.tags.current != next {
+            frame.tags.current = next;
+            self.end(state, encoder);
+            self.begin(state, encoder);
+        }
+    }
+
     fn begin(&self, state: &mut State, encoder: &mut wgpu::CommandEncoder) {
         let Some(frame) = state.frame.as_mut() else {
             return;
@@ -310,6 +469,7 @@ impl Timer {
             frame.overflow = true;
             return;
         }
+        frame.tags.begin(frame.used);
         self.mark(encoder, frame.slot as u32 * QUERIES_PER_SLOT + frame.used);
         frame.used += 1;
         frame.open = true;
@@ -343,26 +503,29 @@ impl Timer {
     /// Add up the frames whose timestamps have mapped back, while timing,
     /// and free their slots.
     fn collect(&self, state: &mut State) {
-        for (index, slot) in state.slots.iter_mut().enumerate() {
-            let Slot::Reading { used, mapped } = slot else {
+        for (index, status) in state.ready().into_iter().flatten() {
+            let slot = &mut state.slots[index];
+            let Slot::Reading { used, tags, .. } = slot else {
                 continue;
             };
-            match mapped.load(Ordering::Acquire) {
-                MAPPING => continue,
-                MAPPED => {
-                    let buffer = &self.readback[index];
-                    let bytes = u64::from(*used) * u64::from(wgpu::QUERY_SIZE);
-                    let busy = buffer
-                        .get_mapped_range(..bytes)
-                        .ok()
-                        .and_then(|stamps| frame_busy_ns(&stamps, self.period_ns));
-                    buffer.unmap();
-                    if let Some(busy) = busy.filter(|_| state.active) {
+            if status == MAPPED {
+                let buffer = &self.readback[index];
+                let bytes = u64::from(*used) * u64::from(wgpu::QUERY_SIZE);
+                let busy = buffer
+                    .get_mapped_range(..bytes)
+                    .ok()
+                    .and_then(|stamps| sample_ns(&stamps, self.period_ns, tags));
+                buffer.unmap();
+                if let Some(spent) = busy {
+                    if state.active && state.frames < u32::MAX {
                         state.frames += 1;
-                        state.busy_ns += busy;
+                        state.busy_ns += spent.iter().sum::<f64>();
+                    }
+                    if tags.surface.is_some() && self.options.enabled() {
+                        let cap = state.history.sample(self.options, tags, spent);
+                        self.cap.store(cap, Ordering::Relaxed);
                     }
                 }
-                _ => {}
             }
             *slot = Slot::Free;
         }
@@ -370,6 +533,54 @@ impl Timer {
 }
 
 impl State {
+    /// Invalidate the bounded set of outstanding terrain samples directly.
+    /// Their buffer lifetimes and ordinary panel readings are unaffected.
+    fn reset_landscape(&mut self) {
+        self.extent = None;
+        self.history = History::default();
+        for slot in &mut self.slots {
+            if let Slot::Reading { tags, .. } = slot {
+                tags.surface = None;
+            }
+        }
+        if let Some(frame) = &mut self.frame {
+            frame.tags.surface = None;
+        }
+    }
+
+    fn set_extent(&mut self, extent: [u32; 4]) -> bool {
+        let resized = self.extent.is_some_and(|old| old != extent);
+        if resized {
+            self.reset_landscape();
+        }
+        self.extent = Some(extent);
+        resized
+    }
+
+    /// Snapshot callbacks once, newest first, then consume in submission order.
+    /// If a newer terrain frame is ready before an older one, let it progress:
+    /// keep the older buffer reserved until its own callback, but never feed a
+    /// late measurement back into the controller or a subsequent window.
+    fn ready(&mut self) -> [Option<(usize, u8)>; SLOTS] {
+        let mut ready = [None; SLOTS];
+        let mut newer = false;
+        for (at, &index) in self.order.0.iter().enumerate().rev() {
+            let Slot::Reading { mapped, tags, .. } = &mut self.slots[index] else {
+                continue;
+            };
+            let status = mapped.load(Ordering::Acquire);
+            if status == MAPPING {
+                if newer {
+                    tags.surface = None;
+                }
+            } else {
+                ready[at] = Some((index, status));
+                newer |= status == MAPPED && tags.surface.is_some();
+            }
+        }
+        ready
+    }
+
     /// Forget a frame that has not reached its readback.
     fn drop_frame(&mut self) {
         if let Some(frame) = self.frame.take() {
@@ -382,17 +593,20 @@ impl State {
 /// timestamps, in nanoseconds. `None` when a timestamp is unwritten or
 /// misread: zero, Metal's all-ones error value, or a span running backwards
 /// or longer than a second.
-fn frame_busy_ns(stamps: &[u8], period_ns: f64) -> Option<f64> {
-    let mut busy = 0.0;
-    for span in stamps.chunks_exact(16) {
+fn sample_ns(stamps: &[u8], period_ns: f64, tags: &Tags) -> Option<Spent> {
+    let mut busy = Spent::default();
+    if stamps.is_empty() || stamps.len() % 16 != 0 || !period_ns.is_finite() || period_ns <= 0. {
+        return None;
+    }
+    for (slot, span) in stamps.chunks_exact(16).enumerate() {
         let (start, end) = span.split_at(8);
         let start = u64::from_ne_bytes(start.try_into().ok()?);
         let end = u64::from_ne_bytes(end.try_into().ok()?);
         let ns = end.checked_sub(start)? as f64 * period_ns;
-        if start == 0 || ns > LONGEST_SPAN_NS {
+        if start == 0 || end == u64::MAX || ns > LONGEST_SPAN_NS {
             return None;
         }
-        busy += ns;
+        busy[*tags.spans.get(slot)? as usize] += ns;
     }
     Some(busy)
 }
@@ -401,6 +615,95 @@ fn frame_busy_ns(stamps: &[u8], period_ns: f64) -> Option<f64> {
 mod tests {
     use super::*;
     use crate::render::gpu::block_on;
+
+    fn frame_busy_ns(stamps: &[u8], period_ns: f64) -> Option<f64> {
+        Some(sample_ns(stamps, period_ns, &Tags::default())?.iter().sum())
+    }
+
+    fn reading(state: &mut State, index: usize, status: u8) -> Arc<AtomicU8> {
+        let flag = Arc::new(AtomicU8::new(status));
+        state.order.submitted(index);
+        state.slots[index] = Slot::Reading {
+            tags: Tags {
+                surface: Some(Surface {
+                    cap: 100,
+                    extent: [1920, 1080, 1760, 1080],
+                }),
+                ..Default::default()
+            },
+            used: 2,
+            mapped: Arc::clone(&flag),
+        };
+        flag
+    }
+
+    fn tagged(state: &State, index: usize) -> bool {
+        matches!(&state.slots[index], Slot::Reading { tags, .. } if tags.surface.is_some())
+    }
+
+    #[test]
+    fn ready_slots_follow_submissions_even_after_reuse_and_failed_callbacks() {
+        let mut state = State::default();
+        reading(&mut state, 4, MAPPED);
+        reading(&mut state, 0, FAILED);
+        reading(&mut state, 3, MAPPED);
+        let late = reading(&mut state, 1, MAPPING);
+        assert_eq!(
+            state.ready().into_iter().flatten().collect::<Vec<_>>(),
+            [(4, MAPPED), (0, FAILED), (3, MAPPED)]
+        );
+        assert!(tagged(&state, 1));
+        for index in [4, 0, 3] {
+            state.slots[index] = Slot::Free;
+        }
+        reading(&mut state, 0, MAPPED);
+        assert_eq!(
+            state.ready().into_iter().flatten().collect::<Vec<_>>(),
+            [(0, MAPPED)]
+        );
+        assert!(!tagged(&state, 1));
+        assert!(matches!(state.slots[1], Slot::Reading { .. }));
+        state.slots[0] = Slot::Free;
+        late.store(MAPPED, Ordering::Release);
+        assert_eq!(
+            state.ready().into_iter().flatten().collect::<Vec<_>>(),
+            [(1, MAPPED)]
+        );
+        assert!(!tagged(&state, 1));
+    }
+
+    #[test]
+    fn changing_map_or_extent_invalidates_pending_samples_but_keeps_the_buffers() {
+        let mut state = State::default();
+        let extent = [1920, 1080, 1760, 1080];
+        assert!(!state.set_extent(extent));
+        reading(&mut state, 2, MAPPING);
+        assert!(!state.set_extent(extent));
+        assert!(tagged(&state, 2));
+        assert!(state.set_extent([1920, 1080, 1920, 1080]));
+        assert!(!tagged(&state, 2));
+        reading(&mut state, 4, MAPPED);
+        state.reset_landscape();
+        assert!(!tagged(&state, 4));
+        assert!(matches!(state.slots[2], Slot::Reading { .. }));
+        assert_eq!(
+            state.ready().into_iter().flatten().collect::<Vec<_>>(),
+            [(4, MAPPED)]
+        );
+    }
+
+    #[test]
+    fn timestamp_gaps_and_repeated_spans_are_attributed_once() {
+        let mut labels = Tags::default();
+        labels.spans[..3].copy_from_slice(&[Phase::Air, Phase::Objects, Phase::Air]);
+        let frames = bytes(&[1, 5, 80, 120, 200, 205]);
+        let totals = sample_ns(&frames, 2., &labels).unwrap();
+        assert_eq!(totals[Phase::Air as usize], 18.);
+        assert_eq!(totals[Phase::Objects as usize], 80.);
+        assert_eq!(totals.iter().sum::<f64>(), 98.);
+        assert!(sample_ns(&frames[1..], 2., &labels).is_none());
+        assert!(sample_ns(&frames, f64::NAN, &labels).is_none());
+    }
 
     fn bytes(stamps: &[u64]) -> Vec<u8> {
         stamps
@@ -416,7 +719,7 @@ mod tests {
         let split = bytes(&[1_000_000, 3_000_000, 8_000_000, 9_000_000]);
         assert_eq!(frame_busy_ns(&split, 1.0), Some(3_000_000.0));
         assert_eq!(frame_busy_ns(&bytes(&[10, 20]), 2.5), Some(25.0));
-        for misread in [[20, 10], [0, 10], [10, u64::MAX]] {
+        for misread in [[20, 10], [0, 10], [10, u64::MAX], [u64::MAX, u64::MAX]] {
             assert_eq!(frame_busy_ns(&bytes(&misread), 1.0), None, "{misread:?}");
         }
     }
