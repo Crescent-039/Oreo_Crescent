@@ -1011,3 +1011,269 @@ fn growth_upload_keeps_shelves_intact() {
     assert_eq!(take(&[]), 0);
     assert_eq!(take(&[(40, 256), (297, 16)]), 1);
 }
+
+#[test]
+fn mixed_case_scheduler_effect_anim_prepares_canonical_keys_with_effect_palette() {
+    use crate::rules::ini_parser::IniFile;
+    let directory = StoredFrameTestDirectory::new();
+    std::fs::write(directory.0.join("MIXEDFX.SHP"), raw_shp(&[([2, 2], 1); 2]))
+        .expect("write synthetic scheduler effect SHP");
+    std::fs::write(
+        directory.0.join("MIXEDWH.SHP"),
+        raw_shp(&[([2, 2], 1); 2]),
+    )
+    .expect("write synthetic warhead-only effect SHP");
+    // Distinct anim.pal entry at index 1 (6-bit VGA values: 6, 12, 18 -> RGB 24, 48, 72)
+    // so we can confirm the effect palette was selected rather than the unit palette.
+    let mut anim_pal = vec![0u8; 768];
+    anim_pal[3] = 6;
+    anim_pal[4] = 12;
+    anim_pal[5] = 18;
+    std::fs::write(directory.0.join("anim.pal"), &anim_pal).expect("write anim.pal");
+
+    let art_ini = IniFile::from_str("[MixedFx]\nDamage=1\n[MixedWh]\nLayer=ground\n");
+    let rules_ini = IniFile::from_str(
+        "[Animations]\n0=MixedFx\n1=MixedWh\n\
+         [Warheads]\n0=TestWH\n[TestWH]\nAnimList=MixedFx,MixedWh\n",
+    );
+    let mut rules = RuleSet::from_ini_with_fixed_art_for_test(&rules_ini, &art_ini)
+        .expect("rules");
+    let mut art = ArtRegistry::from_ini(&art_ini);
+    art.bind_anim_frame_count_for_test("MixedFx", 2);
+    rules.install_art_data(art);
+    assert!(
+        rules.art().scheduler_anim_types().contains("MIXEDFX"),
+        "scheduler anim types canonicalize to ASCII uppercase"
+    );
+    assert!(
+        !rules.art().scheduler_anim_types().contains("MIXEDWH"),
+        "warhead-only anim enters via rules spelling rather than scheduler set"
+    );
+
+    let assets = AssetManager::from_loose_root_for_test(&directory.0);
+    let colors = HouseColorMap::default();
+    let entities = crate::sim::entity_store::EntityStore::new();
+    let unit_palette = Palette::from_rgb(|i| [i, 0, 0]);
+    let PreparedSpriteAtlas::Raster(work, upload) = prepare_sprite_atlas(
+        8192,
+        &entities,
+        &assets,
+        &unit_palette,
+        "tem",
+        "TEMPERATE",
+        Some(&rules),
+        Some(rules.art()),
+        &colors,
+        &[],
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+        None,
+        None,
+        None,
+    ) else {
+        panic!("mixed-case effect animation should prepare raster work");
+    };
+
+    for canonical in ["MIXEDFX", "MIXEDWH"] {
+        assert!(upload.registered_effects.type_ids.contains(canonical));
+        assert_eq!(
+            upload.registered_effects.frames.get(canonical),
+            Some(&2)
+        );
+        for frame in 0..2u16 {
+            let expected_key = ShpSpriteKey {
+                palette_context: ShpPaletteContext::GlobalAnim,
+                type_id: canonical.into(),
+                facing: 0,
+                frame,
+                house_color: HouseColorIndex(0),
+            };
+            let raster_key = work
+                .keys
+                .iter()
+                .find(|item| item.key == expected_key)
+                .expect("canonical uppercase key is scheduled for raster");
+            let palette = &work.render_palettes[raster_key.palette];
+            let c = palette.colors()[1];
+            assert_eq!(
+                [c.r, c.g, c.b],
+                [24, 48, 72],
+                "mixed-case effect animation must resolve anim.pal, not unit palette"
+            );
+        }
+    }
+}
+
+#[test]
+fn mixed_case_anim_keys_resolve_against_uppercase_atlas_entries_and_coverage() {
+    let uppercase_key = ShpSpriteKey {
+        palette_context: ShpPaletteContext::GlobalAnim,
+        type_id: "MIXEDBURST01".into(),
+        facing: 0,
+        frame: 0,
+        house_color: HouseColorIndex(0),
+    };
+    let mixed_key = ShpSpriteKey {
+        type_id: "MixedBurst01".into(),
+        ..uppercase_key.clone()
+    };
+    let lowercase_only_key = ShpSpriteKey {
+        palette_context: ShpPaletteContext::GlobalAnim,
+        type_id: "lower_only".into(),
+        facing: 0,
+        frame: 0,
+        house_color: HouseColorIndex(0),
+    };
+    let uppercase_object_key = ShpSpriteKey {
+        palette_context: ShpPaletteContext::SelectedScheme,
+        type_id: "MIXEDOBJ".into(),
+        facing: 0,
+        frame: 0,
+        house_color: HouseColorIndex(1),
+    };
+    let mixed_object_key = ShpSpriteKey {
+        type_id: "MixedObj".into(),
+        ..uppercase_object_key.clone()
+    };
+    let sample_entry = |page| ShpSpriteEntry {
+        uv_origin: [0.0; 2],
+        uv_size: [1.0; 2],
+        pixel_size: [4.0; 2],
+        offset_x: -2.0,
+        offset_y: -2.0,
+        canvas_rect: [-2.0, -2.0, 4.0, 4.0],
+        extended: false,
+        page,
+        source_palette: 1,
+    };
+
+    let mut atlas = SpriteAtlas::from_test_entries(HashMap::from([
+        (uppercase_key.clone(), sample_entry(0)),
+        (lowercase_only_key.clone(), sample_entry(1)),
+        (uppercase_object_key.clone(), sample_entry(2)),
+    ]));
+    let shp_bytes = SharedBytes::from(std::sync::Arc::<[u8]>::from(raw_shp(&[([2, 2], 7)])));
+    atlas.frame_sources.insert(uppercase_key.clone(), (shp_bytes, 0));
+
+    assert_eq!(atlas.get(&mixed_key).map(|e| e.page), Some(0));
+    assert_eq!(atlas.get(&uppercase_key).map(|e| e.page), Some(0));
+    assert_eq!(atlas.get(&lowercase_only_key).map(|e| e.page), Some(1));
+    assert_eq!(atlas.frame_indices(&mixed_key), Some(vec![7; 4]));
+    assert!(atlas_covers_sprite_keys(
+        Some(&atlas),
+        &HashSet::from([mixed_key.clone()]),
+        None,
+    ));
+    // Non-animation object keys keep exact lookup semantics and are not folded.
+    assert!(atlas.get(&mixed_object_key).is_none());
+    assert_eq!(atlas.get(&uppercase_object_key).map(|e| e.page), Some(2));
+    assert!(!atlas_covers_sprite_keys(
+        Some(&atlas),
+        &HashSet::from([mixed_object_key]),
+        None,
+    ));
+
+    // Canonicalization helpers emit ASCII-uppercase keys for animation types.
+    assert_eq!(tiled_anim_key("MixedTile", 3).type_id, "MIXEDTILE");
+    let mut needed = HashSet::new();
+    insert_building_anim_frame_keys(
+        &mut needed,
+        "MixedBldgAnim",
+        1,
+        HouseColorIndex(2),
+        ShpPaletteContext::AnimScheme,
+    );
+    assert!(needed.contains(&ShpSpriteKey {
+        palette_context: ShpPaletteContext::AnimScheme,
+        type_id: "MIXEDBLDGANIM".into(),
+        facing: 0,
+        frame: 0,
+        house_color: HouseColorIndex(2),
+    }));
+
+    // Remap expansion against a canonical EffectRegistry emits uppercase keys.
+    let mut effects_registry = EffectRegistry::default();
+    effects_registry.frames.insert("MIXEDBURST01".to_owned(), 2);
+    let remaps = HashSet::from([(
+        "MixedBurst01".to_owned(),
+        ShpPaletteContext::AnimScheme,
+        HouseColorIndex(3),
+    )]);
+    let mut remap_keys = HashSet::new();
+    insert_anim_remap_frame_keys(&mut remap_keys, &effects_registry, &remaps);
+    for frame in 0..2u16 {
+        assert!(remap_keys.contains(&ShpSpriteKey {
+            palette_context: ShpPaletteContext::AnimScheme,
+            type_id: "MIXEDBURST01".into(),
+            facing: 0,
+            frame,
+            house_color: HouseColorIndex(3),
+        }));
+    }
+
+    // Fogged building animations canonicalize to uppercase and match atlas coverage.
+    let mut interner = crate::sim::intern::StringInterner::new();
+    let owner = interner.intern("Americans");
+    let anim_ref = interner.intern("MixedBurst01");
+    let fogged_record = crate::sim::vision::FoggedObjectFootprintRecord {
+        id: 1,
+        viewer: owner,
+        source_entity_id: 10,
+        occupied_cells: vec![(5, 5)],
+        drawing: Some(crate::sim::vision::FrozenBuilding {
+            owner,
+            location: crate::sim::components::DriveCoord::cell(5, 5, 0),
+            level: 0,
+            visible: true,
+            records: vec![crate::sim::vision::FoggedDrawRecord {
+                kind: crate::sim::vision::FoggedDrawKind::Animation,
+                type_ref: anim_ref,
+                frame: 0,
+                no_zshape: false,
+                z_adjust: 0,
+            }],
+        }),
+    };
+    let art_ini =
+        crate::rules::ini_parser::IniFile::from_str("[MixedBurst01]\nShouldUseCellDrawer=no\n");
+    let mut rules = RuleSet::from_ini_with_fixed_art_for_test(
+        &crate::rules::ini_parser::IniFile::from_str("[Animations]\n0=MixedBurst01\n"),
+        &art_ini,
+    )
+    .expect("rules");
+    rules.install_art_data(ArtRegistry::from_ini(&art_ini));
+    let fogged_keys = fogged_sprite_keys(
+        std::iter::once(&fogged_record),
+        &interner,
+        &rules,
+        &HouseColorMap::default(),
+    );
+    assert!(fogged_keys.contains(&ShpSpriteKey {
+        palette_context: ShpPaletteContext::AnimPalette,
+        type_id: "MIXEDBURST01".into(),
+        facing: 0,
+        frame: 0,
+        house_color: HouseColorIndex(0),
+    }));
+
+    // Effect palette selection matches canonical uppercase registry entries case-insensitively.
+    let effects = HashSet::from(["MIXEDBURST01".to_owned()]);
+    let cell_drawers = HashSet::new();
+    assert_eq!(
+        sprite_palette_choice("MixedBurst01", None, &effects, &cell_drawers),
+        SpritePaletteChoice::Anim
+    );
+    let art_alt = ArtRegistry::from_ini(&crate::rules::ini_parser::IniFile::from_str(
+        "[MixedBurst01]\nAltPalette=yes\n",
+    ));
+    assert_eq!(
+        sprite_palette_choice("MixedBurst01", Some(&art_alt), &effects, &cell_drawers),
+        SpritePaletteChoice::Unit
+    );
+    let cell_drawers = HashSet::from(["MIXEDBURST01".to_owned()]);
+    assert_eq!(
+        sprite_palette_choice("MixedBurst01", None, &effects, &cell_drawers),
+        SpritePaletteChoice::CellIso
+    );
+}
