@@ -2551,6 +2551,9 @@ mod tests {
         let status = source_offset("super::object_extras::draw_object_extras(");
         let placement = source_offset("pool.get(\"placement\")");
         let sparkle = source_offset("pool.get(\"cell_sparkles\")");
+        let storm = source_offset(".storm_front.draw(");
+        let fold = source_offset(".chrono_fold.draw(");
+        let health = source_offset("let health_cameras = data");
         let timer_fill = source_offset("\"super_timer_fill\"");
         let timer_text = source_offset("\"super_timer_text\"");
         let outcome_start = source_offset("// TacticalDraw6D4B25->6D4E20");
@@ -2587,7 +2590,11 @@ mod tests {
         assert!(placement < sparkle);
         // 6D492B, then timer lines6D4941..6D4B25 and tactical text6D4E20.
         // The result owner supplies either GRFXTXT or its CSF fallback.
-        assert!(sparkle < timer_fill);
+        // The fold samples the storm-lit scene, before any fixed UI.
+        assert!(sparkle < storm);
+        assert!(storm < fold);
+        assert!(fold < health);
+        assert!(health < timer_fill);
         assert!(timer_fill < timer_text);
         assert!(timer_text < outcome_start);
         assert!(outcome_start < outcome_shape);
@@ -2614,8 +2621,8 @@ mod tests {
         let timer_tail = &PRODUCTION[sparkle..outcome_start];
         assert_eq!(
             timer_tail.matches(".draw").count() + timer_tail.matches("draw_pooled").count(),
-            5,
-            "PixelFX, the two timer submissions and VERA's module battlefield layer \
+            7,
+            "PixelFX, storm, fold, the two timer submissions and VERA's module battlefield layer \
              (its fills and named pictures, then its text after its picture files) \
              precede the native result draw; the Phobos build description now draws \
              at the RenderFrame_main tail"
