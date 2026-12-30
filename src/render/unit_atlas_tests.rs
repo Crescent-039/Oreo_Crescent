@@ -409,6 +409,46 @@ fn enabling_surface_upgrades_a_resident_body_only_once() {
 }
 
 #[test]
+fn idle_hull_and_turret_refresh_pose_when_detail_changes() {
+    use crate::rules::retail_ini_fixture::{retail_assets, retail_battle_rules};
+    let Some(battle) = retail_battle_rules() else {
+        return;
+    };
+    let (_, assets) = retail_assets().expect("the battle rules came from RA2_DIR");
+    let mut key = UnitSpriteKey {
+        type_id: "HTNK".into(),
+        layer: VxlLayer::Body,
+        turret_index: 0,
+        facing: 32,
+        frame: 0,
+        slope_type: 0,
+        barrel_pitch: 0,
+    };
+    // Auxiliary parts are admitted by the type's Turret rule.
+    let model = UnitModel::load(&assets, &key.type_id, Some(&battle.rules)).unwrap();
+    assert!(model.gun_parts(0).0.is_some());
+    let mut pose = None;
+    let mut native = None;
+    for hd in [false, true, true, false, true] {
+        for layer in [VxlLayer::Body, VxlLayer::Turret] {
+            key.layer = layer;
+            let (picture, _) = model.render(&key, None, None, &mut pose, hd).unwrap();
+            assert_eq!(picture.hd.is_some(), hd);
+            if let Some(detail) = &picture.hd {
+                assert_eq!(
+                    detail.palette_indices.len(),
+                    picture.palette_indices.len() * 4
+                );
+            }
+            if layer == VxlLayer::Body {
+                let pixels = native.get_or_insert_with(|| picture.palette_indices.clone());
+                assert_eq!(picture.palette_indices.as_slice(), pixels.as_slice());
+            }
+        }
+    }
+}
+
+#[test]
 fn ground_vehicles_get_shadow_models_without_jumpjet_locomotor_warheads() {
     let rules = RuleSet::from_ini(&IniFile::from_str(
         "[VehicleTypes]\n0=TNK\n1=SHP\n2=TUN\n\

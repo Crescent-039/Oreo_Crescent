@@ -1282,6 +1282,19 @@ pub(crate) fn unit_visitor<'a>(
                     ui.captures.needs_retained(parent_id)
                         || (carried.is_some() && ui.captures.needs_retained(entity.stable_id()))
                 });
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+                let can_cast = !no_shadow
+                    && !has_lifted_unit_shadow(entity)
+                    && entity.category() == EntityCategory::Unit
+                    && entity.local_look().model_frame.is_none()
+                    && declared_model.is_none()
+                    && body_picture.is_none()
+                    && draw_state.fx_params[0] == 1.
+                    && !needs_capture
+                    && renderer
+                        .reshade
+                        .as_ref()
+                        .is_some_and(|fx| fx.map_sun().is_some());
                 let mesh = if mesh_enabled
                     && declared_model.is_none()
                     && body_picture.is_none()
@@ -1768,6 +1781,18 @@ pub(crate) fn unit_visitor<'a>(
                 }
                 if let Some(phase) = phase {
                     phase.apply(pieces, body_point[0]);
+                }
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+                if can_cast && !pieces.is_empty() {
+                    atlas.projected_shadows().queue(
+                        atlas,
+                        entity.stable_id(),
+                        type_str,
+                        mesh_gun,
+                        [anim_frame, turret_frame, anim_frame],
+                        body_point,
+                        |half| super::model_units::pose_matrices(half, &pose),
+                    );
                 }
                 Some(DrawnBody {
                     render_pose,
@@ -3966,6 +3991,10 @@ fn emit_turret_unit_sprites(
         draw_state,
         bounds,
     );
+    let multipart = match &pictures {
+        Some((_, gun)) => gun.is_some(),
+        None => body_entry_opt.iter().count() + turret_layers().count() > 1,
+    };
     let part = SpriteInstance {
         depth: entity_depth,
         tint,
@@ -3973,7 +4002,7 @@ fn emit_turret_unit_sprites(
         alpha,
         draw_state: body_draw_state,
         z_adjust: voxel_adjust,
-        z_gradient: pack_voxel_z_gradient(ZGradient::Vertical, split),
+        z_gradient: crate::render::native_z::pack_unit_z_gradient(split, multipart),
         zshape_origin: composite_rect,
         ..Default::default()
     };

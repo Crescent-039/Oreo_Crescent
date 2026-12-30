@@ -3,6 +3,7 @@
 //! In particular, lighting targets remain sample-only outside the passes
 //! producing them. A probe samples mip 0 to a private COPY_SRC texture.
 use super::batch::{self, BatchRenderer, SpriteInstance};
+use super::landscape::Foliage;
 use super::tactical_draw_plan::RenderZPolicy;
 use super::tactical_shader;
 use wgpu::util::DeviceExt;
@@ -55,6 +56,7 @@ pub(crate) struct Piece<'a> {
     pub voxel: bool,
     pub shadow: bool,
     pub body: bool,
+    pub woodland: bool,
     pub z: RenderZPolicy,
     pub instances: &'a wgpu::Buffer,
     pub source: &'a wgpu::BindGroup,
@@ -66,6 +68,7 @@ fn ids(
     batch: &BatchRenderer,
     key: &wgpu::BindGroupLayout,
     voxel: bool,
+    forest: bool,
 ) -> [wgpu::RenderPipeline; 3] {
     let (mut shader, texture, material) = if voxel {
         (
@@ -88,6 +91,11 @@ fn ids(
     shader.push('\n');
     shader.push_str(source);
     shader.push('\n');
+    if forest {
+        shader.push_str(&Foliage::support_shader(voxel));
+    } else {
+        shader.push_str("fn covered_by_plant(v:VertexOutput,z:i32)->bool { return false; }\n");
+    }
     shader.push_str(include_str!("visual_probe/owner.wgsl"));
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Studio visual owner"),
@@ -154,48 +162,65 @@ pub(crate) fn ownership(
     depth: &wgpu::TextureView,
     viewport: [u32; 4],
     pieces: &[Piece<'_>],
+    foliage: Option<&Foliage>,
 ) -> [wgpu::Texture; 3] {
+    let mut slots = vec![wgpu::BindGroupLayoutEntry {
+        binding: 0,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: true,
+            min_binding_size: wgpu::BufferSize::new(16),
+        },
+        count: None,
+    }];
+    if foliage.is_some() {
+        slots.push(Foliage::surface_layout());
+    }
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Studio owner key"),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: true,
-                min_binding_size: wgpu::BufferSize::new(16),
-            },
-            count: None,
-        }],
+        entries: &slots,
     });
     let n = pieces.iter().map(|p| p.owner).max().unwrap_or(0);
     let stride = device.limits().min_uniform_buffer_offset_alignment.max(16);
-    let mut keys = vec![0u32; (n as usize + 1) * (stride / 4) as usize];
+    let variants = 1 + u32::from(foliage.is_some());
+    let mut keys = vec![0u32; ((n + 1) * variants * (stride / 4)) as usize];
     for id in 1..=n {
-        keys[(id * (stride / 4)) as usize] = id;
+        for flag in 0..variants {
+            let i = ((id * variants + flag) * (stride / 4)) as usize;
+            keys[i] = id;
+            keys[i + 1] = flag;
+        }
     }
     let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("Studio owner keys"),
         contents: bytemuck::cast_slice(&keys),
         usage: wgpu::BufferUsages::UNIFORM,
     });
+    let mut entries = vec![wgpu::BindGroupEntry {
+        binding: 0,
+        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+            buffer: &buffer,
+            offset: 0,
+            size: wgpu::BufferSize::new(16),
+        }),
+    }];
+    if let Some(canopy) = foliage {
+        entries.push(wgpu::BindGroupEntry {
+            binding: 1,
+            resource: wgpu::BindingResource::TextureView(&canopy.surface),
+        });
+    }
     let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Studio sprite owner index"),
         layout: &layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                buffer: &buffer,
-                offset: 0,
-                size: wgpu::BufferSize::new(16),
-            }),
-        }],
+        entries: &entries,
     });
     let sets = [false, true].map(|voxel| {
         pieces
             .iter()
             .any(|p| p.voxel == voxel)
-            .then(|| ids(device, batch, &layout, voxel))
+            .then(|| ids(device, batch, &layout, voxel, foliage.is_some()))
     });
     let [x, y, w, h] = viewport;
     // Repeating the non-shadow pass for bodies alone lets the caller
@@ -228,7 +253,8 @@ pub(crate) fn ownership(
             pass.set_bind_group(0, batch.camera_bind_group(), &[]);
             pass.set_bind_group(1, p.source, &[]);
             pass.set_bind_group(2, p.material, &[]);
-            pass.set_bind_group(3, &binding, &[p.owner * stride]);
+            let key = p.owner * variants + u32::from(foliage.is_some() && p.woodland);
+            pass.set_bind_group(3, &binding, &[key * stride]);
             pass.set_vertex_buffer(0, p.instances.slice(..));
             pass.draw(0..6, p.index..p.index + 1);
         }

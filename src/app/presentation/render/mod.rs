@@ -49,6 +49,9 @@ mod object_stages_gpu_tests;
 mod surface_contacts;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod soundscape;
+pub(crate) use surface_contacts::observe_ground_cover;
+mod surface_damage;
+pub(crate) use surface_damage::observe_impacts;
 pub(crate) mod terrain_picture;
 mod visual_owners;
 

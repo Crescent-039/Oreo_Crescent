@@ -54,6 +54,55 @@ pub(super) struct Grid {
     snow: bool,
 }
 
+/// Adjacent cardinal neighbours require equal elevations at both ends of
+/// their shared edge. Routing and the final playability audit must agree.
+pub(super) fn edge_matches(
+    k: usize,
+    j: usize,
+    (za, slope_a): (u8, u8),
+    (zb, slope_b): (u8, u8),
+) -> bool {
+    if slope_a == 0 && slope_b == 0 {
+        return za == zb;
+    }
+    // Cell corners ordered NW NE SE SW, units in one height level.
+    const HEIGHTS: [[u8; 4]; 19] = [
+        [0, 0, 0, 0],
+        [0, 1, 1, 0],
+        [0, 0, 1, 1],
+        [1, 0, 0, 1],
+        [1, 1, 0, 0],
+        [0, 0, 1, 0],
+        [0, 0, 0, 1],
+        [1, 0, 0, 0],
+        [0, 1, 0, 0],
+        [0, 1, 1, 1],
+        [1, 0, 1, 1],
+        [1, 1, 0, 1],
+        [1, 1, 1, 0],
+        [0, 1, 2, 1],
+        [1, 0, 1, 2],
+        [2, 1, 0, 1],
+        [1, 2, 1, 0],
+        [0, 1, 0, 1],
+        [1, 0, 1, 0],
+    ];
+    let (Some(from), Some(to)) = (HEIGHTS.get(slope_a as usize), HEIGHTS.get(slope_b as usize))
+    else {
+        return false;
+    };
+    let (f, t) = if k + 1 == j {
+        ([1, 2], [0, 3])
+    } else if k == j + 1 {
+        ([0, 3], [1, 2])
+    } else if k < j {
+        ([3, 2], [0, 1])
+    } else {
+        ([0, 1], [3, 2])
+    };
+    (0..2).all(|i| u16::from(za) + u16::from(from[f[i]]) == u16::from(zb) + u16::from(to[t[i]]))
+}
+
 impl Grid {
     pub(super) fn from_map(map: &MapFile, stock: Option<&Catalog>) -> Result<Self> {
         let (w, h) = (map.header.width, map.header.height);
@@ -306,48 +355,7 @@ impl Grid {
     fn can_step(&self, k: usize, j: usize) -> bool {
         let a = self.cells[k];
         let b = self.cells[j];
-        if !b.walk {
-            return false;
-        }
-        if a.slope == 0 && b.slope == 0 {
-            return a.z == b.z;
-        }
-        // Cell corners ordered NW NE SE SW, units in one height level.
-        const HEIGHTS: [[u8; 4]; 19] = [
-            [0, 0, 0, 0],
-            [0, 1, 1, 0],
-            [0, 0, 1, 1],
-            [1, 0, 0, 1],
-            [1, 1, 0, 0],
-            [0, 0, 1, 0],
-            [0, 0, 0, 1],
-            [1, 0, 0, 0],
-            [0, 1, 0, 0],
-            [0, 1, 1, 1],
-            [1, 0, 1, 1],
-            [1, 1, 0, 1],
-            [1, 1, 1, 0],
-            [0, 1, 2, 1],
-            [1, 0, 1, 2],
-            [2, 1, 0, 1],
-            [1, 2, 1, 0],
-            [0, 1, 0, 1],
-            [1, 0, 1, 0],
-        ];
-        let (Some(from), Some(to)) = (HEIGHTS.get(a.slope as usize), HEIGHTS.get(b.slope as usize))
-        else {
-            return false;
-        };
-        let (f, t) = if k + 1 == j {
-            ([1, 2], [0, 3])
-        } else if k == j + 1 {
-            ([0, 3], [1, 2])
-        } else if k < j {
-            ([3, 2], [0, 1])
-        } else {
-            ([0, 1], [3, 2])
-        };
-        (0..2).all(|i| a.z + from[f[i]] == b.z + to[t[i]])
+        b.walk && edge_matches(k, j, (a.z, a.slope), (b.z, b.slope))
     }
 
     fn search(&self, root: usize, skip: &[bool], stop: Option<usize>, sea: bool) -> Search {
@@ -565,6 +573,41 @@ impl Grid {
         [k - self.side, k, k + self.side]
             .into_iter()
             .all(|row| (row - 1..=row + 1).all(&test))
+    }
+
+    /// Predict local building room on this physical terrain. Recompile and
+    /// remeasure before accepting: starts affect clearings and ore deposits.
+    pub(super) fn more_space(&self, at: Point, limit: u16) -> Option<Point> {
+        let [x, y] = at;
+        let mut choices = Vec::new();
+        for step in 1..=limit {
+            for [dx, dy] in [[1i16, 0], [-1, 0], [0, 1], [0, -1]] {
+                let p = [
+                    x.saturating_add_signed(dx * step as i16),
+                    y.saturating_add_signed(dy * step as i16),
+                ];
+                let Ok(k) = self.index(p) else { continue };
+                let site = self.cells[k];
+                if !(site.build
+                    && site.walk
+                    && self.room(k, |j| self.cells[j].build && self.cells[j].z == site.z))
+                {
+                    continue;
+                }
+                let mut room = 0;
+                for b in p[1].saturating_sub(9)..=p[1] + 9 {
+                    for a in p[0].saturating_sub(9)..=p[0] + 9 {
+                        if usize::from(a) >= self.side || usize::from(b) >= self.side {
+                            continue;
+                        }
+                        let c = self.cells[usize::from(b) * self.side + usize::from(a)];
+                        room += usize::from(c.build && c.z == site.z);
+                    }
+                }
+                choices.push((room, std::cmp::Reverse(step), p));
+            }
+        }
+        choices.into_iter().max().map(|(_, _, p)| p)
     }
 
     pub(super) fn report(&self, starts: &[Point], limits: &Limits) -> Result<Value> {

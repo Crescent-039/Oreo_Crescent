@@ -114,6 +114,12 @@ impl TileAtlas {
         self.uv_map.get(&key).copied()
     }
 
+    /// Plant instances still need the terrain walk and cover state even
+    /// when the ordinary tile pipeline owns the ground and water.
+    pub(crate) fn painted_ground(&self) -> Option<&super::landscape::Landscape> {
+        self.landscape.as_ref().filter(|s| s.paints_ground())
+    }
+
     pub(crate) fn is_water_surface(&self, tile_id: u16) -> bool {
         in_tileset(self.water_surface_tiles, tile_id)
     }
@@ -124,7 +130,7 @@ impl TileAtlas {
         };
         // A recessed quay or a bend in a canal can be several connected
         // TMPs away from the first full water cell.
-        if self.landscape.is_some() {
+        if self.painted_ground().is_some() {
             contacts.mixed_hops = 3;
         }
         contacts

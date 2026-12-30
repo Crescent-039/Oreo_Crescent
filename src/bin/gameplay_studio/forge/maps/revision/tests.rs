@@ -26,6 +26,33 @@ fn existing(image: &content::Image, choices: Value, mode: &str) -> Result<Produc
 }
 
 #[test]
+fn edits_in_the_extended_grid_are_bounded_by_the_individual_layer() -> Result<()> {
+    let s = json!({"version":1,"name":"Large","players":2,"size":[504,504],
+        "starts":[[491,513],[533,513]],"homeOre":false});
+    let (bytes, _) = generate(&s)?;
+    let image = image_with(bytes)?;
+    let mut q = json!({"region":[975,508,36,14],"changes":{
+        "objects":[{"kind":"tree","type":"TREE03","at":[986,514]}]}});
+    let patch = existing(&image, q.clone(), "patch")?;
+    let decoded = MapFile::from_bytes(&patch.bytes)?;
+    assert!(
+        decoded
+            .terrain_objects
+            .iter()
+            .any(|p| (p.rx, p.ry) == (986, 514))
+    );
+    q["changes"]["objects"][0]["at"] = json!([1002, 514]);
+    let err = existing(&image, q, "patch")
+        .err()
+        .context("accepted a tree that aliases another row")?;
+    assert!(format!("{err:#}").contains("cannot be encoded"), "{err:#}");
+    Region([990, 509, 34, 30]).validate()?;
+    assert!(Region([990, 509, 35, 30]).validate().is_err());
+    assert!(Region([16, 16, 300, 300]).validate().is_err());
+    Ok(())
+}
+
+#[test]
 fn regional_writer_keeps_raw_extensions_cross_links_and_crlf() -> Result<()> {
     let (bytes, _) = generate(&example())?;
     let mut bytes = String::from_utf8(bytes)?.replace("\n", "\r\n").into_bytes();
@@ -78,6 +105,31 @@ fn regional_writer_keeps_raw_extensions_cross_links_and_crlf() -> Result<()> {
     let decoded = MapFile::from_bytes(&removed.bytes)?;
     assert!(decoded.overlays.is_empty() && decoded.terrain_objects.is_empty());
     assert!(removed.bytes.ends_with(suffix));
+    Ok(())
+}
+
+#[test]
+fn random_decoration_respects_named_roots_even_while_the_layer_is_paused() -> Result<()> {
+    let (mut raw, _) = generate(&example())?;
+    let options = json!({"region":[45,42,20,21],"count":1,"seed":486});
+    let baseline = existing(&image_with(raw.clone())?, options.clone(), "decorate")?;
+    let map = MapFile::from_bytes(&baseline.bytes)?;
+    let tree = map
+        .terrain_objects
+        .first()
+        .context("expected a seed site")?;
+    let (x, y) = (tree.rx, tree.ry);
+    for enabled in ["yes", "no"] {
+        let prefix = raw.len();
+        raw.extend_from_slice(
+            format!("[OreoTerrain]\nEnabled={enabled}\nTree.0=GWT08B,{x},{y}\n").as_bytes(),
+        );
+        let styled = existing(&image_with(raw.clone())?, options.clone(), "decorate")?;
+        let next = MapFile::from_bytes(&styled.bytes)?;
+        assert_eq!(next.terrain_objects.len(), 1);
+        assert!(next.terrain_objects.iter().all(|t| (t.rx, t.ry) != (x, y)));
+        raw.truncate(prefix);
+    }
     Ok(())
 }
 
@@ -204,6 +256,7 @@ fn paused_layers_are_retained_and_can_be_applied_again() -> Result<()> {
     let (mut raw, _) = generate(&example())?;
     let section = b"[OreoTerrain]\r\n Enabled = yes  ; manual\r\nBiome=Tundra\r\nSeed=792\r\nBaseDDS=MyGrass.dds\r\nWeather=Rain\r\n";
     raw.extend_from_slice(section);
+    raw.extend_from_slice(b"Relief=0\r\nEcology=91\r\nErosion=83\r\nCraters=52\r\nRetention=-1\r\nWeathering=60\r\nShoreDetail=33\r\nTracks=no\r\nScars=no\r\n");
     let old = image_with(raw.clone())?;
     let off = existing(&old, json!({"surface":null}), "surface")?;
     let expected = String::from_utf8(raw.clone())?.replace("= yes  ; manual", "= no  ; manual");
@@ -212,6 +265,15 @@ fn paused_layers_are_retained_and_can_be_applied_again() -> Result<()> {
     assert_eq!(style["seed"], 792);
     assert_eq!(style["layers"]["base"], "MyGrass.dds");
     assert_eq!(style["weather"], "rain");
+    assert_eq!(style["relief"], 0);
+    assert_eq!(style["ecology"], 91);
+    assert_eq!(style["erosion"], 83);
+    assert_eq!(style["craters"], 52);
+    assert_eq!(style["retention"], -1);
+    assert_eq!(style["weathering"], 60);
+    assert_eq!(style["shoreDetail"], 33);
+    assert_eq!(style["tracks"], false);
+    assert_eq!(style["scars"], false);
     let paused = image_with(off.bytes.clone())?;
     assert_eq!(
         existing(&paused, json!({"surface":null}), "surface")?.bytes,
@@ -223,8 +285,60 @@ fn paused_layers_are_retained_and_can_be_applied_again() -> Result<()> {
     );
     let resumed = existing(&paused, json!({"surface":style}), "surface")?;
     assert_eq!(resumed.report["surface"], *style);
+    for invalid in [json!({"retention":-5}), json!({"erosion":101})] {
+        assert!(existing(&paused, json!({"surface":invalid}), "surface").is_err());
+    }
     raw.extend_from_slice(b"enABLED=no\n");
     assert!(existing(&image_with(raw)?, json!({"surface":null}), "surface").is_err());
+    Ok(())
+}
+
+#[test]
+fn every_emitted_setting_is_safe_to_resurface_pause_and_restore() -> Result<()> {
+    // Exercise keys that section() would omit at their default values.
+    // A newly added numeric control must survive both sides of Studio's
+    // byte-preserving editor, even if none of the presets uses it yet.
+    let mut style = serde_json::to_value(Surface::default())?;
+    for (name, value) in style.as_object_mut().unwrap() {
+        if !value.is_number() {
+            continue;
+        }
+        *value = match name.as_str() {
+            "dayCycle" | "period" => json!(1836),
+            "scale" => json!(105),
+            "seed" => json!(792),
+            _ if *value == 1 => json!(2),
+            _ => json!(1),
+        };
+    }
+    style["keepGround"] = json!(true);
+    style["trees"] = json!([
+        {"id":"GWT01A","at":[36,34],"scale":100},
+        {"id":"GWT16D","at":[37,34],"scale":150}
+    ]);
+    style["weather"] = json!("sandstorm");
+    style["snow"] = json!(6);
+    style["layers"] = json!({"base":"Base.dds", "rock":"Rock.dds",
+                             "soil":"Soil.dds", "snow":"Snow.dds"});
+    let mut raw = generate(&example())?.0;
+    let prefix = raw.len();
+    let surface: Surface = serde_json::from_value(style.clone())?;
+    raw.extend_from_slice(surface.section().map_err(|e| anyhow!(e))?.as_bytes());
+    let source = image_with(raw.clone())?;
+    let off = existing(&source, json!({"surface":null}), "surface")?;
+    assert_eq!(off.report["pausedSurface"], style);
+    let restored = existing(&image_with(off.bytes)?, json!({"surface":style}), "surface")?;
+    assert_eq!(restored.report["surface"], style);
+    assert!(restored.bytes[..prefix] == raw[..prefix]);
+    style["slopeContrast"] = json!(0);
+    style["cropRows"] = json!(85);
+    style["dayOffset"] = json!(75);
+    let edited = existing(&source, json!({"surface":style}), "surface")?;
+    assert_eq!(edited.report["surface"], style);
+    assert!(edited.bytes[..prefix] == raw[..prefix]);
+    let mut unknown = edited.bytes;
+    unknown.extend_from_slice(b"SunShadowsExtra=39\n");
+    assert!(existing(&image_with(unknown)?, json!({"surface":null}), "surface").is_err());
     Ok(())
 }
 

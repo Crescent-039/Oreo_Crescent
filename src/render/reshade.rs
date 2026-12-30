@@ -21,6 +21,8 @@ use super::reshade_snow::Snow;
 use super::reshade_water::{WaterMask, WaterRipples};
 use super::reshade_wgsl::{ColorAdjustment, ShaderClock, ShaderOptions};
 
+mod sunlight;
+
 const COMMON_SHADER: &str = concat!(
     include_str!("weather_visibility.wgsl"),
     "\n",
@@ -431,6 +433,7 @@ pub(crate) struct Effects {
     wgsl_history: FilterHistory,
     live: super::live_light::LivePlane,
     model_surfaces: super::reshade_qgr::surfaces::Surfaces,
+    sunlight: sunlight::Sunlight,
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     custom_layout: wgpu::PipelineLayout,
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -442,6 +445,7 @@ pub(crate) struct Effects {
 pub(crate) enum Stage {
     Grade,
     Laser,
+    Sunlight,
     Custom,
     Cloud,
     Ground,
@@ -733,6 +737,7 @@ impl Effects {
             custom,
             live,
             model_surfaces: super::reshade_qgr::surfaces::Surfaces::new(device, batch),
+            sunlight: sunlight::Sunlight::default(),
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             custom_layout,
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -769,8 +774,11 @@ impl Effects {
     }
 
     pub(crate) fn custom_uses_elevation(&self) -> bool {
-        self.weather_active() || self.selected()
-            .is_some_and(|filter| filter.pipeline.is_some() && filter.options.elevation)
+        self.weather_active()
+            || self.sunlight.current.is_some()
+            || self
+                .selected()
+                .is_some_and(|filter| filter.pipeline.is_some() && filter.options.elevation)
     }
 
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -793,7 +801,21 @@ impl Effects {
     }
 
     pub(crate) fn needs_model_surfaces(&self, emitting: bool) -> bool {
-        self.live_lighting() || (emitting && self.indexed_bloom_enabled())
+        self.solar_lighting() || (emitting && self.indexed_bloom_enabled())
+    }
+
+    // Availability of a compiled pipeline alone does not mean that it
+    // contributes a timing interval. Match the battlefield filter chain.
+    pub(crate) fn has_battlefield_passes(&self, lasers: bool, emitting: bool) -> bool {
+        (lasers && self.enabled(Stage::Laser))
+            || self.needs_model_surfaces(emitting)
+            || self.enabled(Stage::Custom)
+            || self.snow_visible()
+            || (self.tuning.cloud > 0. && self.enabled(Stage::Cloud))
+            || self
+                .qgr
+                .as_ref()
+                .is_some_and(|qgr| qgr.active(self.tuning, emitting))
     }
 
     pub(crate) fn visual_normals(&self) -> &wgpu::TextureView {
@@ -940,6 +962,7 @@ impl Effects {
         batch: &BatchRenderer,
         depth: &wgpu::TextureView,
         surfaces: &[super::reshade_qgr::SurfaceDraw<'_>],
+        terrain: Option<super::landscape::Receivers<'_>>,
     ) {
         let camera = batch.camera_uniform();
         if viewport[2] == 0 || viewport[3] == 0 {
@@ -974,6 +997,35 @@ impl Effects {
                 depth,
                 viewport,
                 surfaces,
+                // A solar-only frame needs canopy coverage, not a second
+                // material pass over all ground. Never change crown
+                // occlusion when a flash appears or vanishes.
+                terrain.and_then(|mut terrain| {
+                    terrain.foliage_only = !(self.live_lighting()
+                        || (!emitters.is_empty() && self.indexed_bloom_enabled()));
+                    (!terrain.foliage_only || self.sunlight.current.is_some()).then_some(terrain)
+                }),
+            );
+        }
+        if let (Some(args), Some(mask)) = (self.sunlight.current, water) {
+            let mut quad = custom_quad(viewport);
+            quad.args = args;
+            quad.params[0] = if self.sunlight.silhouettes { 1. } else { 0. };
+            self.encode(
+                Stage::Sunlight,
+                gpu,
+                encoder,
+                target,
+                viewport,
+                camera,
+                seconds,
+                &[quad],
+                Some((
+                    mask,
+                    batch.camera_bind_group(),
+                    FilterUniforms::default(),
+                    None,
+                )),
             );
         }
         let Some(qgr) = self.qgr.as_ref().filter(|qgr| qgr.active(self.tuning, !emitters.is_empty())) else {
@@ -992,6 +1044,7 @@ impl Effects {
 
     fn pipeline(&self, stage: Stage) -> Option<&wgpu::RenderPipeline> {
         match stage {
+            Stage::Sunlight => self.sunlight.pipeline.as_ref(),
             Stage::Laser => self.laser.as_ref().filter(|_| self.tuning.laser > 0.0),
             Stage::Grade => self.story.grade.as_ref(),
             Stage::Custom => self.selected()?.pipeline.as_ref(),
@@ -1070,8 +1123,12 @@ impl Effects {
             quads
         };
         let instances = quad_buffer(device, quads);
-        if snapshot.is_none() {
-            encoder.copy_texture_to_texture(target.as_image_copy(), scratch.as_image_copy(), target.size());
+        if snapshot.is_none() && !matches!(stage, Stage::Sunlight) {
+            encoder.copy_texture_to_texture(
+                target.as_image_copy(),
+                scratch.as_image_copy(),
+                target.size(),
+            );
         }
         let output = target.create_view(&Default::default());
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1191,6 +1248,18 @@ pub(super) fn create_pipeline(
     source: &str,
     entry: &str,
 ) -> Result<wgpu::RenderPipeline> {
+    make_pipeline(device, format, layout, vertex, source, entry, None)
+}
+
+fn make_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    layout: &wgpu::PipelineLayout,
+    vertex: &wgpu::ShaderModule,
+    source: &str,
+    entry: &str,
+    blend: Option<wgpu::BlendState>,
+) -> Result<wgpu::RenderPipeline> {
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let fragment = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(entry),
@@ -1214,8 +1283,8 @@ pub(super) fn create_pipeline(
             entry_point: Some(entry),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
+                blend,
+                write_mask: if blend.is_some(){wgpu::ColorWrites::COLOR}else{wgpu::ColorWrites::ALL},
             })],
             compilation_options: Default::default(),
         }),
@@ -1313,11 +1382,19 @@ mod tests {
         let batch = BatchRenderer::new(&gpu);
         let mut fx = Effects::load_for_developer(&gpu, &batch, Some(dir.path())).unwrap();
         fx.tuning.bloom = 0.;
+        fx.tuning.cloud = 0.;
+        fx.tuning.snow_density = 0.;
         fx.load_wgsl(&gpu, dir.path(), name).unwrap();
+        assert!(fx.has_battlefield_passes(false, false));
         assert!(fx.needs_model_surfaces(false));
         fx.disable_wgsl();
         assert!(!fx.needs_model_surfaces(false));
         assert!(!fx.needs_model_surfaces(true));
+        assert!(!fx.has_battlefield_passes(false, false));
+        assert!(!fx.has_battlefield_passes(false, true));
+        fx.tuning.bloom = 1.;
+        assert!(!fx.has_battlefield_passes(false, false));
+        assert!(fx.has_battlefield_passes(false, true));
     }
 
     #[test]
@@ -1560,6 +1637,8 @@ mod tests {
                     include_str!("reshade_filter.wgsl"),
                     "\n",
                     include_str!("building_receiver.wgsl"),
+                    "\n",
+                    include_str!("column_trace.wgsl"),
                     "\n",
                     include_str!("beam_illumination.wgsl"),
                     "\n",

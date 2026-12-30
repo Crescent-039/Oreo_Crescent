@@ -524,6 +524,7 @@ pub struct SimFrameOutput {
     /// Ordered axis writes from Bullet DetonateAtCoord; presentation owns the
     /// retained screen offset and applies these after Logic.
     pub screen_shake_updates: Vec<crate::sim::combat::ScreenShakeUpdate>,
+    pub surface_impacts: Vec<SurfaceImpact>,
     pub lighting_events: Vec<crate::sim::light_sources::LightingEvent>,
     /// The sync checksum this frame's multiplayer `Queue_AI` computed for
     /// the native history ring (retail fold plus VERA's money, health and
@@ -552,6 +553,25 @@ pub enum CommandQueueRoute {
     #[default]
     SinglePlayer,
     Multiplayer,
+}
+
+/// The client chooses visibility and appearance after commit. Never sample a
+/// simulation random number, mutate cells, or infer a kill from disappearance.
+#[derive(Debug, Clone, Copy)]
+pub enum SurfaceImpact {
+    Detonation {
+        id: u64,
+        at: [i32; 3],
+        weapon: Option<crate::sim::intern::InternedId>,
+        warhead: crate::sim::intern::InternedId,
+        damage: i32,
+    },
+    Wreck {
+        id: u64,
+        at: [i32; 3],
+        kind: crate::sim::intern::InternedId,
+        foundation: Option<[u16; 2]>,
+    },
 }
 
 impl SimFrameOutput {
@@ -1177,6 +1197,9 @@ pub struct Simulation {
     /// Ordered Bullet DetonateAtCoord screen-shake writes for this frame.
     #[serde(skip)]
     pub(crate) screen_shake_updates: FrameChannel<crate::sim::combat::ScreenShakeUpdate>,
+    /// Presentation facts only, released once after the frame commits.
+    #[serde(skip)]
+    pub(crate) surface_impacts: FrameChannel<SurfaceImpact>,
     /// Persistent ordinary shots. This is authoritative save/hash state, not
     /// the render-side fire-event approximation.
     #[serde(default)]

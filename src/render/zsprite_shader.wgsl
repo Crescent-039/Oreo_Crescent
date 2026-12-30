@@ -68,6 +68,8 @@ struct VertexOutput {
     // Only vs_ordinal supplies an ordered destination command ordinal.
     @location(12) @interpolate(flat) command_ordinal: u32,
     @location(13) @interpolate(flat) source_palette: u32,
+    // End of this source rectangle and vertical UVs per world pixel.
+    @location(14) @interpolate(flat) column: vec2f,
 };
 
 fn shp_vertex(idx: u32, instance: Instance) -> VertexOutput {
@@ -116,6 +118,8 @@ fn shp_vertex(idx: u32, instance: Instance) -> VertexOutput {
     output.zshape_origin = instance.zshape_origin;
     output.palette_light = instance.palette_light;
     output.source_palette = instance.source_palette;
+    output.column = vec2f(instance.uv_origin.y + instance.uv_size.y,
+        select(0., instance.uv_size.y / max(instance.size.y, 1.), angle == 0.));
     return output;
 }
 
@@ -321,6 +325,10 @@ fn zsprite_store(input: VertexOutput, color: vec4f, index: u32, z: i32) -> FragO
 // reach one through the signed manual compare (`shp_needs_manual_depth`).
 @fragment
 fn fs_main(input: VertexOutput) -> FragOutput {
+    return read_sprite(input);
+}
+
+fn read_sprite(input: VertexOutput) -> FragOutput {
     let index: u32 = textureLoad(source_indices, source_texel(input.uv), 0).r;
     let color = sampled_source_color(input.uv, index, input.source_palette);
     if (source_alpha_hidden(color.a)) {
@@ -335,6 +343,10 @@ fn fs_main(input: VertexOutput) -> FragOutput {
 
 @fragment
 fn fs_write(input: VertexOutput) -> FragOutput {
+    return write_sprite(input);
+}
+
+fn write_sprite(input: VertexOutput) -> FragOutput {
     let index: u32 = textureLoad(source_indices, source_texel(input.uv), 0).r;
     let color = sampled_source_color(input.uv, index, input.source_palette);
     if (source_alpha_hidden(color.a)) {

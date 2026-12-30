@@ -12,11 +12,15 @@ pub(super) struct Roof {
     size: [usize; 2],
     width: usize,
     depth: Vec<i16>,
+    pub(super) sun_rect: Option<[f32; 4]>,
 }
 
 impl Roof {
     pub(super) fn decode(image: &RgbaImage) -> Vec<Self> {
         let mut result = Vec::new();
+        if image.height() < 7 {
+            return result;
+        }
         for id in 0..image.width() {
             let pair = |row| {
                 let [a, b, c, d] = image.get_pixel(id, row).0;
@@ -52,7 +56,21 @@ impl Roof {
                     *p = (*p).max(d.round() as i16);
                 }
             }
+            // Project the column box, including the 10% inward AO
+            // tap plus edge bias. Always preserve the front patch.
+            let [px, py] = origin.map(|v| v as f32);
+            let [cx, cy] = pair(3).map(|v| v as f32 - 32768.);
+            let [u, v] = pair(5).map(|v| v as f32);
+            let z = pair(6)[0] as f32 + 2.;
+            let margin = 7. + 0.12 * u.max(v);
+            let sun_rect = (u > 0. && v > 0.).then_some([
+                px.min(cx) - margin,
+                py.min(cy * 0.5 - 0.8660254 * z) - margin,
+                (px + w as f32).max(cx + 2. * u) + margin,
+                (py + h as f32).max(cy * 0.5 + v) + margin,
+            ]);
             result.push(Self {
+                sun_rect,
                 origin,
                 size: [w, h],
                 width,
@@ -110,6 +128,7 @@ mod tests {
             origin: [-8, -4],
             size: [15, 7],
             width: 4,
+            sun_rect: None,
             depth: vec![74, 75, 33, 34, EMPTY, EMPTY, EMPTY, EMPTY],
         };
         assert_eq!(roof.front_bounds(), Some([-8., -4., 7., 3.]));

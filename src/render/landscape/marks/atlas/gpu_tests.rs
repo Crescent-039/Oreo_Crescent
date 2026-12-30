@@ -34,8 +34,8 @@ fn exact_page_seams_growth_reuse_and_reclamation() {
         min_filter: wgpu::FilterMode::Linear,
         ..Default::default()
     });
-    let sample = |atlas: &Atlas, probes: &[[f32; 4]]| {
-        let [ink, table] = atlas.views();
+    let sample_layer = |atlas: &Atlas, probes: &[[f32; 4]], extra: bool| {
+        let [ink, table] = if extra { atlas.detail() } else { atlas.views() };
         let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
             contents: bytemuck::cast_slice(probes),
@@ -87,6 +87,7 @@ fn exact_page_seams_growth_reuse_and_reclamation() {
             bytemuck::cast_slice(&read.slice(..).get_mapped_range().unwrap()).to_vec();
         result
     };
+    let sample = |atlas: &Atlas, pts: &[[f32; 4]]| sample_layer(atlas, pts, false);
     let probes = [
         [32., 32., 0., 0.],
         [8191.5, 8191.5, 0., 0.],
@@ -134,4 +135,67 @@ fn exact_page_seams_growth_reuse_and_reclamation() {
     assert!(atlas.flush(&mut h, &queue, 24140).1);
     assert_eq!(atlas.bytes(), 4);
     assert_eq!(sample(&atlas, &probes), [zero; 6]);
+    assert!(!atlas.has_basins());
+    // One row-sized batch per group of eight, plus a page table write.
+    h.decay(24200, 0);
+    let mut row = Vec::new();
+    for i in 0..64 {
+        let x = i * 64 + 6;
+        h.pixel(x, 7, [i as u8 + 1, 0, 0, 255]);
+        row.push([x as f32 + 0.5, 7.5, 0., 0.]);
+    }
+    assert_eq!(atlas.flush(&mut h, &queue, 24200), (9, true));
+    let sampled = sample(&atlas, &row);
+    for (i, value) in sampled.iter().enumerate() {
+        assert!((value[0] * 255. - (i + 1) as f32).abs() < 0.001);
+    }
+    // A clean page between two dirty ones is never overwritten.
+    for i in [2, 4] {
+        h.pixel(i * 64 + 6, 7, [0, 255, 0, 0]);
+    }
+    assert_eq!(atlas.flush(&mut h, &queue, 24201), (2, false));
+    let edited = sample(&atlas, &row);
+    assert_eq!(edited[3], sampled[3]);
+    assert_eq!(edited[4][1], 1.);
+    // The smaller plane is allocated independently and does not need
+    // a duplicate of the 64 base slots. A thermal-only change only
+    // updates that side. The original tread survives the timed blast.
+    assert!(atlas.has_basins());
+    let baseline = atlas.bytes();
+    assert_eq!(atlas.detail.budget.capacity, 0);
+    let extra = [[6.5, 7.5, 0., 0.], [70.5, 7.5, 0., 0.]];
+    h.touch(6, 7, [0, 255, 0, 0], [0, 255, 0, 0], 24204, false);
+    assert!(atlas.flush(&mut h, &queue, 24202).1);
+    assert_eq!(atlas.detail.budget.capacity, 16);
+    assert_eq!(
+        atlas.bytes(),
+        baseline + 16 * 4096 + atlas.detail.slots.entries.len() as u64 * 4
+    );
+    assert_eq!(sample_layer(&atlas, &extra, true), [[0., 1., 0., 0.], zero]);
+    h.decay(24204, 0);
+    assert!(!atlas.flush(&mut h, &queue, 24204).1);
+    assert_eq!(sample_layer(&atlas, &extra, true), [zero; 2]);
+    assert_eq!(sample(&atlas, &extra)[0], sampled[0]);
+    assert!(atlas.flush(&mut h, &queue, 24340).1);
+    assert_eq!(atlas.detail.budget.capacity, 0);
+    assert_eq!(sample_layer(&atlas, &extra, true), [zero; 2]);
+    assert_eq!(sample(&atlas, &extra)[1], sampled[1]);
+
+    // A rejected thirteenth coat cannot pin an empty detail page or
+    // prevent the original plane from returning all its slots.
+    let mut h = History::new([32, 32]);
+    let mut atlas = Atlas::new(&device, &mut h);
+    for t in 50..62 {
+        h.touch(3, 5, [0, 88, 0, 0], [0; 4], t, false);
+    }
+    atlas.flush(&mut h, &queue, 1);
+    assert!(h.finish.is_empty());
+    h.touch(3, 5, [0, 99, 0, 0], [12, 230, 0, 0], 5, false);
+    assert!(h.finish.is_empty() && h.film_dirty.is_empty());
+    atlas.flush(&mut h, &queue, 2);
+    h.decay(63, 0);
+    atlas.flush(&mut h, &queue, 63);
+    assert!(h.pages.is_empty() && h.finish.is_empty());
+    atlas.flush(&mut h, &queue, 249);
+    assert_eq!(atlas.bytes(), 4);
 }

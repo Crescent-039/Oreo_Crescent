@@ -18,7 +18,55 @@ fn section(at: Cell, overlay: u8) -> Result<([Cell; 3], u8, usize)> {
     Ok(([left, at, right], destroyed, 1 - across))
 }
 
+// A hostile unit may reach the firing position during the return trip.
+// Keep only the shooter's own observations, independent of enemy visibility.
+pub(super) struct Shooter {
+    id: u64,
+    previous: Option<(Cell, i32)>,
+}
+
+impl Shooter {
+    fn sample(&mut self, bridge: &mut Value, frame: u32, state: Option<(Cell, i32)>) -> Result<()> {
+        let Some((at, health)) = state else {
+            bridge["unavailableAt"] = json!(frame);
+            if let Some(([x, y], hp)) = self.previous {
+                bail!(
+                    "bridge shooter {} became unavailable at frame {frame}, last observed at [{x},{y}] with {hp} health",
+                    self.id
+                );
+            }
+            bail!("bridge shooter {} unavailable at frame {frame}", self.id);
+        };
+        if state != self.previous {
+            self.previous = state;
+            let entry = json!({"frame":frame,"cell":at,"health":health});
+            let history = bridge["shooterHistory"]
+                .as_array_mut()
+                .context("missing shooter history")?;
+            // A mod can move or regenerate every tick. Keep the start and
+            // the last changed state even when the observation list fills.
+            if history.len() == 32 {
+                history[31] = entry;
+                bridge["shooterHistoryTruncated"] = json!(true);
+            } else {
+                history.push(entry);
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Lab {
+    pub(super) fn observe_shooter(&mut self) -> Result<()> {
+        if let Some(id) = self.shooter.as_ref().map(|s| s.id) {
+            let state = self.active(id).ok().map(|e| (cell(e), e.health.current()));
+            if let Some(shooter) = self.shooter.as_mut() {
+                shooter.sample(&mut self.evidence["bridge"], self.room.frame, state)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn ground(&mut self, id: u64) -> Result<()> {
         let e = self.active(id)?;
         let sim = self.room.world.sim();
@@ -127,8 +175,13 @@ impl Lab {
             "the start and destination must be on opposite sides of this section"
         );
         self.evidence["bridge"] = json!({"section":points,"strength":strength,"shooter":gun,
-            "before":([initial;3]),"destroyedId":destroyed});
+            "before":([initial;3]),"destroyedId":destroyed,"shooterHistory":[]});
         self.stage = "crossIntact";
+        self.shooter = Some(Shooter {
+            id: gun,
+            previous: None,
+        });
+        self.observe_shooter()?;
         let intact = self.travel(id, to, "intact")?;
         ensure!(
             intact.iter().any(|c| points.contains(c)),
@@ -164,6 +217,7 @@ impl Lab {
             }
         }
         self.evidence["bridge"]["collapsedAt"] = json!(self.room.frame);
+        self.shooter = None;
         self.issue(json!({"op":"stop","actor":gun}))?;
         self.stage = "reroute";
         ensure!(
@@ -190,6 +244,42 @@ impl Lab {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn track_shooter_until_first_loss_without_repeating_unchanged_observations() -> Result<()> {
+        let mut a = Shooter {
+            id: 17,
+            previous: None,
+        };
+        let mut b = json!({"shooterHistory":[]});
+        for f in 1..=100 {
+            a.sample(&mut b, f, Some(([299, 246], 300)))?;
+        }
+        a.sample(&mut b, 101, Some(([300, 246], 250)))?;
+        a.sample(&mut b, 102, Some(([300, 246], 200)))?;
+        assert_eq!(b["shooterHistory"].as_array().unwrap().len(), 3);
+        assert!(a.sample(&mut b, 103, None).is_err());
+        assert_eq!(b["unavailableAt"], 103);
+        assert_eq!(b["shooterHistory"][2]["health"], 200);
+        Ok(())
+    }
+    #[test]
+    fn moving_shooter_keeps_bounded_history_and_the_latest_position() -> Result<()> {
+        let mut a = Shooter {
+            id: 8,
+            previous: None,
+        };
+        let mut b = json!({"shooterHistory":[]});
+        for f in 1..=80 {
+            a.sample(&mut b, f, Some(([f as u16, 246], 300)))?;
+        }
+        let history = b["shooterHistory"].as_array().unwrap();
+        assert_eq!(history.len(), 32);
+        assert_eq!(history[0]["frame"], 1);
+        assert_eq!(history[31]["cell"][0], 80);
+        assert_eq!(b["shooterHistoryTruncated"], true);
+        Ok(())
+    }
+
     #[test]
     fn bridge_admits_only_complete_undamaged_center_sections() -> Result<()> {
         assert_eq!(

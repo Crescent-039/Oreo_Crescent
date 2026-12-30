@@ -2337,21 +2337,23 @@ fn commit_entity(
                     rules,
                 );
             }
-            if matches!(fatal_category, EntityCategory::Unit | EntityCategory::Aircraft)
-                && let Some(mode) = overkill.and_then(|p| rules.general.overkill.vehicle(p))
-                && world.substrate.entities.get(target_id).is_some_and(|e| {
-                    (fatal_category == EntityCategory::Unit && e.is_voxel())
-                        || (rules.declares_models()
-                            && world.interner.object_type(e.type_ref(), rules)
-                                .is_some_and(|obj| rules.draws_declared_model(&obj.id)))
-                })
-            {
-                world.lifecycle_outputs.emit(crate::sim::world::LifecycleOutput::VoxelVehicleKilled {
-                    id: target_id,
-                    tick: world.session.binary_frame(),
-                    mode,
+            let breakup = overkill
+                .and_then(|p| rules.general.overkill.vehicle(p))
+                .filter(|_| {
+                    matches!(fatal_category, EntityCategory::Unit | EntityCategory::Aircraft)
+                        && world.substrate.entities.get(target_id).is_some_and(|e| {
+                            (fatal_category == EntityCategory::Unit && e.is_voxel())
+                                || (rules.declares_models()
+                                    && world.interner.object_type(e.type_ref(), rules)
+                                        .is_some_and(|obj| rules.draws_declared_model(&obj.id)))
+                        })
                 });
-            }
+            observation::destroyed(
+                world.substrate.entities.get(target_id), fatal_category,
+                world.map.resolved_terrain.as_ref(), world.session.binary_frame(),
+                breakup,
+                &mut world.surface_impacts, &mut world.lifecycle_outputs,
+            );
             let mut nested = handle_death(
                 world,
                 run,
@@ -3793,10 +3795,10 @@ fn emit_detonation_receivers<'r>(
 ) -> (Option<AreaDamageContinuation<'r>>, bool) {
     let (impact_rx, impact_ry, ..) = projectile_impact_cell(detonation.impact);
 
-    if run.effects().observing_events() {
-        let cell = [impact_rx, impact_ry];
-        observation::detonated(&world.interner, run.effects(), rules, detonation, cell);
-    }
+    observation::impact(
+        &world.interner, &mut world.surface_impacts, run.effects(), rules,
+        detonation, [impact_rx, impact_ry],
+    );
 
     // Named location: `BulletClass::Detonate @ 0x004690b0`. Radiation is
     // outside and before the exclusive special-effect chain.
