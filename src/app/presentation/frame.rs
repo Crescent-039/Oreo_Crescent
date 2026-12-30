@@ -358,6 +358,7 @@ struct Answers {
     is_falling_down: bool,
     is_warped_out: bool,
     is_warping_in: bool,
+    chrono_phase: Option<f32>,
     construction_stage_value: i32,
     /// `None` but for a Structure, whose query it is.
     building_construction_control: Option<[i32; 3]>,
@@ -382,6 +383,7 @@ impl Answers {
         entity: &GameEntity,
         unit_death_counter: crate::sim::animation::UnitDeathCounter,
         stage: crate::sim::StageClass,
+        binary_frame: u32,
     ) -> Self {
         Self {
             is_fully_deployed: entity.is_fully_deployed(),
@@ -391,6 +393,7 @@ impl Answers {
             is_falling_down: entity.is_falling_down(),
             is_warped_out: entity.is_warped_out(),
             is_warping_in: entity.is_warping_in(),
+            chrono_phase: entity.chrono_fold_phase(binary_frame),
             construction_stage_value: stage.value(),
             building_construction_control: entity.built_construction_control(),
             building_up: entity.building_up(),
@@ -853,7 +856,12 @@ impl ObjectRecord {
             at.binary_frame,
             at.high_terrain,
         );
-        let answers = Answers::of(entity, hot.unit_death_counter(), hot.stage());
+        let answers = Answers::of(
+            entity,
+            hot.unit_death_counter(),
+            hot.stage(),
+            at.binary_frame,
+        );
         // `object_location` on the live map, which placing, the HUD and the
         // radar all read.
         let location =
@@ -1048,6 +1056,10 @@ impl ObjectRecord {
 
     pub(crate) fn is_warped_out(&self) -> bool {
         self.answers.is_warped_out
+    }
+
+    pub(crate) fn chrono_phase(&self) -> Option<f32> {
+        self.answers.chrono_phase
     }
 
     pub(crate) fn is_warping_in(&self) -> bool {

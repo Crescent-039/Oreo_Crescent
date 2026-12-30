@@ -718,6 +718,40 @@ pub(crate) fn render_terrain_lighting_probe(
 
 #[test]
 #[ignore = "requires a wgpu adapter"]
+fn chrono_phase_gpu_rebuilds_the_same_live_voxel_and_shp_silhouette() {
+    use super::draw_state::FX_CHRONO_PHASE;
+
+    let gpu = Gpu::new();
+    let phase = |shader: Shader, step: u32| {
+        let mut layer = Layer::solid(shader, RED, -24.0);
+        layer.hole(3, 4);
+        layer.instance.zshape_origin = [0.0, SIDE as f32];
+        layer.instance.draw_state.fx_params[2] = SIDE as f32 * 0.5;
+        layer.instance.draw_state.fx_flags = FX_CHRONO_PHASE | (step << 16) | (10 << 28);
+        gpu.render(&[layer])
+    };
+    let side = SIDE as usize;
+    let voxels = phase(Shader::Voxel, 2048u32);
+    let image = phase(Shader::SpriteRead, 2048u32);
+    for (v, s) in voxels.iter().zip(&image) {
+        assert!(
+            v.iter().zip(s).all(|(x, y)| x.abs_diff(*y) <= 1),
+            "{v:?} {s:?}"
+        );
+    }
+    // The original hull colour has reached the tracks. The roof is still a hologram.
+    // A bright blue-white front follows the actual silhouette's cutouts.
+    assert!(image[..side].iter().all(|p| p[0] < 80), "{image:?}");
+    assert!(image[(side - 1) * side..].iter().all(|p| p == &RED));
+    assert!(image.iter().any(|p| p[1] > 130 && p[2] > 160), "{image:?}");
+    assert_eq!(image[4 * side + 3], [0, 0, 0, 255]);
+    let settled = |pixels: &[[u8; 4]]| pixels.iter().filter(|p| **p == RED).count();
+    let later = phase(Shader::Voxel, 3072u32);
+    assert!(settled(&later) > settled(&voxels));
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter"]
 fn vxl_surface_resolves_palette_colours_and_respects_normals() {
     let gpu = Gpu::new();
     let mut layer = Layer::solid(Shader::Voxel, RED, -24.0);

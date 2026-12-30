@@ -629,6 +629,12 @@ pub(crate) fn shp_visitor<'a>(
         let Some(draw_decision) = admission else {
             return;
         };
+        let (draw_decision, phase) = super::units::chrono_phase::resolve(
+            entity,
+            sim.session().binary_frame(),
+            observer,
+            draw_decision,
+        );
         // A carried cargo is no Display member: it takes the policy its parent
         // would ([`NativeDisplayOrder::object_draw`]).
         let parent = match carrier {
@@ -1419,6 +1425,9 @@ pub(crate) fn shp_visitor<'a>(
             }
             if let Some(frame) = entity.local_look().model_frame {
                 super::model_frame::apply(frame, [sx, sy], &mut pieces, |p| &mut p.instance);
+            }
+            if let Some(phase) = phase {
+                phase.apply(&mut pieces, sx);
             }
             match (&mut draw, parent) {
                 (ShpDraw::Member(objects), Some(parent)) => {
