@@ -293,10 +293,18 @@ fn zsprite_store(input: VertexOutput, color: vec4f, index: u32, z: i32) -> FragO
 
     var output: FragOutput;
     output.color = apply_fx(
-        vec4f(resolve_palette(color.rgb, input.tint, opaque_palette(input.palette_light, color.a * input.alpha, input.fx_flags), index, tactical_a_at(input.position.xy)), color.a * input.alpha),
+        vec4f(resolve_palette(color.rgb, input.tint, opaque_palette(input.palette_light, color.a * input.alpha, chrono_palette_flags(input.fx_flags)), index, tactical_a_at(input.position.xy)), color.a * input.alpha),
         input.fx_flags,
         input.fx_params,
     );
+    if (input.fx_flags & FX_CHRONO_PHASE) != 0u {
+        // The mobile builder puts the actor rect in the otherwise free
+        // zshape origin, or reuses the real composite blit rectangle.
+        let shape = (input.z_gradient & 0x8b00u) != 0u;
+        let bounds = select(input.zshape_origin, input.rect.yw, shape);
+        output.color = chrono_phase_color(output.color, input.fx_flags,
+            input.world_pos, input.fx_params.z, bounds);
+    }
     output.depth = frag_depth;
     if (camera.pad1 > 0.5) {
         output.color = debug_depth_color(frag_depth);

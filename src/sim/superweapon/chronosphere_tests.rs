@@ -893,3 +893,105 @@ fn chrono_warp_predicts_a_negative_coordinate_by_its_floor_cell() {
         );
     }
 }
+
+#[test]
+fn chrono_fold_only_rebuilds_transported_bodies_at_their_own_positions() {
+    use crate::sim::world::SimSoundEvent;
+    for ares in [false, true] {
+        let (mut rules, mut sim, owner, _) = edge_playfield_world(ares, &[]);
+        assert!(!rules.general.chrono_fold);
+        let normal_hash = rules.simulation_config_hash();
+        rules.general.chrono_fold = true;
+        rules.general.chrono_delay = 25;
+        assert_ne!(normal_hash, rules.simulation_config_hash());
+        let source = (30, 30);
+        let target = (36, 24);
+        let tanks = [(29, 29), source, (31, 29), (29, 31), (31, 31)]
+            .map(|at| spawn(&mut sim, &rules, "MTNK", "Americans", at));
+        let outside = spawn(&mut sim, &rules, "MTNK", "Americans", (33, 33));
+        let phase = |sim: &Simulation, id| {
+            sim.substrate
+                .entities
+                .get(id)
+                .unwrap()
+                .chrono_fold_phase(sim.session.binary_frame())
+        };
+        charge_chronosphere(&mut sim, owner);
+        click(&mut sim, &rules, owner, "ChronoSphereSpecial", source);
+        assert!(
+            sim.sound_events().iter().any(|event| {
+                matches!(
+                    event,
+                    SimSoundEvent::ChronoFold {
+                        owner: issuer,
+                        source: [7808, 7808, 0],
+                        destination: None,
+                    } if *issuer == owner
+                )
+            }),
+            "first point, ares={ares}"
+        );
+        for _ in 0..18 {
+            step(&mut sim, &rules);
+            assert_eq!(phase(&sim, tanks[1]), None);
+            assert_eq!(cell(&sim, tanks[1]), source);
+        }
+        click(&mut sim, &rules, owner, "ChronoWarpSpecial", target);
+        assert!(
+            sim.sound_events().iter().any(|event| {
+                matches!(
+                    event,
+                    SimSoundEvent::ChronoFold {
+                        owner: issuer,
+                        source: [7808, 7808, 0],
+                        destination: Some([9344, 6272, 0]),
+                    } if *issuer == owner
+                )
+            }),
+            "second point, ares={ares}"
+        );
+        let mut samples = [0; 5];
+        let mut first_lit = [None; 5];
+        let mut last_lit = [0; 5];
+        let mut phase_before = [0.0; 5];
+        let mut first_hidden = None;
+        for age in 0..42 {
+            if phase(&sim, tanks[1]) == Some(0.0) {
+                first_hidden.get_or_insert(age);
+            }
+            for (i, &tank) in tanks.iter().enumerate() {
+                let (x, _) = cell(&sim, tank);
+                if x >= 35
+                    && let Some(p) = phase(&sim, tank)
+                {
+                    assert!(p >= phase_before[i], "phase went backwards at {age}");
+                    phase_before[i] = p;
+                    if p > 0.0 && p < 1.0 {
+                        first_lit[i].get_or_insert(age);
+                        last_lit[i] = age;
+                        samples[i] += 1;
+                    }
+                }
+            }
+            assert_eq!(phase(&sim, outside), None);
+            step(&mut sim, &rules);
+        }
+        assert!(
+            matches!(first_hidden, Some(3..=7)),
+            "lift: {first_hidden:?}"
+        );
+        assert!(
+            samples.iter().all(|n| *n >= 14),
+            "materialization: {samples:?}"
+        );
+        // Five independent bodies are not exposed by a single screen wipe.
+        assert_ne!(first_lit.iter().min(), first_lit.iter().max());
+        assert_ne!(last_lit.iter().min(), last_lit.iter().max());
+        assert_eq!(
+            tanks.map(|id| cell(&sim, id)),
+            [(35, 23), target, (37, 23), (35, 25), (37, 25)]
+        );
+        assert!(tanks.iter().all(|id| phase(&sim, *id).is_none()));
+        assert_eq!(cell(&sim, outside), (33, 33));
+    }
+}
