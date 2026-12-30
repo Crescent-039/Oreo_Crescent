@@ -57,6 +57,9 @@ const SHOWN_NAMES: [&str; 1] = ["MOUSE.SHA"];
 pub fn only_shown(key: &str) -> bool {
     let name = key.rsplit('/').next().unwrap_or(key);
     SHOWN_NAMES.contains(&name)
+        // Client-only art. Keep arbitrary JSON, WGSL and included gameplay files compared.
+        || key == "BATTLEFX.JSON"
+        || (!key.contains('/') && name.ends_with(".FX.WGSL"))
         || name
             .rsplit_once('.')
             .is_some_and(|(_, kind)| SHOWN_KINDS.contains(&kind))

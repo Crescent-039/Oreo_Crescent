@@ -1,0 +1,340 @@
+//! A match owns one set of client-only effects. The authoritative simulation
+//! never loads these files, receives their handles or advances their clocks.
+mod bindings;
+mod frame;
+
+use crate::assets::asset_manager::AssetManager;
+use crate::render::{
+    battle_fx::{Plan, Renderer},
+    visual_probe::Coverage,
+};
+use crate::rules::ruleset::RuleSet;
+use crate::sim::{intern::InternedId, world::Simulation};
+use anyhow::{Context, Result, ensure};
+use oreo_fx::{Book, Command, Event, Lost, MANIFEST, MAX_DOCUMENT, MAX_LIVE};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+type Point = [i32; 3];
+type Handle = (usize, u32);
+
+#[derive(Clone, Copy, Debug)]
+struct Follow {
+    id: u64,
+    generation: i32,
+    projectile: bool,
+}
+#[derive(Clone, Copy, Debug, Default)]
+struct Pin {
+    xyz: Point,
+    object: Option<Follow>,
+}
+impl Pin {
+    fn at(xyz: Point) -> Self {
+        Self { xyz, object: None }
+    }
+    fn refresh(&mut self, view: &View<'_>, shield: bool) -> bool {
+        let Some(key) = self.object else {
+            return true;
+        };
+        let Some(v) = view
+            .sim
+            .fx_anchor(view.rules, key.id, view.viewer, view.all)
+        else {
+            return false;
+        };
+        if key.generation != v.generation
+            || key.projectile != v.projectile
+            || (shield && !v.protected)
+        {
+            return false;
+        }
+        self.xyz = v.position;
+        true
+    }
+}
+
+#[derive(Clone, Copy)]
+struct View<'a> {
+    sim: &'a Simulation,
+    rules: &'a RuleSet,
+    viewer: Option<InternedId>,
+    all: bool,
+}
+impl View<'_> {
+    fn sees(&self, point: Point) -> bool {
+        self.sim.fx_visible(point, self.viewer, self.all)
+    }
+    fn follow(&self, id: u64) -> Option<Pin> {
+        let a = self.sim.fx_anchor(self.rules, id, self.viewer, self.all)?;
+        Some(Pin {
+            xyz: a.position,
+            object: Some(Follow {
+                id,
+                generation: a.generation,
+                projectile: a.projectile,
+            }),
+        })
+    }
+    fn location(&self, cell: Option<[u16; 2]>, wp: Option<u16>) -> Option<Pin> {
+        let cell = if let Some(w) = wp {
+            let (x, y) = self.sim.session().waypoint_cell(w.into())?;
+            [u16::try_from(x).ok()?, u16::try_from(y).ok()?]
+        } else {
+            cell?
+        };
+        let xyz = self.sim.fx_cell(cell)?;
+        self.sees(xyz).then_some(Pin::at(xyz))
+    }
+}
+
+#[derive(Clone)]
+struct Cast {
+    name: String,
+    event: Event,
+    handle: Option<Handle>,
+    origin: Pin,
+    target: Option<Pin>,
+    start: u64,
+    seed: u32,
+    serial: u64,
+    duration: u32,
+    radius: f32,
+    strength: f32,
+    parameters: [f32; 8],
+    stop: Option<(u64, u32)>,
+}
+impl Cast {
+    fn subject(&self) -> Option<u64> {
+        self.target
+            .and_then(|p| p.object)
+            .or(self.origin.object)
+            .map(|o| o.id)
+    }
+    fn alpha(&self, now: u64) -> f32 {
+        match self.stop {
+            None => 1.0,
+            Some((_, 0)) => 0.0,
+            Some((time, span)) => (1.0 - now.saturating_sub(time) as f32 / span as f32).max(0.0),
+        }
+    }
+    fn tick(&mut self, now: u64, book: &Book, view: &View<'_>) -> bool {
+        let Some(e) = book.manifest.effects.get(&self.name) else {
+            return false;
+        };
+        if self.alpha(now) <= 0.0
+            || (e.cycles > 0
+                && now.saturating_sub(self.start) >= u64::from(self.duration) * u64::from(e.cycles))
+        {
+            return false;
+        }
+        let origin = self.origin.refresh(view, false);
+        let target = self
+            .target
+            .as_mut()
+            .is_none_or(|p| p.refresh(view, self.event == Event::Shield));
+        if !origin || !target {
+            if e.on_lost == Lost::Stop || now < self.start {
+                return false;
+            }
+            self.origin.object = None;
+            if let Some(p) = &mut self.target {
+                p.object = None;
+            }
+            if e.on_lost == Lost::Fade || e.cycles == 0 {
+                self.stop.get_or_insert((now, 8));
+            }
+        }
+        true
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct BattleFx {
+    checked: bool,
+    now: u64,
+    quality: u8,
+    trace: bool,
+    watch: bool,
+    recheck: u64,
+    last_hash: String,
+    revision: u32,
+    started: u32,
+    book: Option<Arc<Book>>,
+    pending: Option<Arc<Book>>,
+    renderer: Option<Renderer>,
+    failed: bool,
+    pub(crate) coverage: RefCell<Option<Coverage>>,
+    missing_coverage: Cell<u32>,
+    next: u64,
+    casts: Vec<Cast>,
+    projectiles: BTreeSet<u64>,
+    commands: Vec<(usize, serde_json::Value)>,
+    plan: Plan,
+    dropped: u64,
+    rejected: u64,
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    terrain: Option<wgpu::TextureView>,
+}
+
+fn read(assets: &AssetManager, bytes: &[u8]) -> Result<Book> {
+    oreo_fx::load(bytes, |file, max| {
+        assets
+            .read_mod_file_bounded(file, max)?
+            .with_context(|| format!("missing {file} in selected mod"))
+    })
+}
+
+impl BattleFx {
+    fn load(&mut self, assets: Option<&AssetManager>, online: bool) {
+        if self.checked && (!self.watch || online || self.now < self.recheck) {
+            return;
+        }
+        if !self.checked {
+            self.checked = true;
+            if cfg!(target_arch = "wasm32") {
+                return;
+            }
+            self.quality = match std::env::var("OREO_FX_QUALITY").as_deref() {
+                Ok("off") => return,
+                Ok("low") => 0,
+                Ok("medium") => 1,
+                _ => 2,
+            };
+            self.watch = !online && std::env::var("OREO_FX_WATCH").as_deref() == Ok("1");
+            self.trace = std::env::var("OREO_FX_TRACE").as_deref() == Ok("1");
+        }
+        self.recheck = self.now.saturating_add(15);
+        let Some(assets) = assets else {
+            return;
+        };
+        let result = (|| -> Result<()> {
+            let Some(raw) = assets.read_mod_file_bounded(MANIFEST, MAX_DOCUMENT)? else {
+                return Ok(());
+            };
+            let mut stamp = crate::util::sha256::sha256_hex(&raw);
+            if self.watch {
+                if let Some(book) = &self.book {
+                    for (file, _) in book.files.iter().filter(|(k, _)| k.as_str() != MANIFEST) {
+                        let max = if file.to_ascii_lowercase().ends_with(".png") {
+                            oreo_fx::MAX_TEXTURE
+                        } else {
+                            oreo_fx::MAX_SHADER
+                        };
+                        if let Some(b) = assets.read_mod_file_bounded(file, max)? {
+                            stamp.push_str(&crate::util::sha256::sha256_hex(&b));
+                        }
+                    }
+                }
+                if stamp == self.last_hash {
+                    return Ok(());
+                }
+            }
+            let mut full = stamp;
+            let initial = self.book.is_none();
+            if !initial {
+                self.last_hash = full.clone();
+            }
+            let book = Arc::new(read(assets, &raw)?);
+            if initial && self.watch {
+                for file in book.files.keys().filter(|k| k.as_str() != MANIFEST) {
+                    let max = if file.to_ascii_lowercase().ends_with(".png") {
+                        oreo_fx::MAX_TEXTURE
+                    } else {
+                        oreo_fx::MAX_SHADER
+                    };
+                    if let Some(b) = assets.read_mod_file_bounded(file, max)? {
+                        full.push_str(&crate::util::sha256::sha256_hex(&b));
+                    }
+                }
+            }
+            self.last_hash = full;
+            if self.book.is_some() {
+                // Commit the replacement only after wgpu accepts all pipelines.
+                self.pending = Some(book);
+            } else {
+                self.activate(book);
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            self.warn(&format!("manifest rejected: {e:#}"));
+        }
+    }
+
+    fn activate(&mut self, book: Arc<Book>) {
+        self.revision += 1;
+        self.failed = false;
+        log::info!(
+            "BattleFX ready revision={} materials={} effects={} quality={} watch={}",
+            self.revision,
+            book.manifest.materials.len(),
+            book.manifest.effects.len(),
+            self.quality,
+            self.watch
+        );
+        self.casts
+            .retain(|c| book.manifest.effects.contains_key(&c.name));
+        self.projectiles.clear();
+        self.book = Some(book);
+    }
+
+    fn warn(&mut self, why: &str) {
+        self.rejected += 1;
+        if self.rejected.is_power_of_two() || self.trace {
+            log::warn!("BattleFX rejected {}: {why}", self.rejected);
+        }
+    }
+
+    pub fn enqueue(&mut self, plugin: usize, commands: Vec<serde_json::Value>) {
+        if self.checked && self.book.is_none() {
+            return;
+        }
+        let n = commands
+            .len()
+            .min(256usize.saturating_sub(self.commands.len()));
+        self.dropped += (commands.len() - n) as u64;
+        self.commands
+            .extend(commands.into_iter().take(n).map(|c| (plugin, c)));
+    }
+
+    fn push(&mut self, book: &Book, mut c: Cast) {
+        if c.event == Event::Shield && c.subject().is_some() {
+            self.casts.retain(|v| {
+                !(v.event == c.event && v.subject() == c.subject() && v.name == c.name)
+            });
+        }
+        if self.casts.len() >= MAX_LIVE {
+            self.dropped += 1;
+            let priority = |x: &Cast| book.manifest.effects[&x.name].priority;
+            let Some((index, _)) = self
+                .casts
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| priority(v) < priority(&c))
+                .min_by_key(|(_, v)| (priority(v), v.serial))
+            else {
+                return;
+            };
+            self.casts.remove(index);
+        }
+        self.next += 1;
+        c.serial = self.next;
+        if self.trace {
+            log::info!(
+                "BattleFX cast={} tick={} trigger={:?} effect={} subject={:?} start={} duration={}",
+                c.serial,
+                self.now,
+                c.event,
+                c.name,
+                c.subject(),
+                c.start,
+                c.duration
+            );
+        }
+        self.casts.push(c);
+    }
+}

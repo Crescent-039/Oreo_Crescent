@@ -674,6 +674,8 @@ impl Simulation {
                 );
                 if let Some(warp) = self.substrate.chrono_warp_mut(id) {
                     warp.set_state(6);
+                    self.sound_events
+                        .emit(crate::sim::world::SimSoundEvent::TransportArrival { subject: id });
                 }
             }
             7 => {

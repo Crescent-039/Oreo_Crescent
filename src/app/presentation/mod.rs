@@ -7,6 +7,7 @@ pub(crate) mod ares_tactical_text;
 pub(crate) mod beacon_labels;
 pub(crate) mod build_text;
 pub(crate) mod building_anim;
+pub(crate) mod battle_fx;
 pub(crate) mod chrono_fold;
 pub(crate) mod combat_lights;
 pub(crate) mod control_links;

@@ -3551,6 +3551,23 @@ fn finish_simulation_frame(
                 &resources.rules,
                 local_owner_name.as_deref(),
             );
+            if tick_result.frame_committed {
+                state.match_state.match_presentation.battle_fx.observe(
+                    sim,
+                    &resources.rules,
+                    state.process_assets.manager(),
+                    &frame_sound_events,
+                    &surface_impacts,
+                    &output.fire_events,
+                    local_owner_name.as_deref(),
+                    super::super_selection::chrono_warp_selected(
+                        state.match_state.input.targeting_mode.as_ref(),
+                        &resources.rules,
+                    ),
+                    state.match_state.sandbox_full_visibility,
+                    state.match_state.live_network.is_some(),
+                );
+            }
             if resources.rules.general.chrono_fold && tick_result.frame_committed {
                 state.match_state.match_presentation.chrono_fold.observe(
                     sim,

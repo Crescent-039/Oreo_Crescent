@@ -193,12 +193,12 @@ fn create_chrono_anim(
     [x, y, z]: [i32; 3],
 ) {
     Simulation::release_super_anim(&mut *substrate, &mut *super_weapons, owner, sw_type);
+    sounds.emit(SimSoundEvent::ChronoFold {
+        owner,
+        source: [x, y, z.wrapping_sub(CHRONO_ANIM_Z_LIFT)],
+        destination: None,
+    });
     if rules.general.chrono_fold {
-        sounds.emit(SimSoundEvent::ChronoFold {
-            owner,
-            source: [x, y, z.wrapping_sub(CHRONO_ANIM_Z_LIFT)],
-            destination: None,
-        });
         return;
     }
     let coords = [x, y, z.wrapping_add(CHRONO_ANIM_Z_LIFT)];
@@ -359,13 +359,12 @@ pub(super) fn launch_warp(
     let [dx, dy, dz] = deck_coords(sim.map.resolved_terrain.as_ref(), target);
     let [sx, sy, sz] = deck_coords(sim.map.resolved_terrain.as_ref(), source);
     Simulation::release_super_anim(&mut sim.substrate, &mut sim.super_weapons, owner, sw_type);
-    if rules.general.chrono_fold {
-        sim.sound_events.emit(SimSoundEvent::ChronoFold {
-            owner,
-            source: [sx, sy, sz],
-            destination: Some([dx, dy, dz]),
-        });
-    } else {
+    sim.sound_events.emit(SimSoundEvent::ChronoFold {
+        owner,
+        source: [sx, sy, sz],
+        destination: Some([dx, dy, dz]),
+    });
+    if !rules.general.chrono_fold {
         super::spawn_super_anim(
             sim.object_placement_scope_depth(),
             &mut sim.substrate,
@@ -867,13 +866,13 @@ pub(super) fn ares_launch_source(
     if let Some(instance) = super_weapons.instance_mut(&owner, &sw_type) {
         instance.chrono_cell = cell;
     }
+    sounds.emit(SimSoundEvent::ChronoFold {
+        owner,
+        source: deck_coords(resolved_terrain.as_ref(), cell),
+        destination: None,
+    });
     if rules.general.chrono_fold {
         Simulation::release_super_anim(substrate, super_weapons, owner, sw_type);
-        sounds.emit(SimSoundEvent::ChronoFold {
-            owner,
-            source: deck_coords(resolved_terrain.as_ref(), cell),
-            destination: None,
-        });
         return;
     }
     let presentation = &sw.presentation;
@@ -1030,13 +1029,12 @@ pub(super) fn ares_launch_warp(
         }
     }
     Simulation::release_super_anim(&mut sim.substrate, &mut sim.super_weapons, owner, sw_type);
-    if rules.general.chrono_fold {
-        sim.sound_events.emit(SimSoundEvent::ChronoFold {
-            owner,
-            source: deck_coords(sim.map.resolved_terrain.as_ref(), source),
-            destination: Some(deck_coords(sim.map.resolved_terrain.as_ref(), target)),
-        });
-    } else {
+    sim.sound_events.emit(SimSoundEvent::ChronoFold {
+        owner,
+        source: deck_coords(sim.map.resolved_terrain.as_ref(), source),
+        destination: Some(deck_coords(sim.map.resolved_terrain.as_ref(), target)),
+    });
+    if !rules.general.chrono_fold {
         let height = source_sw.presentation.height;
         let blasts = [
             (

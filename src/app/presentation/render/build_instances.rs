@@ -394,7 +394,8 @@ pub(super) fn build_world_instances(
     let mut planned_objects = super::draw_plan_lowering::PlannedObjects::default();
     planned_objects.collect_shatter_poses = breakup;
     planned_objects.collect_glb_poses = config.game_config().is_none_or(|c| c.graphics.glb_breakup);
-    planned_objects.collect_visual_owners = visual.is_some();
+    planned_objects.collect_visual_owners =
+        visual.is_some() || match_state.match_presentation.battle_fx.tracks_owners();
     let mut bodies = Vec::new();
     instances::build_overlay_instances(
         config,

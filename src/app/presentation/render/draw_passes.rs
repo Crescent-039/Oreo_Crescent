@@ -1073,12 +1073,37 @@ pub(super) fn dispatch_draw_passes(
     // Ground keeps the simulation's partial signed-key sort; other layers
     // retain submission order. Texture bindings never reorder parent slots.
     drop(pass);
+    {
+        let p = &mut match_state.match_presentation;
+        let config = p.lighting.saved_config();
+        let tint = [config.red, config.green, config.blue].map(|c| c * config.ambient);
+        p.battle_fx.prepare(
+            renderer,
+            encoder,
+            view.texture(),
+            tactical,
+            p.shroud_buffer.as_ref(),
+            p.tile_atlas.as_ref(),
+            tint,
+        );
+        p.battle_fx.draw(
+            encoder,
+            view.texture(),
+            &world_depth,
+            tactical,
+            oreo_fx::Stage::Ground,
+            p.shroud_buffer.as_ref(),
+            None,
+        );
+    }
     timing.phase(encoder, GpuPhase::Objects);
     renderer
         .terrain_draw_renderer
         .note_external_passes(encoder, 1);
     for layer in 0..=3 {
-        let phase = if layer == 2 && let Some(leaves) = &foliage {
+        let phase = if layer == 2
+            && let Some(leaves) = &foliage
+        {
             merge_passes::ObjectDrawPhase::Woodland(leaves)
         } else {
             merge_passes::ObjectDrawPhase::Display
@@ -1184,6 +1209,26 @@ pub(super) fn dispatch_draw_passes(
         Some(&mut renderer.combat_light_renderer),
     );
 
+    let coverage = super::visual_owners::coverage(
+        renderer,
+        &match_state.sim_runtime,
+        &match_state.match_presentation,
+        &pose_cache,
+        encoder,
+        &world_depth,
+        tactical,
+        data.object_layers,
+        foliage.as_ref(),
+    );
+    match_state.match_presentation.battle_fx.draw(
+        encoder,
+        view.texture(),
+        &world_depth,
+        tactical,
+        oreo_fx::Stage::Body,
+        match_state.match_presentation.shroud_buffer.as_ref(),
+        coverage.as_ref(),
+    );
     if let Some(probe) = visual.as_deref_mut()
         && probe.valid(view.texture())
     {
@@ -1521,7 +1566,18 @@ pub(super) fn dispatch_draw_passes(
         );
     }
     timing.phase(encoder, GpuPhase::Other);
+    // After the scene's lighting, before tactical extras, selection and HUD.
+    match_state.match_presentation.battle_fx.draw(
+        encoder,
+        view.texture(),
+        &world_depth,
+        tactical,
+        oreo_fx::Stage::World,
+        match_state.match_presentation.shroud_buffer.as_ref(),
+        coverage.as_ref(),
+    );
     if let Some(probe) = visual.as_deref_mut() {
+        probe.geometry["battleFX"] = match_state.match_presentation.battle_fx.diagnostic();
         probe.scene(renderer.gpu.device(), encoder, "lit", view.texture());
     }
 

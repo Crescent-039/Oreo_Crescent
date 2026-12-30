@@ -31,6 +31,8 @@ fn parameter(method: &str, k: &str, marked: bool) -> Value {
         ("UI.onUpdate", "period") => "integer",
         ("UI.onChange", "binding") => "string",
         ("UI.voice", "file") => "string",
+        ("FX.stop", "fade") => "integer",
+        (_, "options") if ns == "FX" => "table",
         ("UI.scene", "shot") | ("UI.callouts", "list") | ("UI.ground", "list") => "table",
         ("UI.bind", "binding")
         | ("State.set", "v")
@@ -81,6 +83,8 @@ fn parameter(method: &str, k: &str, marked: bool) -> Value {
             p["see"] = json!("eventSelectors");
             Some(json!({}))
         }
+        ("FX.stop", "fade") => Some(json!(0)),
+        (_, "options") if ns == "FX" => Some(json!({})),
         ("Mode.join", "team") => {
             p["defaultFrom"] = json!("vera.get(owner,'Index') + 1");
             Some(Value::Null)
@@ -260,6 +264,8 @@ pub(super) fn returns(method: &str) -> &'static [&'static str] {
         "Plugin.data" | "Plugin.dataAt" | "State.get" => &["value|nil"],
         "UI.create" => &["string"],
         "UI.send" => &["intent"],
+        "FX.signal" | "FX.spawn" => &["integer"],
+        "FX.update" | "FX.stop" => &[],
         "AI.startMany" | "AI.stopMany" | "Attributes.get" | "Attributes.base"
         | "Attributes.add" | "Attributes.set" | "Attributes.modify" | "Resources.get"
         | "Resources.add" | "Effect.count" | "Effect.dispel" | "Mode.score" | "Mode.team"
@@ -425,6 +431,13 @@ pub(super) fn details(db: &mut Value) {
             "UI.send",
             "Return the intent from a UI callback. The simulation validates the command again.",
         ),
+        (
+            "FX.spawn",
+            "Start an effect at a visible position, cell, waypoint or follow ID in an observer or callback. Returns a HUD-local handle. See fx.describe.",
+        ),
+        ("FX.update", "Change the position, target, strength or named parameters of this HUD's effect."),
+        ("FX.stop", "Cancel all branches of a local handle. Optional fade is in match ticks."),
+        ("FX.signal", "Trigger manifest signal bindings by name. Returns one handle for the group."),
         (
             "UI.onChange",
             "Observe up to 24 distinct HUD bindings in registration order. Called on first sample and changes. Presentation only, cannot send commands.",

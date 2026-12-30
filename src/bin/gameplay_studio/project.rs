@@ -379,7 +379,7 @@ impl Workspace {
                                 | "mpr"
                                 | "yrm"
                                 | "wgsl"
-                        ),
+                        ) || name.eq_ignore_ascii_case(oreo_fx::MANIFEST),
                         "不支持的资源扩展名 {name}"
                     );
                     names.insert(PathBuf::from(name));

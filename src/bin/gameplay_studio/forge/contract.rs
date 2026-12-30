@@ -50,7 +50,7 @@ fn sdk_metadata(db: &mut Value) {
     for (name, args) in db["signatures"].as_object_mut().unwrap() {
         let (ns, member) = name.split_once('.').unwrap();
         let phase = match (ns, member) {
-            ("UI", _) => "presentation",
+            ("UI" | "FX", _) => "presentation",
             ("Commands", "register")
             | ("Entity", "define")
             | ("AI", "register")
@@ -114,7 +114,7 @@ fn sdk_metadata(db: &mut Value) {
         );
         let access = if lazy {
             "read-or-initialize"
-        } else if ns == "UI" {
+        } else if matches!(ns, "UI" | "FX") {
             "local"
         } else if read || name == "Mode.score" {
             "read"
@@ -123,7 +123,7 @@ fn sdk_metadata(db: &mut Value) {
         };
         let typed = calls::parameters(name, args.as_array().unwrap());
         *args = json!({"params":typed,"signature":args,"phase":phase,"access":access,
-            "deterministic":ns!="UI","requires":(ns=="Mode").then_some("data.mode"),"mayInitializeState":lazy,
+            "deterministic":!matches!(ns,"UI"|"FX"),"requires":(ns=="Mode").then_some("data.mode"),"mayInitializeState":lazy,
             "returns":calls::returns(name)});
     }
     calls::details(db);

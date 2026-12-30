@@ -213,6 +213,15 @@ pub(crate) fn launch(
                 InvulnKind::ForceShield,
                 rules.ares(),
             );
+            if super::invulnerability::confirmed_protection(
+                building, frame, InvulnKind::ForceShield,
+            ) {
+                sounds.emit(SimSoundEvent::ShieldApplied {
+                    sw_type,
+                    center: deck,
+                    subject: ids[index],
+                });
+            }
         }
     }
 

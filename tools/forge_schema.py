@@ -48,7 +48,7 @@ def inventory():
             for name in re.findall(r'"(\w+)"', body):
                 events[name] = {"phase": "sdk"}
 
-        aliases = {"UI": "UI", "plugin": "Plugin"}
+        aliases = {"UI": "UI", "FX": "FX", "plugin": "Plugin"}
         for names, refs in re.findall(r"^\s*(env\.\w+(?:,env\.\w+)*)\s*=\s*([A-Za-z]\w*(?:,\w+)*)\s*$", src, re.M):
             aliases.update(zip(variables(refs), [x[4:] for x in variables(names)], strict=True))
 

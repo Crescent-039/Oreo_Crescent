@@ -601,6 +601,8 @@ pub(crate) enum HouseAiActivationOrderTestEvent {
 
 mod sim_combat_commit;
 mod sim_construction;
+mod battle_fx;
+pub use battle_fx::VisualAnchor;
 mod sim_events;
 mod sim_frame_upkeep;
 mod sim_house_ownership;

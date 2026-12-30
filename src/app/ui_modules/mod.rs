@@ -1066,6 +1066,7 @@ pub(super) fn render_frame(state: &mut AppState, pass: HudPass) {
                 local_scene,
                 &mut match_state.match_presentation.story,
             );
+            hud.queue_fx(&mut match_state.match_presentation.battle_fx);
             if !movie && match_state.match_presentation.story.movie() {
                 match_state.input.cancel_tactical_drag();
                 match_state.input.keys_held.clear();

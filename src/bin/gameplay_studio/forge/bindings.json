@@ -920,6 +920,22 @@
       "fn",
       "opt"
     ],
+    "FX.signal": [
+      "name",
+      "options"
+    ],
+    "FX.spawn": [
+      "name",
+      "options"
+    ],
+    "FX.stop": [
+      "handle",
+      "fade"
+    ],
+    "FX.update": [
+      "handle",
+      "options"
+    ],
     "Mode.actor": [
       "owner"
     ],

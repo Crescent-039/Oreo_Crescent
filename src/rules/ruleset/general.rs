@@ -1451,6 +1451,8 @@ pub struct GeneralRules {
     pub chrono_fold: bool,
     /// Optional camera framing for maps demonstrating a fold. Percent.
     pub chrono_fold_opening_zoom: i32,
+    /// Optional tactical framing for authored scenarios, independent of effects.
+    pub presentation_opening_zoom: i32,
     /// Chrono reinforcement warp delay in game frames (ChronoReinfDelay= in [General]).
     /// Default 180 frames.
     pub chrono_reinf_delay: i32,
@@ -2331,6 +2333,7 @@ impl Default for GeneralRules {
             chrono_delay: 60,
             chrono_fold: false,
             chrono_fold_opening_zoom: 0,
+            presentation_opening_zoom: 0,
             chrono_reinf_delay: 180,
             chrono_distance_factor: 48,
             chrono_trigger: true,
@@ -3506,6 +3509,7 @@ impl GeneralRules {
             chrono_delay: general.read_int("ChronoDelay", 60),
             chrono_fold: general.read_bool("ChronoFold", false),
             chrono_fold_opening_zoom: general.read_int("ChronoFold.OpeningZoom", 0),
+            presentation_opening_zoom: general.read_int("Presentation.OpeningZoom", 0),
             chrono_reinf_delay: general.read_int("ChronoReinfDelay", 180),
             chrono_distance_factor: general.read_int("ChronoDistanceFactor", 48),
             chrono_trigger: general.read_bool("ChronoTrigger", true),

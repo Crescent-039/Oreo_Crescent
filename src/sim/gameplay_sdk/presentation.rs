@@ -1,6 +1,7 @@
 //! The client is free to reload presentation. It never shares the match VM.
 use super::{Plugin, key, lua_value};
 use serde::Deserialize;
+use serde_json::Value;
 use vera20k_wasm_ext::PresentationLua;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
@@ -74,6 +75,8 @@ struct Output {
     scene: Option<super::scene::Scene>,
     voice: Option<String>,
     #[serde(default)]
+    fx: Vec<Value>,
+    #[serde(default)]
     watch: Vec<String>,
     #[serde(default)]
     interval: u64,
@@ -99,6 +102,9 @@ fn parsed(text: &str) -> Result<Output, String> {
     }
     if let Some(scene) = &result.scene {
         scene.validate()?;
+    }
+    if result.fx.len() > 64 || result.fx.iter().any(|v| !v.is_object()) {
+        return Err("expected up to 64 FX commands".into());
     }
     if result.nodes.len() > 128 {
         return Err("more than 128 widgets".into());
@@ -220,6 +226,7 @@ pub struct Hud {
     signals: Signals,
     scene: Option<super::scene::Scene>,
     voice: Option<String>,
+    fx: Vec<Value>,
 }
 
 #[derive(Default)]
@@ -286,6 +293,7 @@ impl Hud {
             id: id.to_owned(),
             vm: active.then_some(vm),
             voice: None,
+            fx: Vec::new(),
             scene: None,
             signals: Signals {
                 fields: output.watch.into_iter().map(|name| (name, None)).collect(),
@@ -300,6 +308,10 @@ impl Hud {
     /// None means no change. An empty string stops this HUD's previous line.
     pub fn take_voice(&mut self) -> Option<String> {
         self.voice.take()
+    }
+    /// Drained by the local presenter. This queue is not part of rules state.
+    pub fn take_fx(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.fx)
     }
     pub fn take_scene(&mut self) -> Option<super::scene::Scene> {
         self.scene.take()
@@ -373,6 +385,12 @@ impl Hud {
                         }
                         self.callouts = list;
                     }
+                    self.fx.extend(
+                        output
+                            .fx
+                            .into_iter()
+                            .take(128usize.saturating_sub(self.fx.len())),
+                    );
                     if let Some(shot) = output.scene {
                         self.scene = Some(shot);
                     }
@@ -413,6 +431,12 @@ impl Hud {
         let vm = self.vm.as_mut().ok_or("inactive presentation callback")?;
         let output = parsed(&vm.event(id, args)?)?;
         self.widgets = output.nodes;
+        self.fx.extend(
+            output
+                .fx
+                .into_iter()
+                .take(128usize.saturating_sub(self.fx.len())),
+        );
         if let Some(line) = output.voice {
             self.voice = Some(line)
         }

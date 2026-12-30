@@ -1443,6 +1443,9 @@ pub(super) fn ground_strike(
             origin: sim.lightning_storm.instance(slot).cell,
             at: strike,
         });
+    } else {
+        sim.sound_events
+            .emit(SimSoundEvent::BattleContact { at: strike });
     }
     let sounds = &general.lightning_sounds;
     if !sounds.is_empty() {

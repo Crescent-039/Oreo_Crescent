@@ -944,9 +944,10 @@ pub(crate) fn apply_map_load_result(state: &mut AppState, result: init::MapLoadR
         && let Some(runtime) = state.match_state.sim_runtime.runtime()
     {
         let general = &runtime.resources.rules.general;
-        // Only one map opening zoom can apply. Prefer an explicit Chrono Fold
-        // zoom when the scenario enables both effects.
-        let percent = if general.chrono_fold && general.chrono_fold_opening_zoom > 0 {
+        // A scenario may frame its opening even with optional art disabled.
+        let percent = if general.presentation_opening_zoom > 0 {
+            general.presentation_opening_zoom
+        } else if general.chrono_fold && general.chrono_fold_opening_zoom > 0 {
             general.chrono_fold_opening_zoom
         } else if general.storm_front {
             general.storm_front_opening_zoom

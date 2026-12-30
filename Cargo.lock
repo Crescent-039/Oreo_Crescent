@@ -3766,6 +3766,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "oreo-fx"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "naga",
+ "png",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "oreo-studio"
 version = "1.1.0"
 dependencies = [
@@ -3775,6 +3786,7 @@ dependencies = [
  "fontique",
  "getrandom 0.3.4",
  "image",
+ "oreo-fx",
  "serde",
  "serde_json",
  "slint",
@@ -5771,6 +5783,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "oreo-fx",
  "parley",
  "raw-window-handle",
  "rayon",

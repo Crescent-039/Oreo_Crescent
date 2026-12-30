@@ -13,7 +13,7 @@ publish = false
 # asset tools and the game binary). The core manifest sits in `src/`, so rustc
 # still names every source file `src/...`.
 [workspace]
-members = ["src", "gui", "studio", "services/relay-protocol", "services/relay", "android/lib_main", "android/lib_mappic", "wasm-ext"]
+members = ["src", "gui", "studio", "fx", "services/relay-protocol", "services/relay", "android/lib_main", "android/lib_mappic", "wasm-ext"]
 # Plain `cargo build`/`cargo test --lib` cover both crates.
 default-members = [".", "src"]
 
@@ -134,6 +134,7 @@ tests-ui = []
 # The GPU-free engine. Its dev features follow this package's.
 vera20k-core = { path = "src" }
 vera20k-gui = { path = "gui" }
+oreo-fx = { path = "fx" }
 # Wasm module load checks for `asset wasm-*` (RFC 0001).
 vera20k-wasm-ext = { path = "wasm-ext" }
 

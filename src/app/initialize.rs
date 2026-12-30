@@ -1284,6 +1284,7 @@ impl App {
                                 radar_anim: None,
                                 radar_movies: Default::default(),
                                 commander_feedback: Default::default(),
+                                battle_fx: Default::default(),
                                 chrono_fold: Default::default(),
                                 storm_front: Default::default(),
                                 chrono_screen: Default::default(),
