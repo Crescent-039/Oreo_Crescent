@@ -503,7 +503,6 @@ impl Image {
         let op = field(v, "op")?;
         match op {
             "plugin" => return self.plugin(v),
-            "fx" => return super::fx::edit(self, v),
             "source" => {
                 object(v, "op plugin role text")?;
                 let role = field(v, "role")?;

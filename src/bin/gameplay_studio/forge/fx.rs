@@ -47,6 +47,8 @@ pub(super) fn describe() -> Value {
         "effects":{"pulse":{"radius":5,"duration":32,"layers":[{"material":"lens"}]}},
         "bindings":[{"event":"launch","effect":"pulse"}]},
         "shaders":{"lens.fx.wgsl":"fn shade(f: Fx) -> vec4f { let w = fx_ring(length(f.local),f.phase,0.09); return vec4f(fx_scene(f.pixel - f.local*w*8.0).rgb,w); }"}});
+    v["atlases"] = json!({"input":"Ordered PNG files or APNG clips under Assets/. Set frames and atlas on the matching material. Divisor 1..8.",
+        "example":[{"output":"cloud.png","sources":["Cloud/FX_000.png","Cloud/FX_001.png"],"divisor":2}]});
     v["replace"] = json!(
         "Supply expected as a filename to previous SHA-256 map for each replaced resource. Use a project transaction."
     );
@@ -80,10 +82,12 @@ fn resources(spec: &Value, shaders: Option<&Value>) -> Result<Vec<(String, Vec<u
     Ok(data)
 }
 
-pub(super) fn edit(image: &mut Image, v: &Value) -> Result<()> {
-    object(v, "op plugin spec shaders? expected?")?;
+pub(super) fn edit(ws: &Workspace, image: &mut Image, v: &Value) -> Result<()> {
+    object(v, "op plugin spec shaders? expected? atlases?")?;
     let id = field(v, "plugin")?;
-    for (name, bytes) in resources(&v["spec"], v.get("shaders"))? {
+    let mut files = resources(&v["spec"], v.get("shaders"))?;
+    files.extend(assets::sheets::render(ws, v)?);
+    for (name, bytes) in files {
         let old = v
             .get("expected")
             .and_then(|m| m.get(&name))
@@ -97,11 +101,16 @@ pub(super) fn edit(image: &mut Image, v: &Value) -> Result<()> {
 pub(super) fn validate(s: &Service, p: &Value) -> Result<Value> {
     let mut image = Image::read(&s.ws)?;
     if let Some(spec) = p.get("spec") {
-        for (name, bytes) in resources(spec, p.get("shaders"))? {
+        let mut files = resources(spec, p.get("shaders"))?;
+        files.extend(assets::sheets::render(&s.ws, p)?);
+        for (name, bytes) in files {
             image.put(name, bytes.into())?;
         }
     } else {
-        ensure!(p.get("shaders").is_none(), "supply spec with shaders");
+        ensure!(
+            p.get("shaders").is_none() && p.get("atlases").is_none(),
+            "supply spec with shaders or atlases"
+        );
     }
     check(&image)?.context("no BattleFX.json is declared")
 }
@@ -159,6 +168,158 @@ pub(super) fn sample(s: &Service, p: &Value) -> Result<Value> {
     )
 }
 
+/// Recover the source even if a material currently fails validation. Never
+/// disclose a file unless the project's manifest declares it as a shader.
+pub(super) fn inspect(s: &Service, p: &Value) -> Result<Value> {
+    let image = Image::read(&s.ws)?;
+    let mut v = json!({"revision":image.revision(),"plugins":image.roles.keys().collect::<Vec<_>>(),
+        "spec":null,"expected":{}});
+    let Some((key, raw)) = image
+        .files
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(MANIFEST))
+    else {
+        ensure!(p.get("shader").is_none(), "no BattleFX manifest");
+        return Ok(v);
+    };
+    v["expected"][key] = json!(sha256_hex(raw));
+    ensure!(raw.len() <= oreo_fx::MAX_DOCUMENT, "oversized manifest");
+    let spec: Value = match serde_json::from_slice(raw) {
+        Ok(v) => v,
+        Err(e) => {
+            v["diagnostic"] = json!(e.to_string());
+            v["source"] = json!(String::from_utf8_lossy(raw));
+            return Ok(v);
+        }
+    };
+    let requested = p
+        .get("shader")
+        .map(|x| x.as_str().context("shader must be a string"))
+        .transpose()?;
+    let mut missing = std::collections::BTreeSet::new();
+    for mat in spec["materials"]
+        .as_object()
+        .into_iter()
+        .flat_map(|obj| obj.values())
+    {
+        for kind in ["shader", "texture"] {
+            let Some(name) = mat[kind].as_str() else {
+                continue;
+            };
+            let ext = if kind == "shader" { ".fx.wgsl" } else { ".png" };
+            if !oreo_fx::identifier(name) || !name.to_ascii_lowercase().ends_with(ext) {
+                continue;
+            }
+            let Some((path, bytes)) = image
+                .files
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            else {
+                missing.insert(name);
+                continue;
+            };
+            if v["expected"].get(path).is_none() {
+                v["expected"][path] = json!(sha256_hex(bytes));
+            }
+            if kind == "shader" && requested == Some(name) {
+                ensure!(bytes.len() <= oreo_fx::MAX_SHADER, "oversized shader");
+                v["shader"] = json!({"file":path,"source":std::str::from_utf8(bytes)?});
+            }
+        }
+    }
+    ensure!(
+        requested.is_none() || v.get("shader").is_some(),
+        "shader is not declared or is missing"
+    );
+    v["missing"] = json!(missing);
+    v["spec"] = spec;
+    Ok(v)
+}
+
+pub(super) fn profile(s: &Service, p: &Value) -> Result<Value> {
+    let image = Image::read(&s.ws)?;
+    let book = read(&image)?.context("no BattleFX manifest")?;
+    let key = field(p, "effect")?;
+    let e = book.manifest.effects.get(key).context("unknown effect")?;
+    let copies = number(p, "copies", 1, oreo_fx::MAX_LIVE as u64, 1)? as usize;
+    let quality = number(p, "quality", 0, 2, 2)? as usize;
+    let cap = [512, 1536, oreo_fx::MAX_INSTANCES][quality];
+    // Exact interval sweep for the authored particle windows of one cycle.
+    // Do not loop over a possibly very long duration or every identical cast.
+    let mut changes = BTreeMap::<u32, i64>::new();
+    let mut phases = std::collections::BTreeSet::new();
+    let mut reads = std::collections::BTreeSet::new();
+    let (mut candidates, mut omitted, mut coverage, mut terrain) = (0usize, 0usize, false, false);
+    for l in &e.layers {
+        let id = if usize::from(l.min_quality) <= quality {
+            &l.material
+        } else if let Some(ref k) = l.fallback {
+            k
+        } else {
+            omitted += l.count as usize;
+            continue;
+        };
+        let m = &book.manifest.materials[id];
+        let shader = &book.shaders[&m.shader];
+        let stage = (m.stage, m.pass);
+        phases.insert(stage);
+        if shader.scene {
+            reads.insert(stage);
+        }
+        coverage |= shader.owners || l.mask != oreo_fx::Mask::None;
+        terrain |= shader.terrain;
+        candidates += l.count as usize;
+        let span = l.span.unwrap_or(1. - l.start - l.stagger);
+        for i in 0..l.count {
+            let offset = l.stagger * i as f32 / (l.count - 1).max(1) as f32;
+            let at = |t: f32| (t * e.duration as f32).ceil().clamp(0., e.duration as f32) as u32;
+            let first = at(l.start + offset);
+            let end = at(l.start + offset + span);
+            *changes.entry(first).or_default() += 1;
+            *changes.entry(end).or_default() -= 1;
+        }
+    }
+    let (mut now, mut peak, mut first) = (0i64, 0i64, 0u32);
+    for (t, d) in changes {
+        now += d;
+        if now > peak {
+            peak = now;
+            first = t;
+        }
+    }
+    let count = peak as usize * copies;
+    let visits = candidates * copies;
+    let max_visits = [2048, 6144, 16384][quality];
+    Ok(
+        json!({"effect":key,"quality":quality,"copies":copies,"cycleTicks":e.duration,
+        "peakWindows":count,"firstPeak":first,"cap":cap,"overInstanceBudget":count>cap,
+        "visits":visits,"visitLimit":max_visits,"overVisitBudget":visits>max_visits,
+        "disabledByQuality":omitted*copies,"phaseUpperBound":phases.len(),"sceneCopyUpperBound":reads.len(),
+        "unitMask":coverage,"terrainMask":terrain,
+        "packageTextureBytes":book.textures.values().map(|t|t.rgba.len()).sum::<usize>(),
+        "basis":"Estimated active integer tick windows. Ignores transparency, pixel cost, occlusion and camera. Use a field trial for measured coverage."}),
+    )
+}
+
+pub(super) fn recheck(ws: &Workspace, image: &Image, edits: &Value) -> Result<()> {
+    for e in edits
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|v| v["op"] == "fx" && v.get("atlases").is_some())
+    {
+        for (key, bytes) in assets::sheets::render(ws, e)? {
+            ensure!(
+                image
+                    .files
+                    .get(&key)
+                    .is_some_and(|s| s.as_ref() == bytes.as_slice()),
+                "conflict: source frames for {key} changed before commit"
+            );
+        }
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;

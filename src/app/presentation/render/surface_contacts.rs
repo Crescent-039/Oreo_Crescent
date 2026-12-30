@@ -63,6 +63,9 @@ pub(crate) fn observe_ground_cover(
                     Some(terrain),
                 ))
     };
+    if let Some(cover) = surface.cover.as_mut() {
+        cover.advance_front(time, visible);
+    }
     // A wall (including auto-filled segments) is a live overlay once
     // placed. Remember concealed candidates only until seen or removed.
     if let Some(cover) = surface.cover.as_mut()

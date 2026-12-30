@@ -78,7 +78,10 @@ pub(super) fn proposal(
             ws,
             &base,
             &next,
-            |_| assets::recheck(ws, &next, &p["edits"]),
+            |_| {
+                assets::recheck(ws, &next, &p["edits"])?;
+                fx::recheck(ws, &next, &p["edits"])
+            },
             verify_maps,
         )?;
         report["transaction"] = transaction;

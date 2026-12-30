@@ -7,7 +7,10 @@ use std::{
     time::Duration,
 };
 
+mod fx_mcp;
+
 pub(crate) enum Entry {
+    FxMcp,
     Once(PathBuf),
     Stdio,
     Loopback(u16, Option<String>),
@@ -207,6 +210,7 @@ pub(crate) fn run(entry: Entry, ws: Workspace, data: Option<PathBuf>) -> Result<
             ensure!(raw.len() as u64 <= LIMIT_BYTES, "oversized request");
             return Ok(dispatch(&mut s, &raw, None));
         }
+        Entry::FxMcp => fx_mcp::run(&mut s)?,
         Entry::Stdio => pipe(&mut s, std::io::stdin().lock(), std::io::stdout().lock())?,
         Entry::Loopback(port, handoff) => {
             let server = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
