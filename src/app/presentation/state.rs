@@ -207,6 +207,7 @@ pub(crate) struct MatchPresentationState {
     /// simulation never reads it, and switching it off leaves every
     /// personality and trigger weight alone.
     pub(crate) commander_feedback: crate::app::commander_feedback::CommanderFeedback,
+    pub(crate) chrono_fold: super::chrono_fold::ChronoFold,
     pub(crate) chrono_screen: crate::app::chrono_screen::ChronoScreenPresentation,
     pub(crate) scenario_pause: crate::app::match_runtime::scenario_pause::ScenarioPauseClock,
     pub(crate) narrative_sync: crate::app::match_runtime::narrative_sync::NarrativeSync,

@@ -17,8 +17,15 @@ pub(crate) const A_SOURCE: &str = include_str!("tactical_a_source.wgsl");
 /// resolve and LineTrail keep their own binding/operation classes and include
 /// only palette math and stored-Z helpers through `source` above.
 pub(crate) fn world_source(body: &str) -> String {
+    // Packed blitters also share the actor shaders' vertex/Z prefix. Only
+    // the complete, alpha-capable actor fragments need the phase material.
+    let phase = if body.contains("chrono_phase_color(") {
+        include_str!("chrono_phase.wgsl")
+    } else {
+        ""
+    };
     source(&format!(
-        "{A_SOURCE}\n{}\n{}",
+        "{A_SOURCE}\n{}\n{phase}\n{}",
         include_str!("tactical_a.wgsl"),
         body
     ))

@@ -932,6 +932,18 @@ pub(crate) fn apply_map_load_result(state: &mut AppState, result: init::MapLoadR
         &mut state.match_state.input,
         native_view,
     );
+    if !native_view
+        && let Some(runtime) = state.match_state.sim_runtime.runtime()
+        && runtime.resources.rules.general.chrono_fold
+    {
+        let percent = runtime.resources.rules.general.chrono_fold_opening_zoom;
+        if percent > 0 {
+            use crate::app::input::camera::{MAX_ZOOM, MIN_ZOOM};
+            let scale = (percent as f32 * 0.01).clamp(MIN_ZOOM, MAX_ZOOM);
+            state.match_state.input.zoom_level = scale;
+            state.match_state.input.zoom_target = scale;
+        }
+    }
     let (camera_x, camera_y) = crate::app::input::camera::tactical_camera_top_left(
         (
             result.scenario.camera_anchor_x,

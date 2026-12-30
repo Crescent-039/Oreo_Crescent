@@ -543,6 +543,14 @@ pub enum SimSoundEvent {
         /// cue carry the target cell's centre at Z 0, which nothing reads.
         world: crate::sim::anim_class::AnimWorldCoord,
     },
+    /// Optional Chronosphere presentation. Deck coordinates already include
+    /// bridge elevation and the simulation's playfield correction. The first
+    /// click reserves the field, the second commits both endpoints together.
+    ChronoFold {
+        owner: InternedId,
+        source: [i32; 3],
+        destination: Option<[i32; 3]>,
+    },
     /// Stock nuclear Launch reached the PlayerPtr tail (6CDCB3 / 6CDE06).
     /// Its local targeting and Ready cleanup also runs when no silo was found.
     NuclearLaunchFinished {
