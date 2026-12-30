@@ -28,7 +28,7 @@ description: Use for Oreo battlefield presentations, superweapon visuals, projec
 ## 修改与验收
 
 1. 独立新增优先 `mode="extend"`。修改已有定义时传完整 `spec`、改动文件和已检查的旧 SHA-256。`fx_plan` 传 `base` 和 `plugin`，核对结果后 `fx_apply` 原样重发并带 `candidate`。冲突时重读，不能盲目覆盖。记录 `transaction.undo`，需要撤销时在同一会话用最新 `base` 和 `undo`。
-2. 重新调用 `fx_inspect`。用 `fx_maps` 选地图。`fx_trial` 指定最新 `base`、一个工坊场景和 1–4 个截图帧。`checks` 的帧必须在 `captures` 内。至少检查一次出现、一次清理和真实玩法条件。把长演出分几轮复现。
+2. 重新调用 `fx_inspect`。用 `fx_maps` 选地图。真实玩家操作优先用 `fx_player`，从 `fx_describe.player` 读取格式，提交 `base`、内联 `case` 与 `checks`。一次只测一个分辨率，指定 1–4 个截图帧，核对 `input.steps`。用例禁用直接 `actions`，最后一次输入后检查实际状态。无需输入或需要直接布置状态时，`fx_trial` 指定最新 `base`、一个工坊场景和 1–4 个截图帧。`checks` 的帧必须在 `captures` 内。至少检查一次出现、一次清理和真实玩法条件。把长演出分几轮复现。
 3. 阅读 `ok`、`gameplayOk`、`runtimeOk`、各项断言及 `battleFX`。检查 `dropped`、`degraded`、遮罩、挂点和替换计数。`fx_frame` 读取画面，`fx_compare` 在同一会话做局部对照。`drawn` 不能证明像素可见。状态或画面不对时修正并重跑。
 4. 在相同地图和操作下切换画质及 `off` 复测。实测取消、刷新、遮挡和退场等与任务有关的分支。涉及联机时单独验证状态与随机流。静音时只报告音效请求。
 5. 用 `fx_build` 和 `fx_verify` 验证包，在全新目录用 `OreoStudio.exe --unpack 文件.oreopak --mod 新目录` 复测。交付可编辑源工程、包、可运行入口与实机证据。注明程序版本、需要的游戏数据、局限与是否改过引擎。发布动作另按用户授权执行。

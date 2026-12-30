@@ -3,6 +3,23 @@
 use super::{content::Image, *};
 use oreo_fx::{Book, Envelope, MANIFEST, Particle};
 
+/// Keep the same, bounded presentation evidence for both a scripted scene
+/// and an observed HUD journey. Leave owner lists, pixels and map data on disk.
+pub(super) fn frames(report: &Value) -> Result<Vec<Value>> {
+    let captures = report["captures"]
+        .as_array()
+        .context("missing trial receipts")?;
+    Ok(captures
+        .iter()
+        .map(|c| {
+            json!({
+                "frame":c["frame"],"captured":c["captured"],"layers":c["visual"]["layers"],
+                "battleFX":c["visual"]["geometry"]["battleFX"],"sha256":c["sha256"]
+            })
+        })
+        .collect())
+}
+
 fn read(image: &Image) -> Result<Option<Book>> {
     let Some((_, data)) = image
         .files

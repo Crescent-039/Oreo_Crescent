@@ -7,7 +7,7 @@
 1. 复制 [BattleFX 示例](../../examples/gameplay/BattleFX) 到游戏旁的 `Mods/Field`。已有工程可直接选中原工程。保留数据根目录的 `mod.ini` 与插件声明。
 2. 让 AI 通过工坊的 stdio MCP 接入。先调用 `fx_describe` 和 `fx_inspect`，确认方案、素材、插件 ID 与修订。只在受信任的本机测试工程使用 `--game`。不传它时只开放十个编辑、校验与制包工具。
 3. 在 `BattleFX.json` 里声明材质和图层。把清单、每个 `.fx.wgsl` 和贴图登记到同一插件 `game.json` 的 `files`。工坊的 `fx_plan` 和 `fx_apply` 可以代劳。
-4. 先编译候选，再用 `fx_sample` 和 `fx_profile` 看曲线与预算。[按真实玩家输入验收](forge-acceptance.md)，用 `fx_trial` 运行静音场景、`fx_frame` 看图、`fx_compare` 比较。用 `fx_build` 制作 `.oreopak`，`fx_verify` 回读成品。最终在空目录解包后再复测一次。
+4. 先编译候选，再用 `fx_sample` 和 `fx_profile` 看曲线与预算。[按真实玩家输入验收](forge-acceptance.md)，用 `fx_trial` 运行静音场景或用 `fx_player` 走实际玩家输入。通过 `fx_frame` 看图、`fx_compare` 比较。用 `fx_build` 制作 `.oreopak`，`fx_verify` 回读成品。最终在空目录解包后再复测一次。
 
 ```toml
 [mcp_servers.oreo_battle_fx]
@@ -57,6 +57,7 @@ tool_timeout_sec = 180
 | `fx_sample` | `effect`、从 0 起的 `frame`、`subframe` 取 0–999，可选 `seed`、`target`、`viewport`、`facing`、`path`。离线采样不装载 GLB |
 | `fx_profile` | 传 `effect` 与可选的 `quality`、同时施放数 `copies`。返回静态成本估算，真实 GPU 开销在游戏里测 |
 | `fx_trial` | 传 `base`、标准 `scenario` 与可选 `checks`。要求 1–4 个截图帧。检查 `gameplayOk`、`runtimeOk`、`checks` 和总结果 `ok` |
+| `fx_player` | 传 `base`、一个内联 `case` 与可选 `checks`。实际游戏处理点击、按键与拖动。返回截图编号、`input`、`mapDigest`、`assertions` 与 `firstFailure` |
 | `fx_frame`、`fx_compare` | 传当前连接取得的 `trial`、`frame`。可选图层 `layer` 和矩形 `rect=[左,上,宽,高]`。比较时再传 `other`、`otherFrame` |
 | `fx_build`、`fx_verify` | 传 `base` 获得本地包与 ID，再传 `id` 复验。没有联网发布步骤 |
 
@@ -169,6 +170,45 @@ end)
   {"frame":184,"metric":"active","op":"eq","value":0}
 ]
 ```
+
+### 让 AI 通过游戏界面释放技能
+
+指定 `--game` 后一共开放 15 个工具。`fx_describe.player` 提供玩家用例格式和示例。`fx_player` 复用工坊的玩家验收入口。每次传一个内联用例、一个分辨率和 1–4 个截图帧。省略 `resolutions` 时为 1280×720。地图 ID 来自 `fx_maps`。`inputs` 至少含一次点击、拖动或按键。禁止直接执行 `actions`，最后一个输入后需要至少一条模拟断言。目标坐标按该机位的客户端像素填写。按钮位置随分辨率、侧栏和视野变化，先看实机截图再写点位。
+
+下面是配套 Refraction 地图的一段。外层 `base` 取当前 `fx_inspect.revision`。场景已有一辆位于 (46,54) 的 MTNK，在 (54,46) 附近有足够的落地空间。依次检查预览、两端光束、五辆车抵达、退场。换地图时同时替换对象、坐标、时间和预期数量。
+
+```json
+{
+  "base": "<revision>",
+  "case": {
+    "version": 1, "goal": "测试传送选择与到达",
+    "targets": ["prism.lab/BattleFX.json"],
+    "plugin": "prism.lab", "map": "project/Showcase.map",
+    "frames": 182, "captures": [52,75,148,177],
+    "actors": {"lead":{"owner":"human","type":"MTNK"}},
+    "inputs": [
+      {"op":"click","frame":12,"point":[1106,379],"button":"left"},
+      {"op":"click","frame":20,"point":[214,411],"button":"left"},
+      {"op":"click","frame":67,"point":[814,411],"button":"left"}
+    ],
+    "assertions": [
+      {"frame":148,"actor":"lead","metric":"x","value":54},
+      {"frame":148,"actor":"lead","metric":"y","value":46}
+    ]
+  },
+  "checks": [
+    {"frame":52,"effect":"Fold","metric":"active","op":"eq","value":1},
+    {"frame":75,"effect":"Lift","metric":"drawn","op":"ge","value":1},
+    {"frame":75,"effect":"Land","metric":"drawn","op":"ge","value":1},
+    {"frame":148,"effect":"Rebuild","metric":"active","op":"eq","value":5},
+    {"frame":177,"metric":"active","op":"eq","value":0}
+  ]
+}
+```
+
+按 `input.steps` 核对实际操作。用 `fx_frame` 在当前连接中打开返回的 `trial`，同样可用 `fx_compare`。`firstFailure` 标注玩家操作或状态失败，视觉计数的失败看 `checks`。换个分辨率时发起新用例。对于不用点击的过场和需要人为布置伤害、修复或移动的受控场景，使用 `fx_trial`。
+
+### 诊断
 
 | 现象 | 排查顺序 |
 | --- | --- |

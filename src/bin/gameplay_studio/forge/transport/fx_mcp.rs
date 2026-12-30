@@ -107,6 +107,13 @@ fn tools(play: bool) -> Vec<Tool> {
             "Render a muted, isolated, offline scenario at the inspected revision on the configured game. Supply 1..4 capture frames. Optional checks assert effect and frame counters. Returns a trial ID and BattleFX counters.",
         );
         add(
+            "fx_player",
+            "acceptance.run",
+            "base case checks?",
+            false,
+            "Render a muted offline journey through the real in-game HUD on one resolution. Use an inline player case from fx_describe, no direct actions. Assert state after input and inspect 1..4 captured frames with optional FX checks.",
+        );
+        add(
             "fx_frame",
             "visual.inspect",
             "trial frame layer? rect? point?",
@@ -153,6 +160,9 @@ fn schema(key: &str) -> Value {
                 "properties":{"frame":{"type":"integer","minimum":1},"effect":{"type":"string"},
                 "metric":{"type":"string","enum":METRICS},"value":{"type":"number","minimum":0},
                 "op":{"type":"string","enum":["eq","ne","lt","le","gt","ge"]}}}}),
+        "case" => {
+            json!({"type":"object","description":"Inline player case. Use one resolution and 1..4 captures; see fx_describe.player."})
+        }
         "scenario" => {
             json!({"type":"object","description":"Use fx_describe for the trial format and fx_maps for trusted map IDs."})
         }
@@ -221,7 +231,7 @@ fn checks(params: &Value) -> Result<Vec<Value>> {
     };
     let list = request.as_array().context("checks must be an array")?;
     ensure!((1..=64).contains(&list.len()), "supply 1..64 checks");
-    let frames = params["scenario"]["captures"]
+    let frames = params.get("case").unwrap_or(&params["scenario"])["captures"]
         .as_array()
         .context("checks need captured frames")?;
     for test in list {
@@ -285,6 +295,31 @@ fn evaluate(tests: &[Value], captures: &[Value]) -> Vec<Value> {
         .collect()
 }
 
+fn prepare_capture(p: &mut Value, player: bool) -> Result<()> {
+    let key = if player { "case" } else { "scenario" };
+    let scene = p[key]
+        .as_object_mut()
+        .context("expected an inline trial object")?;
+    ensure!(
+        scene
+            .get("captures")
+            .and_then(Value::as_array)
+            .is_some_and(|v| (1..=4).contains(&v.len())),
+        "trial requires one to four capture frames"
+    );
+    scene.insert("visual".into(), json!(true));
+    if player {
+        ensure!(
+            scene
+                .get("resolutions")
+                .is_none_or(|v| v.as_array().is_some_and(|sizes| sizes.len() == 1)),
+            "fx_player requires exactly one resolution"
+        );
+        acceptance::validate(&p["case"])?;
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct Session {
     ready: bool,
@@ -294,32 +329,38 @@ struct Session {
 impl Session {
     fn invoke(&mut self, s: &mut Service, t: &Tool, mut p: Value) -> Result<Value> {
         object(&p, t.keys)?;
-        if t.name == "fx_trial" {
+        if matches!(t.name, "fx_trial" | "fx_player") {
+            let player = t.name == "fx_player";
             let tests = checks(&p)?;
             let base = field(&p, "base")?.to_owned();
-            transaction::snapshot(&s.ws, &base)?;
-            let scenario = p["scenario"]
-                .as_object_mut()
-                .context("expected a scenario object")?;
-            ensure!(
-                scenario
-                    .get("captures")
-                    .and_then(Value::as_array)
-                    .is_some_and(|v| (1..=4).contains(&v.len())),
-                "trial requires one to four capture frames"
-            );
-            scenario.insert("visual".into(), json!(true));
-            let result = s.call(t.method, &json!({"scenario":p["scenario"]}))?;
-            ensure!(
-                result["projectRevision"] == base,
-                "project changed during trial"
-            );
+            prepare_capture(&mut p, player)?;
+            let (result, captures) = if player {
+                let mut r = s.call(t.method, &json!({"case":p["case"],"base":base}))?;
+                ensure!(r["revision"] == base, "project changed during player trial");
+                let mut run = r["runs"][0].take();
+                ensure!(
+                    run["trial"].is_string(),
+                    "player trial did not start: {}",
+                    run["error"]
+                );
+                let frames = run["visualFrames"]
+                    .as_array_mut()
+                    .context("missing player receipts")?;
+                let frames = std::mem::take(frames);
+                run["mapDigest"] = r["mapDigest"].take();
+                (run, frames)
+            } else {
+                transaction::snapshot(&s.ws, &base)?;
+                let result = s.call(t.method, &json!({"scenario":p["scenario"]}))?;
+                ensure!(
+                    result["projectRevision"] == base,
+                    "project changed during trial"
+                );
+                let captures = fx::frames(&result)?;
+                (result, captures)
+            };
             let id = field(&result, "trial")?.to_owned();
             self.trials.insert(id.clone());
-            let captures:Vec<_>=result["captures"].as_array().context("missing trial receipts")?.iter().map(|c|
-                json!({"frame":c["frame"],"captured":c["captured"],"layers":c["visual"]["layers"],
-                "battleFX":c["visual"]["geometry"]["battleFX"],"sha256":c["sha256"]})
-            ).collect();
             let reviews = evaluate(&tests, &captures);
             let runtime_ok = !captures.is_empty()
                 && captures.iter().all(|c| {
@@ -333,7 +374,8 @@ impl Session {
                 json!({"ok":ok,"gameplayOk":result["ok"],"runtimeOk":runtime_ok,"checks":reviews,
                 "runtimeDiagnostic":(!runtime_ok).then_some("Check the player build, quality, probe, shader and asset diagnostics. BattleFX was not active on every requested frame."),
                 "revision":base,"trial":id,"captures":captures,
-                "assertions":result["assertions"],"actions":result["actions"]}),
+                "assertions":result["assertions"],"actions":result["actions"],
+                "input":result["input"],"firstFailure":result["firstFailure"],"mapDigest":result["mapDigest"]}),
             );
         }
         if matches!(t.name, "fx_frame" | "fx_compare") {
@@ -364,6 +406,13 @@ impl Session {
             result["trialEnabled"] = json!(s.ws.game.is_some());
             if s.ws.game.is_some() {
                 result["scenario"] = Workspace::trial_format();
+                let mut player = acceptance::describe();
+                player["limits"]["resolutions"] = json!(1);
+                player["example"]["resolutions"] = json!([[1280, 720]]);
+                player["usage"] = json!(
+                    "fx_player needs an inline case, one resolution and 1..4 captures. Call once per resolution. The local client's own HUD handles inputs. Use fx_trial for scripted scene actions."
+                );
+                result["player"] = player;
                 result["checks"] = json!({"max":64,"metrics":METRICS,"requireEffect":["playing","stopping"],"perEffect":EFFECT_METRICS,
                     "meaning":"A drawn instance passed culling and admission. Alpha, depth, masks and fog can still hide pixels. Check fx_frame or fx_compare.",
                     "example":{"frame":12,"effect":"pulse","metric":"drawn","op":"ge","value":1}});
@@ -487,6 +536,40 @@ mod tests {
         assert!(checks(&p).is_err());
     }
     #[test]
+    fn player_trials_require_an_observed_one_size_journey() -> Result<()> {
+        let mut case = acceptance::describe()["example"].clone();
+        case["resolutions"] = json!([[1280, 720]]);
+        let mut req =
+            json!({"case":case,"checks":[{"frame":10,"metric":"drawn","op":"ge","value":1}]});
+        prepare_capture(&mut req, true)?;
+        assert_eq!(req["case"]["visual"], true);
+        assert_eq!(checks(&req)?.len(), 1);
+        for (name, bad) in [
+            ("actions", json!([{"op":"cast"}])),
+            ("inputs", json!([])),
+            ("assertions", json!([])),
+            ("resolutions", json!([[1280, 720], [1600, 900]])),
+            ("captures", json!([2, 3, 4, 5, 6])),
+        ] {
+            let mut copy = req.clone();
+            copy["case"][name] = bad;
+            assert!(prepare_capture(&mut copy, true).is_err(), "{name}");
+        }
+        req["checks"][0]["frame"] = json!(4);
+        assert!(checks(&req).is_err());
+        Ok(())
+    }
+    #[test]
+    fn player_receipts_keep_counters_and_exclude_raw_scene_data() -> Result<()> {
+        let r = json!({"captures":[{"frame":10,"captured":true,"file":"local.png",
+            "visual":{"owners":[111],"geometry":{"battleFX":{"drawn":3},"private":true}}}]});
+        let rows = fx::frames(&r)?;
+        assert_eq!(rows[0]["battleFX"]["drawn"], 3);
+        assert!(rows[0].get("file").is_none() && rows[0].get("visual").is_none());
+        assert!(fx::frames(&json!({})).is_err());
+        Ok(())
+    }
+    #[test]
     fn limited_tool_surface_and_strict_revisions() {
         let v = list(false);
         let mut names = std::collections::BTreeSet::new();
@@ -502,12 +585,11 @@ mod tests {
         }
         assert_eq!(names.len(), 10);
         let full = list(true);
-        assert_eq!(full["tools"].as_array().unwrap().len(), 14);
-        assert!(
-            tools(false)
-                .iter()
-                .all(|t| !matches!(t.name, "fx_maps" | "fx_trial" | "fx_frame" | "fx_compare"))
-        );
+        assert_eq!(full["tools"].as_array().unwrap().len(), 15);
+        assert!(tools(false).iter().all(|t| !matches!(
+            t.name,
+            "fx_maps" | "fx_trial" | "fx_player" | "fx_frame" | "fx_compare"
+        )));
         let apply = tools(false)
             .into_iter()
             .find(|t| t.name == "fx_apply")
