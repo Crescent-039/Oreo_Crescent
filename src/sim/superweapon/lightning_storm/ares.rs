@@ -132,7 +132,7 @@ fn cell_exists(
 /// CellClass::GetCoordsWithBridge, inlined by the Ares hooks: the cell's
 /// GetCoords (vt+0x48, `0x00486840`) plus the bridge height when the cell
 /// carries one (`+0x140 & 0x100`).
-fn coords_with_bridge(
+pub(super) fn coords_with_bridge(
     cell: &CellRef<'_>,
     terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
 ) -> [i32; 3] {

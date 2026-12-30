@@ -371,16 +371,32 @@ pub fn visit_storm_front(
     mut visit: impl FnMut((i16, i16), [i32; 3], Option<i32>),
 ) {
     let root = sim.lightning_storm();
-    for storm in std::iter::once(root)
-        .chain(&root.more)
-        .filter(|s| s.occupied())
-    {
-        let (Ok(x), Ok(y)) = (u16::try_from(storm.cell.0), u16::try_from(storm.cell.1)) else {
+    let terrain = sim.resolved_terrain();
+    for (slot, storm) in std::iter::once(root).chain(&root.more).enumerate() {
+        if !storm.occupied() {
             continue;
+        }
+        let ares = rules.ares_form() && ares::storm_at(sim.interner(), root, rules, slot).is_some();
+        let preview = |(x, y): (i16, i16)| {
+            if x < 0 || y < 0 {
+                return None;
+            }
+            let Some(map) = terrain else {
+                return Some([i32::from(x) * 256 + 128, i32::from(y) * 256 + 128, 0]);
+            };
+            // Presentation must never stamp a missing cell into the simulation's
+            // shared fallback. Both launchers aim at the deck on high bridges.
+            let index = map.native_fixed_cell_index(x, y)?;
+            let cell = CellRef::Real(map.cells().get(index)?);
+            Some(if ares {
+                ares::coords_with_bridge(&cell, terrain)
+            } else {
+                StormCell::of(&cell).strike_coord(terrain)
+            })
         };
-        let terrain = sim.resolved_terrain();
-        let center = crate::sim::projectile::cell_ground_coord(terrain, x, y);
-        visit(storm.cell, [center.x, center.y, center.z], None);
+        if let Some(center) = preview(storm.cell) {
+            visit(storm.cell, center, None);
+        }
         for &id in &storm.clouds_manifesting {
             if let Some((stage, count, pos)) = cloud(
                 &sim.substrate.entities,
@@ -393,12 +409,13 @@ pub fn visit_storm_front(
                 // The clouds are independent, not a single canopy attached to
                 // the launch cell. Show the entire build-up before each strike.
                 let remaining = (count / 2).saturating_sub(stage).clamp(0, 37);
-                let (Ok(u), Ok(v)) = (u16::try_from(pos[0] >> 8), u16::try_from(pos[1] >> 8))
+                let (Ok(u), Ok(v)) = (i16::try_from(pos[0] >> 8), i16::try_from(pos[1] >> 8))
                 else {
                     continue;
                 };
-                let ground = crate::sim::projectile::cell_ground_coord(terrain, u, v);
-                visit(storm.cell, [pos[0], pos[1], ground.z], Some(remaining));
+                if let Some(at) = preview((u, v)) {
+                    visit(storm.cell, at, Some(remaining));
+                }
             }
         }
     }
@@ -1139,6 +1156,14 @@ impl StormCell {
         )
     }
 
+    fn strike_coord(
+        &self,
+        terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
+    ) -> [i32; 3] {
+        let ground = self.level.wrapping_mul(GROUND_LEVEL_HEIGHT_LEPTONS);
+        self.centre(self.surface_z(terrain, ground))
+    }
+
     /// The cell's centre at `z` (`(coord << 8) + 0x80` on both axes).
     fn centre(&self, z: i32) -> [i32; 3] {
         [
@@ -1412,8 +1437,7 @@ pub(super) fn ground_strike(
         );
     }
 
-    let ground = target.level.wrapping_mul(GROUND_LEVEL_HEIGHT_LEPTONS);
-    let strike = target.centre(target.surface_z(sim.map.resolved_terrain.as_ref(), ground));
+    let strike = target.strike_coord(sim.map.resolved_terrain.as_ref());
     if general.storm_front {
         sim.sound_events.emit(SimSoundEvent::StormFrontStrike {
             origin: sim.lightning_storm.instance(slot).cell,

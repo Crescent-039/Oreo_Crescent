@@ -753,6 +753,49 @@ fn process_frame(sim: &mut Simulation, rules: &RuleSet, frame: u32) {
     );
 }
 
+#[test]
+fn storm_front_previews_the_same_bridge_deck_as_the_strike() {
+    use crate::util::lepton::{BRIDGE_DECK_HEIGHT_LEPTONS, GROUND_LEVEL_HEIGHT_LEPTONS};
+
+    let (mut rules, _, _) = concurrency_world(1);
+    rules.general.storm_front = true;
+    let deck = serde_json::json!({"bridge": true, "level": 2});
+    let houses = [serde_json::json!([1, false])];
+    let (mut sim, ids) =
+        fixture_world(&rules, 7, 1000, (60, 60), &[((10, 10), &deck)], &houses, Some(0));
+    assert!(fire_storm(&mut sim, &rules, ids[0], (10, 10)));
+    process_frame(&mut sim, &rules, 1001);
+    let mut center = None;
+    let mut leads = Vec::new();
+    lightning_storm::visit_storm_front(&sim, &rules, |key, at, lead| {
+        assert_eq!(key, (10, 10));
+        if lead.is_some() {
+            leads.push(at);
+        } else {
+            center = Some(at);
+        }
+    });
+    strike(&mut sim, &rules, (10, 10), None);
+    let impact = sim.sound_events.iter().find_map(|e| match e {
+        SimSoundEvent::StormFrontStrike { at, .. } => Some(*at),
+        _ => None,
+    });
+    let expected = [2688, 2688, 2 * GROUND_LEVEL_HEIGHT_LEPTONS + BRIDGE_DECK_HEIGHT_LEPTONS];
+    assert_eq!(impact, Some(expected));
+    assert_eq!(center, impact);
+    assert_eq!(leads, [expected]);
+}
+
+#[test]
+fn storm_front_skips_missing_cells_without_stamping_the_shared_dummy() {
+    let (rules, mut sim, ids) = concurrency_world(1);
+    sim.lightning_storm = LightningStorm::raging_for_test(ids[0], (30000, 30000));
+    let dummy = sim.resolved_terrain().unwrap().shared_cell_dummy();
+    let before = dummy.snapshot();
+    lightning_storm::visit_storm_front(&sim, &rules, |_, _, _| panic!("off map"));
+    assert_eq!(dummy.snapshot(), before);
+}
+
 /// With `LightningStormMaxConcurrent=2` two launches start two storms, each
 /// gathering its cloud over its own cell; a third is refused with the retail
 /// cue and changes nothing.

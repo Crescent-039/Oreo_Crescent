@@ -233,7 +233,11 @@ impl StormFront {
         camera: CameraUniform,
         tactical: [u32; 4],
     ) {
-        if self.now == 0 || tactical[2] == 0 || tactical[3] == 0 {
+        if self.now == 0
+            || tactical[2] == 0
+            || tactical[3] == 0
+            || (self.clouds.is_empty() && self.bolts.is_empty())
+        {
             return;
         }
         if self
@@ -242,9 +246,6 @@ impl StormFront {
             .is_none_or(|r| !r.matches(gpu, target))
         {
             self.renderer = Some(StormRenderer::new(gpu, target, assets));
-        }
-        if self.clouds.is_empty() && self.bolts.is_empty() {
-            return;
         }
         let screen = |[x, y, z]: Point| {
             let (x, y) = crate::util::lepton::absolute_leptons_to_screen(x, y, z);
