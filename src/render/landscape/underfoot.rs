@@ -5,6 +5,14 @@ use crate::util::lookup_hash::{LookupMap, LookupSet};
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 
+/// An explicit visual option, never inferred from a weapon name or a damage value.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct VegetationWave {
+    pub frames: u16,
+    pub radius: Option<f32>,
+    pub charred_timber: bool,
+}
+
 type Pixel = [u8; 4];
 const EMPTY: Pixel = [0; 4];
 const BARREN: Pixel = [0, 0, 0, 1];
@@ -34,6 +42,10 @@ pub(crate) struct GroundCover {
     width: usize,
     height: usize,
     cells: Vec<Pixel>,
+    // Use final habitat sites for visual diagnostics. A map entry on a
+    // rock or a slope might have been culled or replaced by ground cover.
+    planted: Vec<usize>,
+    retained: usize,
     falling: Vec<usize>,
     // At most one arrival for a given root and tick. A peak of 255
     // means a fall. Smaller impulses rebound and never become saved damage.
@@ -54,10 +66,15 @@ pub(crate) struct GroundCover {
 impl GroundCover {
     pub(super) fn new([w, h]: [u32; 2], habitat: &[u8], saved: &[[u32; 2]]) -> Self {
         let (width, height) = (w as usize, h as usize);
+        let mut planted = Vec::new();
         let cells: Vec<Pixel> = habitat
             .chunks_exact(4)
-            .map(|v| {
-                if matches!(v[1], 1 | 3 | 4) || crate::map::landscape::Tree::is_habitat(v[1]) {
+            .enumerate()
+            .map(|(index, v)| {
+                if crate::map::landscape::Tree::is_habitat(v[1]) {
+                    planted.push(index);
+                    EMPTY
+                } else if matches!(v[1], 1 | 3 | 4) {
                     EMPTY
                 } else {
                     BARREN
@@ -69,6 +86,8 @@ impl GroundCover {
             width,
             height,
             cells,
+            planted,
+            retained: 0,
             falling: Vec::new(),
             fronts: BTreeMap::new(),
             bends: BTreeMap::new(),
@@ -95,7 +114,16 @@ impl GroundCover {
                 // The saved upper word holds fall progress 0..254, then
                 // 255 + elapsed milliseconds on the ground. GPU stays RGBA8.
                 let state = u16::from_le_bytes([pixel[2], pixel[3]]);
-                if let Some(age) = state.checked_sub(255) {
+                if is_scorched(pixel) {
+                    // A full turn is a retained trunk. It has no real-time
+                    // expiry. Keep the tag zero across graphics resets too.
+                    if state > 255 {
+                        continue;
+                    }
+                    if state < 255 {
+                        this.falling.push(i);
+                    }
+                } else if let Some(age) = state.checked_sub(255) {
                     if u64::from(age) >= DOWN_MS {
                         continue;
                     }
@@ -151,6 +179,10 @@ impl GroundCover {
         !self.falling.is_empty() || !self.bends.is_empty()
     }
 
+    pub(super) fn needs_fall_margin(&self) -> bool {
+        self.retained != 0 || self.toppling()
+    }
+
     pub(super) fn transferring_print(&self) -> bool {
         !self.bends.is_empty()
             || self.falling.iter().any(|&i| {
@@ -169,6 +201,10 @@ impl GroundCover {
     }
 
     fn write(&mut self, i: usize, value: Pixel) {
+        if self.cells[i][..2] != value[..2] {
+            self.retained += usize::from(is_scorched(value));
+            self.retained -= usize::from(is_scorched(self.cells[i]));
+        }
         self.cells[i] = value;
         let (x, y) = (i % self.width, i / self.width);
         let [xs, ys] = self.dirty[y / STRIP].get_or_insert([x..x + 1, y..y + 1]);
@@ -238,22 +274,30 @@ impl GroundCover {
                     }
                 }
             } else {
-                let step = (frame - last).saturating_mul(FALL_STEP).min(255) as u8;
                 let mut active = std::mem::take(&mut self.falling);
                 active.retain(|&i| {
                     let mut p = self.cells[i];
                     if p == CLEARED {
                         return false;
                     }
+                    let retained = is_scorched(p);
+                    // A whole tree takes longer to rotate than a snapped limb.
+                    // Vary the weight per root without consuming random draws.
+                    let speed = if retained {
+                        4 + i as u32 % 3
+                    } else {
+                        FALL_STEP
+                    };
+                    let step = (frame - last).saturating_mul(speed).min(255) as u8;
                     p[2] = p[2].saturating_add(step);
-                    if p[2] == 255 {
+                    if p[2] == 255 && !retained {
                         let due = self.active_ms + DOWN_MS;
                         self.removals.push_back((due, i));
                         self.write(i, settled(p, due));
                         false
                     } else {
                         self.write(i, p);
-                        true
+                        p[2] < 255
                     }
                 });
                 self.falling = active;
@@ -409,10 +453,13 @@ impl GroundCover {
         radius: f32,
         force: f32,
         frame: u32,
-        travel: u16,
+        wave: VegetationWave,
         dry: impl Fn(u16, u16) -> bool,
     ) {
-        let reach = radius * (0.65 + 1.12 * force) * 256.;
+        let travel = wave.frames;
+        // A pressure front may extend far beyond the crater. Preserve the
+        // original force-derived reach unless the author specified a radius.
+        let reach = wave.radius.unwrap_or(radius * (0.65 + 1.12 * force)) * 256.;
         let [cx, cy] = xy.map(|v| v.div_euclid(256));
         let span = (reach / 256.).ceil() as i32;
         for y in (cy - span).max(0)..=(cy + span).min(self.height as i32 - 1) {
@@ -434,7 +481,15 @@ impl GroundCover {
                 } else {
                     d
                 };
-                let vector = direction(away);
+                let vector = if wave.charred_timber && strength >= resist {
+                    // Normal vectors have radius 127. The shader normalises the
+                    // direction either way. A shorter vector also carries the
+                    // heat dose without another texture or per-frame traffic.
+                    let heat = ((strength - 0.34) * 2.25).clamp(0., 1.);
+                    scaled_direction(away, 94. - 38. * heat)
+                } else {
+                    direction(away)
+                };
                 if travel == 0 {
                     self.bends.remove(&i);
                     self.write(i, vector);
@@ -482,6 +537,19 @@ impl GroundCover {
         }
     }
 
+    pub(super) fn tree_response(&self) -> [usize; 3] {
+        let mut counts = [0; 3];
+        for &i in &self.planted {
+            let pixel = self.cells[i];
+            if self.bends.contains_key(&i) {
+                counts[2] += 1;
+            } else if is_scorched(pixel) {
+                counts[usize::from(pixel[2] == 255)] += 1;
+            }
+        }
+        counts
+    }
+
     pub(crate) fn front_counts(&self) -> [usize; 3] {
         [self.fronts.len(), self.falling.len(), self.bends.len()]
     }
@@ -507,11 +575,23 @@ impl GroundCover {
     }
 }
 
-fn direction([x, y]: [i32; 2]) -> Pixel {
+/// Keep these bounds in lockstep with the vertex shader in canopy.wgsl.
+/// EMPTY, BARREN and CLEARED have both channels zero, outside the band.
+fn is_scorched([r, g, _, _]: Pixel) -> bool {
+    let x = i32::from(r) - 128;
+    let y = i32::from(g) - 128;
+    (52 * 52..=98 * 98).contains(&(x * x + y * y))
+}
+
+fn direction(delta: [i32; 2]) -> Pixel {
+    scaled_direction(delta, 127.)
+}
+
+fn scaled_direction([x, y]: [i32; 2], radius: f32) -> Pixel {
     // Rotate lepton coordinates into the game's isometric right / near
     // axes. The vertex shader projects the near axis at half width.
     let [right, near] = [(x - y) as f32, (x + y) as f32];
-    let scale = 127. / right.hypot(near);
+    let scale = radius / right.hypot(near);
     let channel = |v: f32| (128. + v * scale).round() as u8;
     [channel(right), channel(near), 0, 0]
 }
@@ -524,10 +604,116 @@ mod tests {
         GroundCover::new([6, 6], &[0, 4, 128, 128].repeat(36), &[])
     }
     #[test]
+    fn scorched_trunks_keep_their_roots_after_settling_and_restore() {
+        let mut c = patch();
+        let wave = VegetationWave {
+            frames: 35,
+            charred_timber: true,
+            ..Default::default()
+        };
+        c.advance_clock(0);
+        c.begin(0);
+        c.blast([384, 384], 2., 1., 0, wave, |_, y| y == 1);
+        c.begin(10);
+        c.advance_front(10, |x, _| x != 0);
+        assert_eq!(c.cells[6], EMPTY);
+        assert!(is_scorched(c.cells[8]));
+        assert_eq!(c.cells[8][2], 0);
+        assert!(c.cells[8][0] > 128 && c.cells[8][1] > 128);
+        c.begin(27);
+        assert!((68..=102).contains(&c.cells[8][2]));
+        c.advance_front(30, |_, _| true);
+        assert!(!is_scorched(c.cells[10]));
+        assert!(c.bends.contains_key(&10));
+        let mut b = GroundCover::new([6, 6], &[0, 4, 128, 128].repeat(36), &c.snapshot());
+        assert_ne!(b.cells[8], EMPTY);
+        b.begin(27);
+        b.begin(115);
+        b.advance_clock(0);
+        b.advance_clock(60_000);
+        assert_eq!(b.cells[8][2..], [255, 0]);
+        assert!(b.removals.is_empty());
+        let mut d = GroundCover::new([6, 6], &[0, 4, 128, 128].repeat(36), &b.snapshot());
+        assert!(!d.toppling());
+        assert!(d.needs_fall_margin());
+        assert_eq!(b.cells[8], d.cells[8]);
+        d.clear_root(2, 1);
+        assert_eq!(d.cells[8], CLEARED);
+    }
+
+    #[test]
+    fn probe_counts_only_final_named_sites_and_reserves_space_for_downed_trees() {
+        let mut habitat = [0, 4, 128, 128].repeat(36);
+        // Adjacent grass and authored crown receive identical pressure.
+        habitat[8 * 4 + 1] = crate::map::landscape::Tree::HABITAT_START;
+        let mut cover = GroundCover::new([6, 6], &habitat, &[]);
+        assert_eq!(cover.tree_response(), [0; 3]);
+        cover.begin(2);
+        let impulse = VegetationWave {
+            frames: 0,
+            radius: Some(3.),
+            charred_timber: true,
+        };
+        cover.blast([384, 384], 0.1, 1., 2, impulse, |_, y| y == 1);
+        assert!(is_scorched(cover.cells[7]));
+        assert_eq!(cover.tree_response(), [1, 0, 0]);
+        cover.begin(85);
+        assert_eq!(cover.tree_response(), [0, 1, 0]);
+        let mut copy = GroundCover::new([6, 6], &habitat, &cover.snapshot());
+        assert!(copy.needs_fall_margin());
+        assert_eq!(copy.tree_response(), [0, 1, 0]);
+        for x in 0..6 {
+            copy.clear_root(x, 1);
+        }
+        assert_eq!(copy.tree_response(), [0; 3]);
+        assert!(!copy.needs_fall_margin());
+        cover.begin(0);
+        assert_eq!(cover.tree_response(), [0; 3]);
+        assert!(!cover.needs_fall_margin());
+    }
+
+    #[test]
+    fn timber_and_ordinary_direction_bands_never_overlap() {
+        assert!(
+            [EMPTY, CLEARED, BARREN]
+                .into_iter()
+                .all(|p| !is_scorched(p))
+        );
+        for dx in -16..=16 {
+            for dy in -16..=16 {
+                let d = [dx, dy];
+                if d == [0; 2] {
+                    continue;
+                }
+                let p = direction(d);
+                assert!(!is_scorched(p));
+                for radius in [56., 71., 94.] {
+                    let q = scaled_direction(d, radius);
+                    assert!(is_scorched(q));
+                    let a = p[..2].iter().map(|&v| f32::from(v) - 128.);
+                    let b = q[..2].iter().map(|&v| f32::from(v) - 128.);
+                    let dot: f32 = a.zip(b).map(|(x, y)| x * y).sum();
+                    assert!(dot > 0.975 * 127. * radius);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn pressure_front_delays_falls_and_returns_weak_roots() {
         let mut c = patch();
         c.begin(1);
-        c.blast([384, 384], 2., 1., 2, 35, |_, y| y == 1);
+        c.blast(
+            [384, 384],
+            2.,
+            1.,
+            2,
+            VegetationWave {
+                frames: 35,
+                ..Default::default()
+            },
+            |_, y| y == 1,
+        );
         c.begin(2);
         c.advance_front(2, |_, _| true);
         assert_ne!(c.cells[7], EMPTY);
@@ -547,7 +733,17 @@ mod tests {
         c.begin(52);
         assert_eq!(c.cells[10], EMPTY);
         assert!(c.bends.is_empty());
-        c.blast([384, 384], 2., 1., 54, 20, |_, _| true);
+        c.blast(
+            [384, 384],
+            2.,
+            1.,
+            54,
+            VegetationWave {
+                frames: 20,
+                ..Default::default()
+            },
+            |_, _| true,
+        );
         c.begin(0);
         assert!(c.fronts.is_empty());
     }
@@ -596,7 +792,9 @@ mod tests {
         let mut c = patch();
         c.begin(1);
         c.build(7, [3, 2], 8, [(0, 0)].into_iter());
-        c.blast([640, 640], 2.1, 1., 0, 0, |x, _| x != 1);
+        c.blast([640, 640], 2.1, 1., 0, VegetationWave::default(), |x, _| {
+            x != 1
+        });
         assert_eq!(c.cells[13], EMPTY);
         assert_eq!(c.cells[15], CLEARED);
         assert_ne!(c.cells[14], EMPTY);

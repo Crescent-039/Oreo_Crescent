@@ -3,7 +3,7 @@
 use super::surface_contacts::{deck, touches_ground};
 use crate::app::match_runtime::sim_host::SimHost;
 use crate::app::presentation::instances;
-use crate::render::landscape::{Brush, ImpactStyle, Landscape};
+use crate::render::landscape::{Brush, ImpactStyle, Landscape, VegetationWave};
 use crate::rules::terrain_impact::ImpactKind;
 use crate::rules::terrain_rules::LandType;
 use crate::sim::world::SurfaceImpact;
@@ -129,7 +129,7 @@ pub(crate) fn observe_impacts(
                         style: ImpactStyle::wreck(true),
                     },
                     frame,
-                    0,
+                    VegetationWave::default(),
                     terrain,
                     dry,
                 );
@@ -156,7 +156,7 @@ pub(crate) fn observe_impacts(
         if !touches_ground(z, floor) {
             continue;
         }
-        let (style, wave_frames) = match event {
+        let (style, wave) = match event {
             SurfaceImpact::Detonation {
                 weapon,
                 warhead,
@@ -177,9 +177,16 @@ pub(crate) fn observe_impacts(
                 ) else {
                     continue;
                 };
-                (style, wh.terrain_impact.wave_frames)
+                (
+                    style,
+                    VegetationWave {
+                        frames: wh.terrain_impact.wave_frames,
+                        radius: wh.terrain_impact.vegetation_radius,
+                        charred_timber: wh.terrain_impact.charred_timber,
+                    },
+                )
             }
-            SurfaceImpact::Wreck { .. } => (ImpactStyle::wreck(false), 0),
+            SurfaceImpact::Wreck { .. } => (ImpactStyle::wreck(false), VegetationWave::default()),
         };
         land.blast(
             Brush {
@@ -188,7 +195,7 @@ pub(crate) fn observe_impacts(
                 style,
             },
             frame,
-            wave_frames,
+            wave,
             terrain,
             dry,
         );

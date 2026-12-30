@@ -1614,16 +1614,19 @@ pub(super) fn dispatch_draw_passes(
     }
     if let Some(probe) = visual.as_deref_mut() {
         probe.geometry["battleFX"] = match_state.match_presentation.battle_fx.diagnostic();
-        if let Some(cover) = match_state
+        if let Some(surface) = match_state
             .match_presentation
             .tile_atlas
             .as_ref()
             .and_then(|atlas| atlas.landscape.as_ref())
-            .and_then(|surface| surface.cover.as_ref())
+            && let Some(cover) = surface.cover.as_ref()
         {
             let [pending, falling, bending] = cover.front_counts();
+            let [turning, scorched, swaying] = surface.named_tree_response();
             probe.geometry["battleFX"]["vegetation"] = serde_json::json!({
-                "pendingRoots": pending, "fallingRoots": falling, "bendingRoots": bending
+                "pendingRoots": pending, "fallingRoots": falling, "bendingRoots": bending,
+                "charredFallingTrees": turning, "charredSettledTrees": scorched,
+                "swayingTrees": swaying
             });
         }
         probe.scene(renderer.gpu.device(), encoder, "lit", view.texture());

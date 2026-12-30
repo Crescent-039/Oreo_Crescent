@@ -263,7 +263,7 @@ end)
 | 低档丢层或耗时异常 | 查 `degraded`、`dropped`、`castDrops`、`copies`、`passes` 与 `batches`。先缩小屏幕覆盖和减少读回战场的通道，再降低远景实例数 |
 | 轨迹断开、灯没跟上 | 查 `historySamples` 和挂点计数。核对节点大小写、炮塔编号、目标可见性与帧内姿态。传送时断开轨迹是正常行为 |
 | 有两个爆炸 | 查独立动画绑定与 `nativeReplacements`，检查是否同时使用了整片与分层，另查原生专用演出开关。关闭 BattleFX 后验证原生动画仍可播放 |
-| 大范围冲击没有推动树 | 检查地图 `[OreoTerrain]` 的 `Enabled=yes`、`Scars=yes`、弹头冲击强度与有效地表。用 [TerrainImpact.WaveFrames](terrain-impact.md) 设置到达外圈的帧数。普通地图树与程序树分开检查 |
+| 大范围冲击没有推动树 | 检查地图 `[OreoTerrain]` 的 `Enabled=yes`、`Scars=yes`、弹头冲击强度与有效地表。用 [TerrainImpact.WaveFrames](terrain-impact.md) 设置到达外圈的帧数。强热冲击可启用 `TerrainImpact.CharredTimber=yes` 保留焦枝。普通地图树与程序树分开检查 |
 
 ### 在本机导出一段实机连续回放
 
@@ -271,7 +271,11 @@ end)
 
 这条路径仅支持本地 1280 × 720 有脚本输入的单人试跑。一次最多 900 帧，结束帧后为读取图片预留两帧。输入在请求结束前完成。`result.reel.directory` 和 `result.reel.manifest` 提供保存路径、每帧 PNG 摘要及模拟状态摘要。源码场景使用同一开关时，`captures` 必须非空并落在录制区间内。源码与正式包使用各自的帧时钟，比较前先对齐事件。盲测、图层探针、性能测试分开执行。
 
-制作原速片时使用回放头 `tick_hz`。不要用录制进程的耗时推算帧率。做开关对照要固定地图、游戏文件清单、输入与镜头，先比较模拟状态和事件，再看画面。磁盘写入和 GPU 读回会改变耗时，性能数据应从关闭录制的独立试跑采集。
+导出前先确定播放时钟。要还原单机 `GameSpeed=2` 的画面，每个逻辑帧用两个 16 毫秒节拍，连续图序按 `125/4` 帧每秒播放。要匹配内置回放视频工具，读回放头的 `tick_hz`。两者可能不同。不要用录制进程的耗时推算帧率。
+
+图层探针的 `geometry.battleFX.vegetation` 中，`charredFallingTrees`、`charredSettledTrees`、`swayingTrees` 统计地图明示的程序树按根部记录处于受热倒伏、落地保留和弯曲回弹的数量。根部总计还包括地被等位置。它们只用来检查演出时序，屏幕上的可见性要另看截图。
+
+做开关对照要固定地图、游戏文件清单、输入与镜头，先比较模拟状态和事件，再看画面。磁盘写入和 GPU 读回会改变耗时，性能数据应从关闭录制的独立试跑采集。
 
 ### 交付边界
 

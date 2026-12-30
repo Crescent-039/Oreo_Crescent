@@ -38,5 +38,6 @@ description: Use for Oreo battlefield presentations, superweapon visuals, projec
 - 有源序列时保留锚点、裁边、时间轴和直通透明度原片。用工作台的 `battlefx_plan`、`battlefx_bake`、`battlefx_check`、`battlefx_frame` 生成、检查和抽帧。加入 `material.detail` 前先确认工坊 `fx_describe` 声明支持它。页间重叠一帧，着色器调用 `fx_smooth_image`。冷启动和远景也要有完整基础图。
 - 离场用 `object.when.departing` 和随车遮罩。取背景用 `fx_underlay`，只能放在 `body` 或 `world`。首点、移动、遮挡、取消、到达与失去视野分别检查。局部光照、热浪、裂缝和装饰闪电均不改变真实结算。
 - 核对同一场景各档的模拟摘要与关键对象。数字相同仍需看图。逐层关闭前，把缺省 `stream` 固定为原始层索引。关闭层后复核粒子序列、战场区和界面区的像素差。脚本输入与回放都要有清理时刻。
-- 制作连续回放时使用受信任的本地 `pack.play` 和一次性子进程变量 `OREO_STUDIO_REEL`，按回放头的时钟编码。单独测关闭录制时的 GPU 时间和显存，占用数据注明采样口径。详见手册的「长序列与分档」和「在本机导出一段实机连续回放」。
+- 制作连续回放时使用受信任的本地 `pack.play` 和一次性子进程变量 `OREO_STUDIO_REEL`，明确选择单机节拍或回放工具时钟。单机 `GameSpeed=2` 每刻 32 毫秒，逐刻图序按 `125/4` 帧每秒编码。回放工具以文件头 `tick_hz` 为准。单独测关闭录制时的 GPU 时间和显存，占用数据注明采样口径。详见手册的「长序列与分档」和「在本机导出一段实机连续回放」。
+- 程序树随波前响应要有地图地表、战痕和弹头的 `TerrainImpact.WaveFrames`。要保留炭化倒木再开启 `TerrainImpact.CharredTimber=yes`。用图层探针核对受热、倒地、回弹数量，近景检查树根、枝干方向与阴影。
 - 联机至少比较两种画质的状态、发射数量、真实目标、落点和画面回调。逻辑中途发射和队列末端发射都要验证一次。未验证网络输入、跨机或公网服务时如实说明。

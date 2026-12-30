@@ -99,6 +99,12 @@ fn planted(idx:u32,instance:Instance,shadow:bool,raised:bool)->VertexOutput{
     let tag=u32(round(contact.a*255.));
     if tag==255u {return v;}
     let down=contact.r>0.;
+    // GroundCover stores heat in the radius of a direction vector. It
+    // stays in this slot until the root is cleared. All other trees and
+    // vehicle-crushed plants still use the original breakup and timeout.
+    let impulse=contact.rg*255.-vec2f(128.);
+    let impulse2=dot(impulse,impulse);
+    let burned=down && impulse2>=52.*52. && impulse2<=98.*98.;
     var opacity=1.;
     var age=saturate(contact.b*select(1.,1.6,bush||weed));
     if down && tag!=0u {
@@ -109,6 +115,10 @@ fn planted(idx:u32,instance:Instance,shadow:bool,raised:bool)->VertexOutput{
         let left=(deadline+period-u32(geo.cover_clock.x))%period;
         opacity=smoothstep(0.,geo.cover_clock.y,f32(left));
         age=1.;
+    }
+    if burned && (weed || bush) {
+        opacity*=1.-smoothstep(0.32,0.92,age);
+        if opacity<=0. {return v;}
     }
     // A root is emitted either as ground cover or as raised wood and
     // leaves. Each screen draw is still just the visible tile stream.
@@ -157,16 +167,30 @@ fn planted(idx:u32,instance:Instance,shadow:bool,raised:bool)->VertexOutput{
         // Tip a vertical trunk into the real ground plane about its root.
         // A small damped recoil follows the first contact. The shadow
         // converges to the same footprint as the height disappears.
-        let heading=normalize(contact.rg*255.-vec2f(128.));
+        // Natural offsets from branch weight, shared by the shadow pass.
+        // Even an asymmetric tree still travels away from the epicentre.
+        let normal_away=normalize(impulse);
+        let tip_bias=select(0.,(k.x-0.5)*0.218,burned);
+        let heading=normalize(normal_away+vec2f(-normal_away.y,normal_away.x)*tip_bias);
         let free=min(1.,age/0.78);
         let bounce=saturate((age-0.78)/0.22);
         let lean=free*(0.35+0.65*free)-0.076*sin(3.14159265*bounce)*(1.-bounce);
-        let angle=lean*1.570796327;
+        // A little residual lift keeps the fork and the ends of heat-felled
+        // branches distinct from the tree's own moving cast shadow.
+        let angle=lean*select(1.570796327,1.327+0.202*k.y,burned);
         let vertical=cos(angle);
         upright=vertical;
         let ground=heading*vec2f(1.,0.5)*(sin(angle)/0.888);
         let height=select(vec2f(0.,-1.),solar_cast,shadow);
-        let axis=ground+height*vertical;
+        var axis=ground+height*vertical;
+        if burned && !shadow {
+            // When a whole trunk points straight at the camera, resolve
+            // the end-on crown to a small, continuous lateral arc. A
+            // normalised zero-length projection would flip its branches
+            // in a single frame. Both root and landing point stay fixed.
+            let lift=1.-smoothstep(0.,0.26,length(axis));
+            axis.x+=select(-0.155,0.155,heading.x>=0.)*lift;
+        }
         tip_shift=axis-height;
         let span=length(axis);
         // Viewed along its length a crown still has volume. Leave room
@@ -174,14 +198,25 @@ fn planted(idx:u32,instance:Instance,shadow:bool,raised:bool)->VertexOutput{
         let along=select(vec2f(0.,-1.),axis/max(0.001,span),span>0.001);
         let across=vec2f(-along.y,along.x);
         let base=across_cast;
-        let side=mix(base,across,select(1.,smoothstep(0.,0.92,lean),shadow));
+        var side=mix(base,across,select(1.,smoothstep(0.,0.92,lean),shadow));
+        if burned && shadow {
+            // Leave a continuous cross-section under the moving crown
+            // even as its projection passes through the base of the shadow.
+            let transverse=vec2f(-heading.y,heading.x);
+            let preferred=select(-transverse,transverse,dot(base,transverse)>=0.);
+            side=mix(base,preferred,smoothstep(0.,0.89,lean));
+        }
         let debris=fragment_scale(species,u32(stamp)%4u);
-        let broken=mix(vec2f(1.),debris,smoothstep(0.47,0.79,age));
-        let spread=mix(1.,select(0.66,0.46,bush||weed),lean)*broken.x;
+        let broken=mix(vec2f(1.),debris,select(smoothstep(0.47,0.79,age),0.,burned));
+        let side_width=select(select(0.66,0.46,bush||weed),0.80+0.16*k.z,burned);
+        let spread=mix(1.,side_width,lean)*broken.x;
         let reach=mix(1.,select(0.94,0.80,bush||weed),lean)*broken.y;
         let fullness=select(0.34,0.10,shadow);
         delta=width*((rel.x-0.5)*side*spread+rise*axis*reach);
-        delta+=width*(rise-0.58)*along*max(0.,fullness-span)*reach;
+        // A broken log turns around its middle. The heat-felled tree and
+        // its shadow must stay attached at rise=0, including end-on views.
+        let lever=select(rise-0.58,select(rise,0.,shadow),burned);
+        delta+=width*lever*along*max(0.,fullness-span)*reach;
         if shadow {delta+=vec2f(0.75,1.4)*lean;}
         row+=ground.y*width*rise*reach+lean*side.y*width*(rel.x-0.5)*spread;
     }
@@ -211,6 +246,12 @@ fn planted(idx:u32,instance:Instance,shadow:bool,raised:bool)->VertexOutput{
     if textureDimensions(geo_marks).x>1u {
         let soot=geo_texel(vec2u((p+0.5)*geo.climate.w),geo_marks,geo_pages);
         charred=saturate(soot.g+soot.a*0.48);
+    }
+    if burned {
+        // A negative sign distinguishes local fuel loss from ordinary soil
+        // darkening. The same value drives the wood, leaves and shadow.
+        let dose=saturate((94.-sqrt(impulse2))/38.);
+        charred=-(0.39+0.61*dose);
     }
     v.diamond=vec2f(charred,elevation*15.+select(7.5,0.,slope==0u));
     // Plant fragments need the stamp's world scale, not the cell index.
@@ -318,14 +359,27 @@ fn plant_pixel(input:VertexOutput,solid:bool)->PlantHit{
     }
     let uv=(origin+tc)/8.;
     let pressed=fract(input.shore_corners.w)*4.;
-    let split=select(smoothstep(0.47,0.79,pressed),0.,tuft);
+    let burned=input.diamond.x<0.;
+    let dose=max(0.,-input.diamond.x);
+    let split=select(smoothstep(0.47,0.79,pressed),0.,tuft||burned);
     var wood=vec4f(0.);
     var leaves=vec4f(0.);
     if split<1. {
         wood=textureSampleLevel(plant_book,geo_sampler,uv,page,level);
         leaves=textureSampleLevel(plant_book,geo_sampler,uv,page+1,level);
         // Strip the canopy on the way down, including conifer needles.
-        if !tuft {leaves*=1.-smoothstep(0.19,0.67,pressed);}
+        if burned {
+            // Shrivel patches according to the original crown texture. Use
+            // pre-multiplied values for the identical colour and shadow cut.
+            let cohort=leaves.g/max(0.01,leaves.a);
+            let breakage=smoothstep(0.065+cohort*0.25,0.64+cohort*0.29,pressed);
+            // Preserve torn groups of scorched needles near the outer
+            // edge. A tree's own cohort selects the lighter ash clusters.
+            let survivor=smoothstep(0.47,0.84,fract(phase*43.79));
+            let loss=saturate(0.97*dose-0.24*survivor);
+            let remains=(1.-0.88*loss)*smoothstep(0.04+loss*0.15,0.47+loss*0.32,cohort);
+            leaves*=mix(1.,remains,breakage);
+        } else if !tuft {leaves*=1.-smoothstep(0.19,0.67,pressed);}
     }
     if split>0. {
         // The wood layer's spare G channel holds 32 pairs of fragments:
@@ -338,6 +392,11 @@ fn plant_pixel(input:VertexOutput,solid:bool)->PlantHit{
         wood=mix(wood,vec4f(lit,0.,lit*0.55,mask),split);
     }
     let needles=leaves.rgb/max(0.01,leaves.a);
+    if burned {
+        // Keep sub-pixel twigs legible as the trunk foreshortens, without
+        // drawing a coloured rectangle behind transparent branch tips.
+        wood*=1.+smoothstep(0.22,0.78,pressed)*0.68*(1.-wood.a);
+    }
     let bark=wood.rgb/max(0.01,wood.a);
     let frost=geo.climate.x;
     let autumn=geo.sky.z;
@@ -495,8 +554,16 @@ fn plant_pixel(input:VertexOutput,solid:bool)->PlantHit{
         normal=normalize(mix(normal,face,split));
         lift+=split*(0.6+1.6*bark.r);
     }
-    let carbon=input.diamond.x*(1.-0.68*frost)*mix(0.91,0.49,leaf_ratio);
+    let carbon=max(0.,input.diamond.x)*(1.-0.68*frost)*mix(0.91,0.49,leaf_ratio);
     col=mix(col,col*vec3f(0.27,0.16,0.094)+vec3f(0.031,0.019,0.014),carbon);
+    if burned {
+        let fire=smoothstep(0.,0.25+0.06*phase,pressed);
+        let soot=mix(vec3f(0.163,0.093,0.056),vec3f(0.032,0.023,0.021),dose);
+        let charcoal=soot*(0.54+0.81*bark.r)+col*vec3f(0.12,0.073,0.061);
+        let ember=fire*(1.-smoothstep(0.25,0.88,pressed))*dose;
+        let incandescent=smoothstep(0.52,0.84,bark.r+0.10*phase)*(1.-leaf_ratio);
+        col=mix(col,charcoal,fire)+vec3f(0.78,0.19,0.012)*(ember*incandescent);
+    }
     let key=solar_normal();
     col*=1.+geo.finish.x*(dot(normal,key)-0.47)*0.241;
     if standing {
