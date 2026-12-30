@@ -32,3 +32,11 @@ description: Use for Oreo battlefield presentations, superweapon visuals, projec
 3. 阅读 `ok`、`gameplayOk`、`runtimeOk`、各项断言及 `battleFX`。检查 `dropped`、`degraded`、遮罩、挂点和替换计数。`fx_frame` 读取画面，`fx_compare` 在同一会话做局部对照。`drawn` 不能证明像素可见。状态或画面不对时修正并重跑。
 4. 在相同地图和操作下切换画质及 `off` 复测。实测取消、刷新、遮挡和退场等与任务有关的分支。涉及联机时单独验证状态与随机流。静音时只报告音效请求。
 5. 用 `fx_build` 和 `fx_verify` 验证包，在全新目录用 `OreoStudio.exe --unpack 文件.oreopak --mod 新目录` 复测。交付可编辑源工程、包、可运行入口与实机证据。注明程序版本、需要的游戏数据、局限与是否改过引擎。发布动作另按用户授权执行。
+
+## 高质量画面与回归
+
+- 有源序列时保留锚点、裁边、时间轴和直通透明度原片。用工作台的 `battlefx_plan`、`battlefx_bake`、`battlefx_check`、`battlefx_frame` 生成、检查和抽帧。加入 `material.detail` 前先确认工坊 `fx_describe` 声明支持它。页间重叠一帧，着色器调用 `fx_smooth_image`。冷启动和远景也要有完整基础图。
+- 离场用 `object.when.departing` 和随车遮罩。取背景用 `fx_underlay`，只能放在 `body` 或 `world`。首点、移动、遮挡、取消、到达与失去视野分别检查。局部光照、热浪、裂缝和装饰闪电均不改变真实结算。
+- 核对同一场景各档的模拟摘要与关键对象。数字相同仍需看图。逐层关闭前，把缺省 `stream` 固定为原始层索引。关闭层后复核粒子序列、战场区和界面区的像素差。脚本输入与回放都要有清理时刻。
+- 制作连续回放时使用受信任的本地 `pack.play` 和一次性子进程变量 `OREO_STUDIO_REEL`，按回放头的时钟编码。单独测关闭录制时的 GPU 时间和显存，占用数据注明采样口径。详见手册的「长序列与分档」和「在本机导出一段实机连续回放」。
+- 联机至少比较两种画质的状态、发射数量、真实目标、落点和画面回调。逻辑中途发射和队列末端发射都要验证一次。未验证网络输入、跨机或公网服务时如实说明。
