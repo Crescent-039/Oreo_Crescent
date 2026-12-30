@@ -84,6 +84,9 @@ use mips::mip_chain;
 
 #[path = "model_resolve.rs"]
 mod resolve;
+#[path = "model_fracture.rs"]
+mod fracture;
+pub(crate) use fracture::ModelShard;
 
 /// Optional GLB treatment for matching fixed-resolution building sprites.
 /// Only the model atlas changes. No influence on a pose's world rectangle.
@@ -165,6 +168,7 @@ const _: () = assert!(
 );
 
 /// One object's model in one pose.
+#[derive(Clone)]
 pub(crate) struct ModelPose {
     pub model: Arc<DeclaredModel>,
     /// The camera-space draw matrices of the body, the turret and the barrel,
@@ -347,6 +351,8 @@ struct Layout {
     /// Every node with a mesh, in file order, alone at rest with the rest
     /// bounds of its own meshes and no clip ([`ModelNodes::MeshNode`]).
     mesh_nodes: Vec<PartLayout>,
+    // Created at most once, and only for a destruction that needs triangle cuts.
+    fracture: Option<Arc<fracture::Cuts>>,
 }
 
 impl Layout {
@@ -408,6 +414,7 @@ impl Layout {
             to_voxels,
             parts,
             mesh_nodes,
+            fracture: None,
         }
     }
 
@@ -611,6 +618,7 @@ struct Placed {
     /// voxel camera space; a shadow's flattened, [`shadow_camera`]) and the
     /// voxel light's viewer there: its part's voxel draw +Z.
     draws: Vec<(usize, Mat4, Vec3)>,
+    cut: Option<(Arc<fracture::Cuts>, usize)>,
     /// The owner's ramp, for a body.
     ramp: Option<[[u8; 3]; 16]>,
     /// A shadow mask, drawn by the shadow pipeline.
@@ -923,6 +931,7 @@ impl ModelFrame {
                 corner: [0; 2],
                 rect,
                 draws,
+                cut: None,
                 ramp: pose.ramp,
                 shadow: false,
                 light: pose.light,
@@ -982,6 +991,7 @@ impl ModelFrame {
                 corner: [0; 2],
                 rect,
                 draws,
+                cut: None,
                 ramp: None,
                 shadow: true,
                 light: ModelLight::Unit,
@@ -991,7 +1001,13 @@ impl ModelFrame {
 
     /// Place `placed`, whose rectangle is set, on this frame's page under
     /// `key`, at the page's scale.
-    fn place(&mut self, key: PoseKey, mut placed: Placed) -> Option<ModelImage> {
+    fn place(&mut self, key: PoseKey, placed: Placed) -> Option<ModelImage> {
+        let image = self.allocate(placed)?;
+        self.keys.insert(key, image);
+        Some(image)
+    }
+
+    fn allocate(&mut self, mut placed: Placed) -> Option<ModelImage> {
         let page = self.page.as_ref()?;
         let rect = placed.rect;
         let size = [rect[2], rect[3]].map(|side| u32::try_from(side).unwrap_or(0));
@@ -1024,7 +1040,6 @@ impl ModelFrame {
             ],
             rect,
         };
-        self.keys.insert(key, image);
         placed.corner = corner;
         self.placed.push(placed);
         Some(image)
@@ -1048,9 +1063,12 @@ impl ModelFrame {
         let gpu = self.gpu.get_or_insert_with(|| Gpu::new(device, queue));
         for placed in &self.placed {
             let model = Arc::as_ptr(&placed.model) as usize;
-            self.models
+            let gpu_model = self.models
                 .entry(model)
                 .or_insert_with(|| GpuModel::upload(device, queue, gpu, &placed.model, assets));
+            if let Some((cuts, _)) = &placed.cut {
+                gpu_model.cuts.get_or_insert_with(|| cuts.upload(device));
+            }
         }
         let light = crate::render::vxl_normals::world_light();
         let vpl_curve = *self
@@ -1098,7 +1116,7 @@ fn scaled_slot(size: [u32; 2], scale: f32) -> [u32; 2] {
 
 /// One primitive's draw on a page: its uniform block's offset, the model,
 /// the primitive, its scissor, and whether it is a shadow mask.
-type PageDraw = (usize, usize, usize, [u32; 4], bool);
+type PageDraw = (usize, usize, usize, [u32; 4], bool, Option<std::ops::Range<u32>>);
 
 /// Append one uniform block per primitive `placed` draws to `blocks`, for
 /// the model page of `size` texels drawn at `scale` texels per game pixel,
@@ -1145,6 +1163,15 @@ fn page_draws(
                 Mat3::IDENTITY
             };
             for &primitive in primitives {
+                let cut = if let Some((cuts, part)) = &placed.cut {
+                    let range = cuts.ranges[primitive][*part].clone();
+                    if range.is_empty() {
+                        continue;
+                    }
+                    Some(range)
+                } else {
+                    None
+                };
                 let offset = blocks.len();
                 if placed.shadow {
                     write_shadow_block(blocks, clip * to_camera);
@@ -1162,7 +1189,7 @@ fn page_draws(
                     );
                 }
                 blocks.resize(offset + stride as usize, 0);
-                draws.push((offset, key, primitive, scissor, placed.shadow));
+                draws.push((offset, key, primitive, scissor, placed.shadow, cut));
             }
         }
     }
@@ -1227,7 +1254,7 @@ fn record_page_pass(
     });
     let mut bound: Option<bool> = None;
     let mut geometry = None;
-    for (offset, key, primitive, [x, y, width, height], shadow) in draws {
+    for (offset, key, primitive, [x, y, width, height], shadow, cut) in draws {
         let Some(model) = models.get(&key) else {
             continue;
         };
@@ -1245,12 +1272,19 @@ fn record_page_pass(
         if !shadow {
             pass.set_bind_group(1, &model.materials[primitive.material].bind_group, &[]);
         }
-        if geometry != Some(key) {
+        let binding = (key, cut.is_some());
+        if geometry != Some(binding) {
+            let indices = if cut.is_some() {
+                let Some(buffer) = &model.cuts else { continue };
+                buffer
+            } else {
+                &model.indices
+            };
             pass.set_vertex_buffer(0, model.vertices.slice(..));
-            pass.set_index_buffer(model.indices.slice(..), wgpu::IndexFormat::Uint32);
-            geometry = Some(key);
+            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+            geometry = Some(binding);
         }
-        pass.draw_indexed(primitive.indices.clone(), 0, 0..1);
+        pass.draw_indexed(cut.unwrap_or_else(|| primitive.indices.clone()), 0, 0..1);
     }
 }
 
@@ -1717,6 +1751,7 @@ struct GpuModel {
     // One buffer pair per model, including models with many small primitives.
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
+    cuts: Option<wgpu::Buffer>,
     primitives: Vec<GpuPrimitive>,
     /// Each mesh's primitives, as indices into `primitives`.
     meshes: Vec<Vec<usize>>,
@@ -1905,6 +1940,7 @@ impl GpuModel {
             primitives,
             meshes,
             materials,
+            cuts: None,
         }
     }
 }

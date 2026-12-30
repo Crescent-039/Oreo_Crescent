@@ -270,7 +270,7 @@ pub(super) fn emit_model_unit(
     shadow: Option<ModelShadowDraw>,
     pieces: &mut Vec<ObjectPieceInstance>,
     high_terrain: crate::render::locomotor_visual::HighTerrainLift,
-) {
+) -> Option<ModelPose> {
     let ramp = state
         .rules
         .and_then(|rules| super::model_art::model_ramp(rules, draw.house));
@@ -282,15 +282,12 @@ pub(super) fn emit_model_unit(
         frames: model_frames(draw.entity, &declared.model, pose.gun),
         light: ModelLight::Unit,
     };
-    let Some(image) = state
+    let image = state
         .renderer
         .unit_frame
         .models()
         .borrow_mut()
-        .request(request)
-    else {
-        return;
-    };
+        .request(request.clone())?;
     let [x, y, width, height] = image.rect;
     let [center_x, center_y] = draw.center;
     let top = center_y + y as f32;
@@ -382,6 +379,7 @@ pub(super) fn emit_model_unit(
             instance,
         });
     }
+    Some(request)
 }
 
 /// The shadow piece of `declared` at `shadow`: the mask the model page holds

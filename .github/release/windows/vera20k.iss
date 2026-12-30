@@ -204,6 +204,7 @@ Source: "RenderFilters\Core\*.wgsl"; DestDir: "{app}\RenderFilters\Core"; Flags:
 Source: "RenderAssets\DefaultPreset.ini"; DestDir: "{app}\RenderAssets"; Flags: ignoreversion
 Source: "RenderAssets\reshade-shaders\Textures\*"; DestDir: "{app}\RenderAssets\reshade-shaders\Textures"; Flags: ignoreversion
 Source: "RenderAssets\BuildingDepth\*.png"; DestDir: "{app}\RenderAssets\BuildingDepth"; Flags: ignoreversion
+Source: "RenderAssets\Weather\*.wav"; DestDir: "{app}\RenderAssets\Weather"; Flags: ignoreversion
 Source: "Terrain\vera_ice_tiles.ini"; DestDir: "{app}\Terrain"; Flags: ignoreversion
 ; The player's map folder can already contain an edited copy.
 Source: "Maps\Arctic_Circle_16_Ice_Passages.map"; DestDir: "{app}\Maps"; Flags: onlyifdoesntexist uninsneveruninstall; Check: NeedsArcticMap

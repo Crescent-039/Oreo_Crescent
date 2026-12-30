@@ -11,6 +11,28 @@ use crate::sim::combat::unit_damage_response::drop_unit_cargo_crate;
 use crate::sim::movement::foot_mark::foot_mark_remove;
 use crate::sim::world::begin_ship_sinking;
 
+/// Only existing voxel units or explicitly declared models emit fragments.
+/// A model declaration must never turn a voxel aircraft into a voxel unit.
+pub(super) fn vehicle_breakup(
+    target: Option<&crate::sim::game_entity::GameEntity>,
+    category: EntityCategory,
+    overkill: Option<i64>,
+    rules: &RuleSet,
+    names: &StringInterner,
+) -> Option<crate::rules::overkill::VehicleBreakup> {
+    if !matches!(category, EntityCategory::Unit | EntityCategory::Aircraft) {
+        return None;
+    }
+    let mode = rules.general.overkill.vehicle(overkill?)?;
+    let target = target?;
+    let visible = (category == EntityCategory::Unit && target.is_voxel())
+        || (rules.declares_models()
+            && names
+                .object_type(target.type_ref(), rules)
+                .is_some_and(|obj| rules.draws_declared_model(&obj.id)));
+    visible.then_some(mode)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_death(
     world: &mut Simulation,

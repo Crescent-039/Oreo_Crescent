@@ -555,7 +555,11 @@ pub(super) fn dispatch_draw_passes(
         Some((ripple_bounds, mask, camera))
     });
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-    let ground_only = water
+    let weather_ground = renderer.reshade.as_ref().is_some_and(|fx| fx.ground_active())
+        && match_state.match_presentation.tile_atlas.as_ref().is_some_and(|a| a.landscape.is_none())
+        && water.is_some();
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    let ground_only = weather_ground || water
         .as_ref()
         .is_some_and(|(ripples, _, _)| ripples.is_some());
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -720,6 +724,21 @@ pub(super) fn dispatch_draw_passes(
         pass.set_scissor_rect(tac_x, tac_y, tac_w, tac_h);
     }
 
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    if weather_ground && let Some(effects) = &renderer.reshade {
+        drop(pass);
+        effects.encode_weather(
+            crate::render::reshade::Stage::Ground,
+            &renderer.gpu,
+            encoder,
+            view.texture(),
+            tactical,
+            &renderer.batch_renderer,
+            water.as_ref().map(|(_, mask, _)| mask),
+        );
+        pass = begin_main_load_pass(encoder, view, &world_depth);
+        pass.set_scissor_rect(tac_x, tac_y, tac_w, tac_h);
+    }
     if terrain_step != TerrainStep::Restore || ground_only {
         // Native base terrain 0x006D3470 calls FoggedObject::DrawAll
         // (0x004D1890) after the tiles and smudges and before the cell
@@ -1081,6 +1100,19 @@ pub(super) fn dispatch_draw_passes(
         );
     }
 
+    // Ballistic spray and crash smoke follow native Z, below fog and player UI.
+    if let (Some(overlay), Some((buf, count))) = (
+        match_state.match_presentation.selection_overlay.as_ref(),
+        pool.get("wreck_motes"),
+    ) {
+        let batch = &renderer.batch_renderer;
+        let mut pass = begin_main_load_pass(encoder, view, &world_depth);
+        pass.set_scissor_rect(tac_x, tac_y, tac_w, tac_h);
+        batch.draw_zsprite_range(
+            &mut pass, overlay.wreck_mask(),
+            batch.default_zshape_bind_group(), buf, 0, count, false,
+        );
+    }
     // --- Step 8: Debug overlays ---
     // Drawn above entities, below fog and UI, in a pass that opens only while
     // one of them is on.

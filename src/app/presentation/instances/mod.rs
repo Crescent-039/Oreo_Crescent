@@ -26,6 +26,7 @@ fn layer_check() -> bool {
 mod helpers;
 pub(crate) mod model_frame;
 pub(crate) mod model_shatter;
+pub(crate) mod glb_shatter;
 pub(crate) use helpers::*;
 mod anim_draw;
 #[cfg(all(test, tests_app_presentation_instances))]

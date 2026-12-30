@@ -1299,6 +1299,8 @@ pub(crate) fn unit_visitor<'a>(
                 } else {
                     None
                 };
+                let mut model_snapshot = None;
+                let mut debris_shadow = None;
                 if let Some(declared) = declared_model {
                     let shadow = model_shadow_draw(
                         match_state,
@@ -1313,7 +1315,12 @@ pub(crate) fn unit_visitor<'a>(
                         shadow_slope,
                         [center_x, center_y],
                     );
-                    super::model_units::emit_model_unit(
+                    debris_shadow = shadow.as_ref().map(|s| super::glb_shatter::Shadow {
+                        anchor: s.anchor,
+                        z_adjust: s.z_adjust,
+                        distant: s.considered_aircraft,
+                    });
+                    model_snapshot = super::model_units::emit_model_unit(
                         super::model_units::ModelUnitContext {
                             platform,
                             renderer,
@@ -1675,12 +1682,18 @@ pub(crate) fn unit_visitor<'a>(
                 // Keep only recently visible poses. A death event may arrive
                 // after the simulation has already dropped the source object.
                 if carried.is_none()
-                    && declared_model.is_none()
-                    && entity.category() == EntityCategory::Unit
-                    && objects.collect_shatter_poses
+                    && ((model_snapshot.is_some()
+                        && objects.collect_glb_poses
+                        && matches!(entity.category(), EntityCategory::Unit | EntityCategory::Aircraft))
+                        || (declared_model.is_none()
+                            && entity.category() == EntityCategory::Unit
+                            && objects.collect_shatter_poses))
                     && let Some(part) = pieces[body_pieces_start..].iter().find(|p| {
                         let s = &p.instance;
-                        s.draw_state.fx_flags & FX_SHADOW == 0
+                        // GLB shadows are atlas edits with a default draw state.
+                        // Take depth, team lighting and visibility from the body.
+                        (model_snapshot.is_none() || matches!(p.target, ObjectTexture::ShpPage(_)))
+                            && s.draw_state.fx_flags & FX_SHADOW == 0
                             && s.alpha > 0.0
                             && in_view(
                                 s.position[0],
@@ -1695,34 +1708,52 @@ pub(crate) fn unit_visitor<'a>(
                             )
                     })
                 {
-                    objects.shatter_poses.push((
-                        entity.stable_id(),
-                        super::model_shatter::Pose {
-                            tick: sim.session().binary_frame(),
-                            kind: type_str.into(),
-                            origin: body_point,
-                            base: part.instance,
-                            params: crate::render::vxl_raster::VxlRenderParams {
-                                frame: anim_frame,
-                                facing: body_facing,
-                                slope_type: stable_slope_for_key(slope_state),
-                                slope_blend: slope_blend_for_render_state(slope_state),
-                                ..Default::default()
+                    if let Some(glb) = model_snapshot {
+                        objects.glb_poses.push((
+                            entity.stable_id(),
+                            super::glb_shatter::Pose {
+                                tick: sim.session().binary_frame(),
+                                glb: Box::new(glb),
+                                shadow: debris_shadow,
+                                site: super::glb_shatter::Site::capture(
+                                    geometry.xyz, entity.on_bridge(),
+                                    entity.crash.is_crashing(), entity.sinking.is_active(),
+                                ),
+                                velocity: [0.; 2],
+                                origin: body_point,
+                                base: part.instance,
                             },
-                            tilt: match body {
-                                BodyDraw::Pose(tilt) => Some(tilt),
-                                _ => ground_pose.map(PoseTilt::Ground),
+                        ));
+                    } else {
+                        objects.shatter_poses.push((
+                            entity.stable_id(),
+                            super::model_shatter::Pose {
+                                tick: sim.session().binary_frame(),
+                                kind: type_str.into(),
+                                origin: body_point,
+                                base: part.instance,
+                                params: crate::render::vxl_raster::VxlRenderParams {
+                                    frame: anim_frame,
+                                    facing: body_facing,
+                                    slope_type: stable_slope_for_key(slope_state),
+                                    slope_blend: slope_blend_for_render_state(slope_state),
+                                    ..Default::default()
+                                },
+                                tilt: match body {
+                                    BodyDraw::Pose(tilt) => Some(tilt),
+                                    _ => ground_pose.map(PoseTilt::Ground),
+                                },
+                                turret_frame,
+                                turret_facing: (render_pose.turret >> 8) as u8,
+                                turret_offset: model.turret_offset,
+                                turret_index,
+                                pitch: crate::render::vxl_raster::voxel_facing_step_u16(
+                                    render_pose.barrel,
+                                ) as i8
+                                    - 8,
                             },
-                            turret_frame,
-                            turret_facing: (render_pose.turret >> 8) as u8,
-                            turret_offset: model.turret_offset,
-                            turret_index,
-                            pitch: crate::render::vxl_raster::voxel_facing_step_u16(
-                                render_pose.barrel,
-                            ) as i8
-                                - 8,
-                        },
-                    ));
+                        ));
+                    }
                 }
                 if let Some(frame) = entity.local_look().model_frame {
                     super::model_frame::apply(frame, body_point, pieces, |p| &mut p.instance);

@@ -2337,10 +2337,10 @@ fn commit_entity(
                     rules,
                 );
             }
-            if fatal_category == EntityCategory::Unit
-                && let Some(mode) = overkill.and_then(|p| rules.general.overkill.vehicle(p))
-                && world.substrate.entities.get(target_id).is_some_and(|e| e.is_voxel())
-            {
+            if let Some(mode) = receiver_death::vehicle_breakup(
+                world.substrate.entities.get(target_id), fatal_category,
+                overkill, rules, &world.interner,
+            ) {
                 world.lifecycle_outputs.emit(crate::sim::world::LifecycleOutput::VoxelVehicleKilled {
                     id: target_id,
                     tick: world.session.binary_frame(),

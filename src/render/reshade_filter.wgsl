@@ -35,8 +35,7 @@ fn vera_visibility(world: vec2f) -> f32 {
         || any(pixel < vec2i(0)) || any(pixel >= vec2i(textureDimensions(vera_shroud_plane))) {
         return 1.0;
     }
-    let native_a = textureLoad(vera_shroud_plane, pixel, 0).r * 255.0;
-    return smoothstep(2.0, 64.0, native_a);
+    return oreo_weather_visibility(u32(round(textureLoad(vera_shroud_plane, pixel, 0).r * 255.0)));
 }
 // Engine-owned pose encoding and directional response. Day/night filters
 // supply the ambient colour and the shadowed incident sunlight.

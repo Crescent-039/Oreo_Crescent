@@ -72,6 +72,22 @@ def waiting_result(directory, data):
 
 
 class WindowsSigningTests(unittest.TestCase):
+    def test_weather_bundle_is_complete_and_pinned(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            package = Path(temporary)
+            package_fixture(package)
+            tracks = {f"{signing.WEATHER_DIR}/{name}.wav"
+                      for name in ("wind", "rain", "snow", "dust", "surf", "thunder")}
+            files = signing.package_files(package, signing.PACKAGE_FILES)
+            self.assertEqual({p for p in files if p.startswith(signing.WEATHER_DIR + "/")}, tracks)
+            track = package / signing.WEATHER_DIR / "wind.wav"
+            track.write_bytes(b"unexpected")
+            with self.assertRaisesRegex(RuntimeError, "wind.wav"):
+                signing.package_files(package, signing.PACKAGE_FILES)
+            track.unlink()
+            with self.assertRaisesRegex(RuntimeError, "Weather"):
+                signing.package_files(package, signing.PACKAGE_FILES)
+
     def test_invalid_filter_bundle_is_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:
             package = Path(temporary)

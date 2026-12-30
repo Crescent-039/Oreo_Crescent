@@ -41,6 +41,10 @@ impl ColorAdjustment {
 pub(crate) enum Unit {
     #[default]
     Percent,
+    #[serde(skip)]
+    WholePercent,
+    #[serde(skip)]
+    Celsius,
     Degrees,
     Hours,
     Seconds,

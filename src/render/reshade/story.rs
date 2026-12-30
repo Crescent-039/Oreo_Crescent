@@ -15,7 +15,10 @@ pub(super) struct StoryFx {
 impl Effects {
     pub(super) fn effective_snow(&self) -> Tuning {
         let mut t = self.tuning;
-        if let Some(look) = self.story.light
+        if self.weather_active() {
+            t.snow_density = 0.;
+        } else if t.weather.mode != crate::render::climate::Mode::Off
+            && let Some(look) = self.story.light
             && let Some(amount) = look.snow
         {
             t.snow_density = amount;
@@ -35,7 +38,10 @@ impl Effects {
         } else {
             self.custom.as_ref()
         };
-        selected.filter(|f| self.quality.allow_filter(f.options.live_lighting))
+        selected.filter(|f| {
+            self.quality.allow_filter(f.options.live_lighting)
+                && !(self.weather_active() && weather::managed_filter(f))
+        })
     }
     pub(super) fn selected_mut(&mut self) -> Option<&mut CustomFilter> {
         self.selected()?;

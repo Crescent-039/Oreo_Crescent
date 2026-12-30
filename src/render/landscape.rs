@@ -54,14 +54,14 @@ pub(crate) fn settings(ini: &IniFile) -> Option<LandscapeProfile> {
 }
 
 #[derive(PartialEq, Debug, Copy, Clone)]
-struct WeatherState {
-    snow: u8,
-    wet: u8,
+pub(super) struct WeatherState {
+    pub(super) snow: u8,
+    pub(super) wet: u8,
 }
 
 /// All four phases come from the match clock, not a client frame counter.
 /// Rounding to percent allows stationary cameras to keep their ground copy.
-fn climate(s: &Surface, frame: u32) -> WeatherState {
+pub(super) fn climate(s: &Surface, frame: u32) -> WeatherState {
     let biome_snow = if s.biome == Biome::Tundra { 74 } else { 0 };
     let snow = s.snow.unwrap_or(biome_snow) as f32;
     let wet = s.moisture as f32;
@@ -127,6 +127,7 @@ pub(crate) struct Landscape {
     bindings: wgpu::BindGroup,
     constants: wgpu::Buffer,
     weather: WeatherState,
+    ground: super::climate::Field,
     device: wgpu::Device,
     base_views: [wgpu::TextureView; 4],
     atlas: marks::Atlas,
@@ -203,7 +204,7 @@ impl Landscape {
         let weather = climate(&style, 0);
         let constants = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Landscape weather"),
-            size: 48,
+            size: (48 + std::mem::size_of::<super::climate::Field>()) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -250,6 +251,7 @@ impl Landscape {
             bindings,
             constants,
             weather,
+            ground: Default::default(),
             device: device.clone(),
             base_views,
             atlas,
@@ -299,12 +301,33 @@ impl Landscape {
         queue: &wgpu::Queue,
         frame: u32,
         contacts: impl Iterator<Item = Contact>,
+        atmosphere: &super::climate::Field,
     ) {
+        let ground = atmosphere.ground();
+        let w = if ground.active() {
+            WeatherState {
+                wet: (ground.base.soil[0] * 100.).round() as u8,
+                snow: (ground.base.soil[1] * 100.).round() as u8,
+            }
+        } else {
+            climate(&self.style, frame)
+        };
+        if self.ground != ground || self.weather != w {
+            self.epoch = self.epoch.wrapping_add(1);
+            queue.write_buffer(&self.constants, 0, bytemuck::cast_slice(&uniforms(&self.style, w)));
+            queue.write_buffer(&self.constants, 48, bytemuck::bytes_of(&ground));
+            self.weather = w;
+            self.ground = ground;
+            // Tuner changes and cinematic shots can arrive on a frozen game tick.
+            if self.last == Some(frame) {
+                queue.write_buffer(&self.constants, 40, bytemuck::bytes_of(&(frame as f32 / 30.)));
+                return;
+            }
+        }
         if self.last == Some(frame) {
             return;
         }
         self.last = Some(frame);
-        let w = climate(&self.style, frame);
         self.wakes.begin(frame);
         let contacts = contacts.inspect(|contact| {
             if let Contact::Wake(id, pos) = *contact {
@@ -312,7 +335,10 @@ impl Landscape {
             }
         });
         if self.style.tracks || self.style.scars {
-            let wash = if matches!(self.style.weather, Weather::Clear) {
+            let wash = if atmosphere.active() {
+                let [rain, snow, _, dust] = atmosphere.base.fall;
+                ((rain + snow + dust) * 9.).min(16.) as u32
+            } else if matches!(self.style.weather, Weather::Clear) {
                 0
             } else {
                 u32::from(w.wet.max(w.snow)) / 12
@@ -333,17 +359,9 @@ impl Landscape {
                 &self.constants,
             );
         }
-        if resized || uploaded != 0 || w != self.weather {
+        if resized || uploaded != 0 {
             self.uploads += u64::from(uploaded);
             self.epoch = self.epoch.wrapping_add(1);
-            if self.weather != w {
-                queue.write_buffer(
-                    &self.constants,
-                    0,
-                    bytemuck::cast_slice(&uniforms(&self.style, w)),
-                );
-                self.weather = w;
-            }
         }
         // Time and wake motion affect only the water overlay. They must
         // never evict the static land, including its colored beach, from

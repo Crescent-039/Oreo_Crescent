@@ -37,6 +37,7 @@ pub mod installed;
 pub(crate) mod iso_tile_flood;
 pub mod lat;
 pub mod landscape;
+pub mod climate;
 pub mod lighting;
 pub mod map_export;
 pub mod map_file;

@@ -251,9 +251,10 @@ impl WaterRipples {
         let [x, y, width, height] = bounds;
 
         let mut quad = custom_quad(bounds);
+        let tuning = effects.weather_tuning();
         quad.params = [
-            effects.tuning().water,
-            effects.tuning().water_speed,
+            tuning.water,
+            tuning.water_speed,
             0.0,
             0.0,
         ];

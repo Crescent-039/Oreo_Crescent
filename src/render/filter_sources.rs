@@ -29,8 +29,16 @@ impl ShaderFiles {
     }
 
     pub(super) fn read(&self, name: &str) -> Result<String> {
+        self.read_relative(&Path::new("Core").join(name))
+    }
+
+    pub(super) fn filter(&self, name: &str) -> Result<String> {
+        self.read_relative(Path::new(name))
+    }
+
+    fn read_relative(&self, name: &Path) -> Result<String> {
         for root in &self.roots {
-            let path = root.join("Core").join(name);
+            let path = root.join(name);
             match std::fs::read_to_string(&path) {
                 Ok(mut text) => {
                     if text.starts_with('\u{feff}') {
@@ -44,7 +52,7 @@ impl ShaderFiles {
                 Err(e) => return Err(e).with_context(|| format!("Reading {}", path.display())),
             }
         }
-        anyhow::bail!("Missing RenderFilters/Core/{name} in {:?}", self.roots)
+        anyhow::bail!("Missing RenderFilters/{} in {:?}", name.display(), self.roots)
     }
 
     pub(super) fn join(&self, names: &[&str]) -> Result<String> {

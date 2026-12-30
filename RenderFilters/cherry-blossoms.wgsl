@@ -59,23 +59,44 @@ fn blossom_layer(
     return vec4f(color * alpha, alpha);
 }
 
-@fragment
-fn main(input: VeraPixel) -> @location(0) vec4f {
-    let pixel = input.position.xy;
-    let scene = vera_sample_color(pixel);
-    if input.args.x == 0.0 || input.params.y == 0.0 { return scene; }
-    let world = vera_world_at(pixel);
-    let visibility = vera_visibility(world);
-    if visibility == 0.0 { return scene; }
-
+fn blossom_sky(input: VeraPixel, scene: vec4f, visibility: f32, air: OreoAir) -> vec3f {
+    let world = vera_world_at(input.position.xy) - air.motion.xy * input.args.y * vec2f(37., 11.);
     let angle = radians(input.args.z);
     let direction = vec2f(sin(angle), cos(angle));
     let time = input.params.z;
-    let opacity = input.params.y * visibility;
+    let opacity = input.params.y * visibility * (1.0 - 0.26 * saturate(air.fall.x));
     let distant = blossom_layer(world, direction, time, input, 43.0, 32.0, 2.05, 0.32, 0.48 * opacity, 53u);
     let middle = blossom_layer(world, direction, time, input, 67.0, 54.0, 3.55, 0.56, 0.79 * opacity, 137u);
     let near = blossom_layer(world, direction, time, input, 101.0, 82.0, 5.45, 0.79, opacity, 311u);
     let under = scene.rgb * (1.0 - distant.a) + distant.rgb;
     let layer = under * (1.0 - middle.a) + middle.rgb;
-    return vec4f(layer * (1.0 - near.a) + near.rgb, scene.a);
+    return layer * (1.0 - near.a) + near.rgb;
+}
+
+@fragment
+fn main(input: VeraPixel) -> @location(0) vec4f {
+    let pixel = input.position.xy;
+    let scene = vera_sample_color(pixel);
+    if input.args.x == 0.0 || input.params.y == 0.0 { return scene; }
+    let visibility = vera_visibility(vera_world_at(pixel));
+    if visibility == 0.0 { return scene; }
+    // Mix the layers at their own integrated positions. Blending displacements
+    // would stretch petals across the boundary after a long-running storm.
+    var color = vec3f(0.);
+    var weight = 1.;
+    if oreo_environment.clock.y > 0.5 {
+        let xy = vera_weather_cell(pixel);
+        for (var i=u32(oreo_environment.clock.y); i>0u; i-=1u) {
+            let zone = oreo_environment.zones[i-1u];
+            let amount = oreo_zone_weight(xy, zone.bounds) * zone.air.motion.w;
+            if amount<=0. {continue;}
+            color += weight*amount*blossom_sky(input,scene,visibility,zone.air);
+            weight *= 1.-amount;
+            if weight<0.001 {break;}
+        }
+    }
+    if weight>=0.001 {
+        color += weight*blossom_sky(input,scene,visibility,oreo_environment.base);
+    }
+    return vec4f(color,scene.a);
 }
