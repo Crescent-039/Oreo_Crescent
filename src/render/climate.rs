@@ -147,6 +147,28 @@ impl Controls {
         }
         self
     }
+    fn deposit_seconds(self, frames: u32) -> f32 {
+        frames as f32 / 15. * self.deposits * 0.01
+    }
+    // Older terrain maps key their surface curves to the calendar. Adjust
+    // progress inside each season without advancing the rest of the world.
+    fn terrain_tick(self, surface: &Surface, tick: u32) -> u32 {
+        if self.deposits == 0. {
+            return 0;
+        }
+        if self.deposits == 100. {
+            return tick;
+        }
+        let speed = f64::from(self.deposits) / 100.;
+        if surface.weather != Weather::Seasons {
+            return (f64::from(tick) * speed).round() as u32;
+        }
+        let period = surface.period.max(1);
+        let phase = f64::from(tick % period) * 4. / f64::from(period);
+        let t = phase.fract();
+        let progress = t * speed / (1. - t + t * speed);
+        ((phase.floor() + progress) * f64::from(period) * 0.25).round() as u32
+    }
     fn profile(self) -> Profile {
         Profile {
             kind: self.mode.kind(),
@@ -280,8 +302,12 @@ impl Field {
         if !self.active() {
             return Self::default();
         }
+        // Temperature and its coverage only affect the live atmosphere.
+        let deposits = |[wet, snow, dust, _]: [f32; 4]| {
+            [wet, snow, dust, 0.].map(|v| (v * 100.).round() * 0.01)
+        };
         let convert = |a: Sample| Sample {
-            soil: a.soil.map(|s| (s * 100.).round() * 0.01),
+            soil: deposits(a.soil),
             motion: [0., 0., 0., 1.],
             ..Default::default()
         };
@@ -293,7 +319,7 @@ impl Field {
         for i in 0..self.count() {
             out.zones[i] = District {
                 bounds: self.zones[i].bounds,
-                coverage: self.zones[i].coverage.map(|v| (v * 100.).round() * 0.01),
+                coverage: deposits(self.zones[i].coverage),
                 air: convert(self.zones[i].air),
             };
         }
@@ -540,7 +566,7 @@ impl Cue {
             .or(l.temperature)
             .is_some()
     }
-    fn apply(self, a: &mut Sample) {
+    fn apply(self, a: &mut Sample, controls: Controls) {
         let l = self.light;
         let mut b = *a;
         let amount = smooth((self.duration.saturating_sub(self.elapsed) as f32 / 12.).min(1.));
@@ -572,7 +598,7 @@ impl Cue {
             snow: a.soil[1],
             dust: a.soil[2],
         };
-        g.step(b, self.elapsed as f32 / 15.);
+        g.step(b, controls.deposit_seconds(self.elapsed));
         g.store(&mut b);
         *a = a.lerp(b, amount);
     }
@@ -669,7 +695,7 @@ impl Climate {
         };
         field.base = if legacy {
             let s = surface.unwrap();
-            let w = super::landscape::climate(s, tick);
+            let w = super::landscape::climate(s, c.terrain_tick(s, tick));
             let mut a = from_terrain(s, tick).unwrap_or_default();
             a.soil[0] = w.wet as f32 * 0.01;
             a.soil[1] = w.snow as f32 * 0.01;
@@ -703,7 +729,7 @@ impl Climate {
             let mut start = tick.saturating_sub(1800);
             while start < tick {
                 let end = start.saturating_add(30 - start % 30).min(tick);
-                let dt = (end - start) as f32 / 15. * c.deposits * 0.01;
+                let dt = c.deposit_seconds(end - start);
                 let sample_at = start + (end - start) / 2;
                 let a = timetable(p, sample_at);
                 ground[0].step(a, dt);
@@ -733,11 +759,11 @@ impl Climate {
             }
         }
         if let Some(scene) = cue {
-            scene.apply(&mut field.base);
+            scene.apply(&mut field.base, c);
             field.style[0] = scene.light.size;
             field.style[2] = scene.light.speed;
             for z in &mut field.zones[..p.zones.len()] {
-                scene.apply(&mut z.air);
+                scene.apply(&mut z.air, c);
             }
         }
         self.field = field;
@@ -816,6 +842,51 @@ mod tests {
         assert!(a.field.sample([40.5, 60.5]).fall[1] > 0.9);
     }
     #[test]
+    fn scene_and_regions_scale_surface_time_without_slowing_the_weather() {
+        let mut env = world("Mode=Clear\nZone1=Base,10,10,6,3,Fog,100,12,20,55");
+        let surface = Surface {
+            moisture: 23,
+            snow: Some(18),
+            ..Default::default()
+        };
+        for channel in [0, 1, 2] {
+            let cue = Cue {
+                light: Lighting {
+                    rain: (channel == 0).then_some(1.),
+                    snow: (channel == 1).then_some(1.),
+                    sand: (channel == 2).then_some(1.),
+                    speed: 1.,
+                    size: 1.,
+                    ..Default::default()
+                },
+                elapsed: 150,
+                duration: 300,
+                cinematic: true,
+            };
+            let mut previous = -1.;
+            for deposits in [0., 50., 100., 200.] {
+                let controls = Controls {
+                    deposits,
+                    ..Default::default()
+                };
+                env.update(0, Some(&surface), controls, 1., Some(cue));
+                let field = env.field;
+                let mut initial = Ground::start(Some(&surface));
+                initial.step(field.base, 10. * deposits / 100.);
+                let expected = [initial.wet, initial.snow, initial.dust];
+                for air in [field.base, field.zones[0].air] {
+                    assert_eq!(air.fall[[0, 1, 3][channel]], 1.);
+                    for (actual, target) in air.soil.into_iter().zip(expected) {
+                        assert!((actual - target).abs() < 1e-6);
+                    }
+                }
+                assert!(field.base.soil[channel] > previous);
+                previous = field.base.soil[channel];
+                assert_eq!(field.clock[0], 10.);
+            }
+        }
+    }
+    #[test]
     fn scene_override_does_not_change_the_map_and_off_disables_everything() {
         let mut a = world("Mode=Storm\nZone1=Base,10,10,6,3,Fog,100,12,20,55");
         let c = Controls::default();
@@ -849,6 +920,61 @@ mod tests {
             Some(cue),
         );
         assert!(!a.field.active());
+    }
+    #[test]
+    fn terrain_rate_changes_only_the_ground_and_keeps_the_season_boundaries() {
+        for weather in [Weather::Rain, Weather::Snow, Weather::Seasons] {
+            let surface = Surface {
+                moisture: 35,
+                snow: Some(23),
+                weather,
+                period: 1200,
+                ..Default::default()
+            };
+            let mut env = Climate::default();
+            let mut sample = |tick, deposits| {
+                let c = Controls {
+                    deposits,
+                    ..Default::default()
+                };
+                env.update(tick, Some(&surface), c, 1., None);
+                env.field.base
+            };
+            let start = sample(0, 100.);
+            let paused = sample(450, 0.);
+            assert_eq!(&paused.soil[..3], &start.soil[..3]);
+            let slow = sample(450, 50.);
+            let normal = sample(450, 100.);
+            let fast = sample(450, 200.);
+            for air in [paused, slow, fast] {
+                assert_eq!(air.fall, normal.fall);
+                assert_eq!(air.motion, normal.motion);
+            }
+            assert_ne!(slow.soil, normal.soil);
+            assert_ne!(fast.soil, normal.soil);
+            if weather == Weather::Seasons {
+                for tick in [300, 600, 900, 1200] {
+                    assert_eq!(sample(tick, 50.).soil, sample(tick, 200.).soil);
+                }
+            }
+        }
+    }
+    #[test]
+    fn terrain_cache_ignores_temperature_but_tracks_deposits_and_extent() {
+        let mut env = world("Mode=Clear\nZone1=Base,10,10,6,3,Fog,100,12,20,55");
+        env.update(17, None, Controls::default(), 1., None);
+        let mut field = env.field;
+        let before = field.ground();
+        field.base.soil[3] = -17.;
+        field.zones[0].air.soil[3] = 31.;
+        field.zones[0].coverage[3] = 0.;
+        assert_eq!(before, field.ground());
+        assert_eq!(field.base.soil[3], -17.);
+        field.zones[0].coverage[1] = 0.42;
+        assert_ne!(before, field.ground());
+        field = env.field;
+        field.base.soil[2] += 0.1;
+        assert_ne!(before, field.ground());
     }
     #[test]
     fn high_ticks_duplicates_and_invalid_tuner_values_are_bounded() {
