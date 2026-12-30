@@ -2,6 +2,7 @@
 //! never loads these files, receives their handles or advances their clocks.
 mod audio;
 mod bindings;
+mod deferred;
 mod frame;
 mod tracking;
 use tracking::{ObjectKey, Observations, Trail};
@@ -233,6 +234,7 @@ impl Cast {
 
 #[derive(Default)]
 pub(crate) struct BattleFx {
+    deferred_visuals: deferred::DeferredVisuals,
     checked: bool,
     now: u64,
     quality: u8,

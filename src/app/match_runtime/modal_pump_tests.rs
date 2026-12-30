@@ -10,6 +10,7 @@ fn lend_plain_frame(host: &mut crate::app::match_runtime::sim_host::SimHost) {
         let native_frame = runtime.simulation.session().binary_frame();
         Box::new(ThreadedTick {
             finish: FrameFinish {
+                resuming: false,
                 native_frame,
                 local_owner_for_fog: None,
                 local_owner_name: None,

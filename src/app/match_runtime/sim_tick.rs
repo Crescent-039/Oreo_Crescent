@@ -2782,6 +2782,7 @@ fn advance_one_simulation_frame(
         .model
         .production_factory_visits(&rt.simulation);
     let mut finish = FrameFinish {
+        resuming,
         native_frame,
         local_owner_for_fog,
         local_owner_name,
@@ -3077,6 +3078,7 @@ fn advance_one_simulation_frame(
 
 /// What a frame's tail needs from before its tick.
 struct FrameFinish {
+    resuming: bool,
     native_frame: u32,
     local_owner_for_fog: Option<String>,
     local_owner_name: Option<String>,
@@ -3303,6 +3305,7 @@ fn finish_simulation_frame(
     mouse_scroll: Option<(f32, f32)>,
 ) -> bool {
     let FrameFinish {
+        resuming,
         native_frame,
         local_owner_for_fog,
         local_owner_name,
@@ -3339,6 +3342,13 @@ fn finish_simulation_frame(
                 &rt.resources.rules,
                 local_owner_name.as_deref(),
             );
+            // Logic, the network queue and the commit may reach us in
+            // separate calls. Only the committed picture sees their union.
+            let visual_batch = state
+                .match_state
+                .match_presentation
+                .battle_fx
+                .collect_visuals(resuming, &mut output);
             if output.outcome_waiting || output.trigger_movie_waiting {
                 // House4F860B/4F8732 pauses after MPlayer_Defeated has
                 // already posted its text (4FC271/4FC34F). The sim handed
@@ -3565,12 +3575,13 @@ fn finish_simulation_frame(
                 local_owner_name.as_deref(),
                 &mut placement_sounds,
             );
+            let visual_events = visual_batch.as_deref().unwrap_or(&frame_sound_events);
             if tick_result.frame_committed {
                 state.match_state.match_presentation.battle_fx.observe(
                     sim,
                     &resources.rules,
                     state.process_assets.manager(),
-                    &frame_sound_events,
+                    visual_events,
                     &surface_impacts,
                     &output.fire_events,
                     local_owner_name.as_deref(),
@@ -3583,7 +3594,7 @@ fn finish_simulation_frame(
             if resources.rules.general.chrono_fold && tick_result.frame_committed {
                 state.match_state.match_presentation.chrono_fold.observe(
                     sim,
-                    &frame_sound_events,
+                    visual_events,
                     local_owner_name.as_deref(),
                     super::super_selection::chrono_warp_selected(
                         state.match_state.input.targeting_mode.as_ref(),
@@ -3597,7 +3608,7 @@ fn finish_simulation_frame(
                 state.match_state.match_presentation.storm_front.observe(
                     sim,
                     &resources.rules,
-                    &frame_sound_events,
+                    visual_events,
                     local_owner_name.as_deref(),
                     state.match_state.sandbox_full_visibility,
                 );
