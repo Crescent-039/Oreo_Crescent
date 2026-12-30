@@ -32,6 +32,7 @@ TerrainImpact.RimHeight=0.58
 TerrainImpact.Scorch=0.84
 TerrainImpact.Debris=0.8
 TerrainImpact.VegetationDamage=0.96
+TerrainImpact.WaveFrames=34
 TerrainImpact.Lifetime=-1
 ```
 
@@ -45,6 +46,7 @@ TerrainImpact.Lifetime=-1
 | `.Scorch` | 0 到 1 | 灼烧变色程度 |
 | `.Debris` | 0 到 1 | 外圈碎块与抛土 |
 | `.VegetationDamage` | 0 到 1 | 冲击附近程序植被的强度，0 保留植被。按根部距爆心的距离衰减 |
+| `.WaveFrames` | 0 到 600，单位为逻辑帧 | 冲击传播至程序植被作用范围边缘的时间。按根部距离线性延迟，近处可倒伏，外围弯曲后恢复。省略、越界或 0 沿用即时响应。不延迟伤害、弹坑或地图物件死亡。可配合 [BattleFX](forge-battle-fx.md) 的扩散环 |
 | `.Lifetime` | -1、0 或 1 到 216000，单位为逻辑帧 | 省略时继承地图的 `Retention`。-1 保留到本局结束，0 自然消退，正整数为定时移除 |
 
 小数参数直接写 `0.65`。逐项解析，超出范围的数值和未知类型回退到对应默认值。地图上的 `Craters` 调整凹凸和碎屑的强度，保留灼痕。关闭 `Scars` 则不创建程序化的地面战痕。地图预放的装饰仍可见。
