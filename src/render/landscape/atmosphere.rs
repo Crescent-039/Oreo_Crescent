@@ -31,7 +31,7 @@ pub(super) fn apply_climate(
         // Live river ripples, wave crests and tree motion use the same storm.
         u[14] = u[14].max(air.wind().min(1.));
         u[15] = u[15].max(gust);
-        u[16] = gust;
+        u[16] = u[16].max(gust);
         u[17] = rain.min(1.);
         u[18] = snow.min(1.);
         u[19] = u[19].max(air.sky[2].min(1.));
@@ -95,7 +95,7 @@ pub(super) fn sunlight(s: &Surface, frame: u32) -> [f32; 4] {
     ]
 }
 
-pub(super) fn phase(s: &Surface, frame: u32) -> f32 {
+pub(in crate::render) fn phase(s: &Surface, frame: u32) -> f32 {
     let speed = if s.weather == Weather::Seasons {
         (frame % s.period) as f32 * 4. / s.period as f32
     } else {
@@ -107,6 +107,37 @@ pub(super) fn phase(s: &Surface, frame: u32) -> f32 {
 fn blend(a: f32) -> f32 {
     let p = a.clamp(0., 1.);
     p * p * (3. - 2. * p)
+}
+
+// The landscape pass and the dynamic weather pass share one authored front.
+// In particular, seasonal soil can turn white without any falling snow.
+fn weather_front(time: f32) -> f32 {
+    0.5 + 0.32 * (time * 0.172).sin() + 0.18 * (time * 0.333 + 1.72).sin()
+}
+
+fn rain_snow(s: &Surface, [summer, autumn, winter, spring]: [f32; 4], front: f32) -> [f32; 2] {
+    let pct = |v: u8| f32::from(v) / 100.;
+    let snowfall = match s.weather {
+        Weather::Blizzard => 1.,
+        Weather::Snow => pct(s.precipitation),
+        Weather::Seasons => pct(s.precipitation) * winter * (0.28 + 0.72 * front),
+        _ => 0.,
+    };
+    let rain = match s.weather {
+        Weather::Storm => 1.,
+        Weather::Rain => pct(s.precipitation),
+        Weather::Seasons => {
+            pct(s.precipitation)
+                * (spring * 0.69 + autumn + summer * 0.13)
+                * blend((front - 0.19) * 1.8)
+        }
+        _ => 0.,
+    };
+    [rain, snowfall]
+}
+
+pub(in crate::render) fn terrain_precipitation(s: &Surface, frame: u32) -> [f32; 2] {
+    rain_snow(s, year(phase(s, frame)), weather_front(frame as f32 / 30.))
 }
 
 // A cold pool forms overnight, hangs on after sunrise, then burns off.
@@ -212,29 +243,14 @@ impl WeatherFrame {
         );
         let gust = if extreme { 1.0 } else { pct(s.gusts) };
         let breeze = pct(s.wind);
-        let front = 0.5 + 0.32 * (time * 0.172).sin() + 0.18 * (time * 0.333 + 1.72).sin();
+        let front = weather_front(time);
         let squall = if extreme {
             0.95
         } else {
             gust * blend((front - 0.32) * 1.96)
                 * (0.30 * summer + autumn + 0.96 * winter + 0.64 * spring)
         };
-        let snowfall = match s.weather {
-            Weather::Blizzard => 1.,
-            Weather::Snow => pct(s.precipitation),
-            Weather::Seasons => pct(s.precipitation) * winter * (0.28 + 0.72 * front),
-            _ => 0.,
-        };
-        let rain = match s.weather {
-            Weather::Storm => 1.,
-            Weather::Rain => pct(s.precipitation),
-            Weather::Seasons => {
-                pct(s.precipitation)
-                    * (spring * 0.69 + autumn + summer * 0.13)
-                    * blend((front - 0.19) * 1.8)
-            }
-            _ => 0.,
-        };
+        let [rain, snowfall] = rain_snow(s, [summer, autumn, winter, spring], front);
         let (west, sun) = solar_arc(s, frame).sin_cos();
         let night = blend((0.31 - sun) / 1.09);
         let horizon = blend(1. - sun.abs() * 2.1);

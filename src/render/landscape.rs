@@ -2,6 +2,7 @@
 //! Ground classes stay fixed to the authored geography. Live TMP coverage,
 //! elevation, Z, bridges, damage decals and water remain authoritative.
 mod atmosphere;
+pub(super) use atmosphere::{phase as terrain_phase, terrain_precipitation};
 mod canopy;
 mod field;
 mod interactions;

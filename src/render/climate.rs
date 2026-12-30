@@ -420,7 +420,7 @@ fn wind_path(p: &Plan, tick: u32, legacy: Option<&Surface>) -> [f32; 2] {
     let seasons = legacy.filter(|s| s.weather == Weather::Seasons);
     if seasons.is_none() && p.base.kind != Kind::Cycle && p.steps.is_empty() {
         let a = legacy
-            .and_then(|s| from_terrain(s, 0))
+            .and_then(|s| terrain_profile(s, 0))
             .unwrap_or_else(|| Sample::from(p.base));
         return [seconds * a.sky[0], seconds * a.sky[1]];
     }
@@ -450,7 +450,7 @@ fn wind_path(p: &Plan, tick: u32, legacy: Option<&Surface>) -> [f32; 2] {
     if let Some(s) = seasons {
         let len = period as f32 / 4.;
         for i in 0..4 {
-            let at = |j: u32| from_terrain(s, period * j / 4).unwrap_or_default();
+            let at = |j: u32| terrain_profile(s, period * j / 4).unwrap_or_default();
             segment(i as f32 * len, (i + 1) as f32 * len, len, at(i), at(i + 1));
         }
     } else if p.base.kind == Kind::Cycle {
@@ -604,8 +604,18 @@ impl Cue {
     }
 }
 
-fn from_terrain(s: &Surface, tick: u32) -> Option<Sample> {
-    let fixed = |kind| Sample::from(Profile::new(kind));
+fn terrain_profile(s: &Surface, tick: u32) -> Option<Sample> {
+    // Wind integration uses this profile at every seasonal boundary. Computing
+    // the precipitation front is only necessary for the current instant.
+    let fixed = |kind| {
+        let mut profile = Profile::new(kind);
+        let wind = u16::from(s.wind);
+        profile.speed = match kind {
+            Kind::Storm | Kind::Blizzard | Kind::Sand => wind.max(profile.speed),
+            _ => wind,
+        };
+        Sample::from(profile)
+    };
     match s.weather {
         Weather::Clear => None,
         Weather::Rain => Some(fixed(Kind::Rain)),
@@ -614,12 +624,22 @@ fn from_terrain(s: &Surface, tick: u32) -> Option<Sample> {
         Weather::Blizzard => Some(fixed(Kind::Blizzard)),
         Weather::Sandstorm => Some(fixed(Kind::Sand)),
         Weather::Seasons => {
-            let v = ((tick % s.period) as f32 * 4. / s.period as f32 + s.season_offset as f32) % 4.;
+            let v = super::landscape::terrain_phase(s, tick);
             let i = (v as usize).min(3);
             let kinds = [Kind::Clear, Kind::Rain, Kind::Snow, Kind::Rain, Kind::Clear];
             Some(fixed(kinds[i]).lerp(fixed(kinds[i + 1]), smooth(v - i as f32)))
         }
     }
+}
+
+fn from_terrain(s: &Surface, tick: u32) -> Option<Sample> {
+    let mut air = terrain_profile(s, tick)?;
+    if matches!(s.weather, Weather::Rain | Weather::Snow | Weather::Seasons) {
+        let [rain, snow] = super::landscape::terrain_precipitation(s, tick);
+        air.fall = [rain, snow, rain * 0.12 + snow * 0.13, 0.];
+        air.sky[2] = f32::from(s.clouds) / 100.;
+    }
+    Some(air)
 }
 
 #[derive(Default)]
@@ -814,14 +834,68 @@ mod tests {
     }
 
     #[test]
+    fn terrain_precipitation_and_clouds_do_not_change_soil_or_explicit_weather() {
+        for weather in [Weather::Rain, Weather::Snow, Weather::Seasons] {
+            for season_offset in 0..4 {
+                let sample = |precipitation| {
+                    let s = Surface {
+                        weather,
+                        season_offset,
+                        precipitation,
+                        clouds: precipitation,
+                        wind: 0,
+                        period: 1440,
+                        ..Default::default()
+                    };
+                    let mut env = Climate::default();
+                    env.update(0, Some(&s), Controls::default(), 1., None);
+                    env.field.base
+                };
+                let dry = sample(0);
+                let light = sample(35);
+                let full = sample(100);
+                assert_eq!(dry.fall, [0.; 4]);
+                assert_eq!(dry.sky, [0.; 4]);
+                assert_eq!(light.sky[2], 0.35);
+                assert_eq!(dry.soil, full.soil);
+                assert_eq!(light.soil, full.soil);
+                let snow =
+                    weather == Weather::Snow || (weather == Weather::Seasons && season_offset == 2);
+                let channel = usize::from(snow);
+                assert!(full.fall[channel] > 0.);
+                assert_eq!(full.fall[1 - channel], 0.);
+                assert!((light.fall[channel] - 0.35 * full.fall[channel]).abs() < 1e-6);
+            }
+        }
+        let dry = Surface {
+            weather: Weather::Snow,
+            precipitation: 0,
+            ..Default::default()
+        };
+        let mut plan = world("Mode=Rain");
+        plan.update(0, Some(&dry), Controls::default(), 1., None);
+        assert!(plan.field.base.fall[0] > 0.);
+        let manual = Controls {
+            mode: Mode::Snow,
+            temperature: -10.,
+            ..Default::default()
+        };
+        plan.update(0, Some(&dry), manual, 1., None);
+        assert!(plan.field.base.fall[1] > 0.);
+        assert_eq!(plan.field.base.fall[0], 0.);
+    }
+
+    #[test]
     fn terrain_extremes_and_initial_season_drive_the_same_climate() {
         let mut s = Surface {
             weather: Weather::Seasons,
             period: 1440,
             season_offset: 2,
+            precipitation: 100,
             ..Default::default()
         };
         assert!(from_terrain(&s, 0).unwrap().fall[1] > 0.);
+        s.precipitation = 0;
         for (weather, channel) in [
             (Weather::Storm, 0),
             (Weather::Blizzard, 1),
@@ -981,6 +1055,7 @@ mod tests {
         for weather in [Weather::Rain, Weather::Snow, Weather::Seasons] {
             let surface = Surface {
                 moisture: 35,
+                precipitation: 100,
                 snow: Some(23),
                 weather,
                 period: 1200,
