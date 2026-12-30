@@ -40,6 +40,9 @@ pub(crate) struct Plan {
     pub overdraw: usize,
     pub bounds: usize,
     pub no_subject: usize,
+    pub markers: usize,
+    pub flat_markers: usize,
+    pub missing_markers: usize,
     /// Count successful admissions by local identity. Fill once per cast.
     pub admissions: Vec<(u64, usize)>,
     pub culled: usize,

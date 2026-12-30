@@ -384,7 +384,10 @@ impl BattleFx {
         if has(Event::Fire) {
             for fire in fires {
                 let p = fire.fire_coord;
-                if view.follow(fire.attacker_id).is_none() || !view.sees([p.x, p.y, p.z]) {
+                let Some(attacker) = view.follow(fire.attacker_id) else {
+                    continue;
+                };
+                if !view.sees([p.x, p.y, p.z]) {
                     continue;
                 }
                 let to = match fire.target {
@@ -395,7 +398,10 @@ impl BattleFx {
                     &book,
                     Event::Fire,
                     names.resolve(fire.weapon_id),
-                    Pin::at([p.x, p.y, p.z]),
+                    Pin {
+                        headings: attacker.headings,
+                        ..Pin::at([p.x, p.y, p.z])
+                    },
                     to,
                     fire.attacker_id as u32 ^ now as u32,
                 );

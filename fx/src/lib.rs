@@ -3,7 +3,7 @@
 mod motion;
 mod shader;
 mod validate;
-pub use motion::{Envelope, Particle, Sample, playhead, recorded_path, sample};
+pub use motion::{Envelope, Particle, Sample, directed_frame, playhead, recorded_path, sample};
 use serde::{Deserialize, Serialize};
 pub use shader::{Shader, compile};
 use std::collections::BTreeMap;
@@ -205,12 +205,45 @@ fn sector() -> [f32; 2] {
     [0., 360.]
 }
 
+/// Resolve one marker on the anchor. A named GLB node wins over the
+/// flat FLH fallback. Local +Z is the forward vector of a GLB marker.
+#[derive(Clone, Copy, Default, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Pivot {
+    #[default]
+    Body,
+    Turret,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Socket {
+    #[serde(default)]
+    pub node: Option<String>,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub pivot: Pivot,
+    #[serde(default)]
+    pub flh: [i32; 3],
+    #[serde(default)]
+    pub orient: bool,
+    #[serde(default)]
+    pub directions: Option<u32>,
+    #[serde(default)]
+    pub first_facing: u8,
+    #[serde(default)]
+    pub reverse: bool,
+}
+
 /// Start, span and stagger are fractions of one cycle. Offset and arc are
 /// unzoomed screen pixels. Size and spread are measured in effect radii.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Layer {
     pub material: String,
+    #[serde(default)]
+    pub socket: Option<Socket>,
     /// Resource priority is on the effect. Order only affects paint order.
     #[serde(default)]
     pub order: i16,

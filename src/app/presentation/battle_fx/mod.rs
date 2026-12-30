@@ -32,11 +32,16 @@ struct Follow {
 #[derive(Clone, Copy, Debug, Default)]
 struct Pin {
     xyz: Point,
+    headings: [u16; 2],
     object: Option<Follow>,
 }
 impl Pin {
     fn at(xyz: Point) -> Self {
-        Self { xyz, object: None }
+        Self {
+            xyz,
+            object: None,
+            headings: [0; 2],
+        }
     }
     fn refresh(&mut self, view: &View<'_>, shield: bool) -> bool {
         let Some(key) = self.object else {
@@ -55,6 +60,7 @@ impl Pin {
             return false;
         }
         self.xyz = v.position;
+        self.headings = view.headings(key.id, v.position);
         true
     }
 }
@@ -70,10 +76,29 @@ impl View<'_> {
     fn sees(&self, point: Point) -> bool {
         self.sim.fx_visible(point, self.viewer, self.all)
     }
+    fn headings(&self, id: u64, at: Point) -> [u16; 2] {
+        let frame = self.sim.session().binary_frame();
+        if let Some(e) = self.sim.entities().get(id) {
+            let body = crate::app::presentation::render_pose::body_draw_facing(e, frame);
+            return [
+                body,
+                e.barrel_facing.as_ref().map_or(body, |f| f.current(frame)),
+            ];
+        }
+        if let Some(p) = self.sim.projectiles().get(id) {
+            let dest = p.launch_target();
+            return [crate::util::direction_tables::facing16_from_delta(
+                dest.x.saturating_sub(at[0]),
+                dest.y.saturating_sub(at[1]),
+            ); 2];
+        }
+        [0; 2]
+    }
     fn follow(&self, id: u64) -> Option<Pin> {
         let a = self.sim.fx_anchor(self.rules, id, self.viewer, self.all)?;
         Some(Pin {
             xyz: a.position,
+            headings: self.headings(id, a.position),
             object: Some(Follow {
                 id,
                 generation: a.generation,

@@ -67,6 +67,7 @@ impl BattleFx {
                 (entity.health.current() as f32 / kind.strength.max(1) as f32).clamp(0., 1.);
             let pin = Pin {
                 xyz: at,
+                headings: view.headings(id, at),
                 object: Some(Follow {
                     id,
                     generation: a.generation,

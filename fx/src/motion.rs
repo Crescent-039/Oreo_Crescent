@@ -87,6 +87,27 @@ pub fn playhead(l: &Layer, e: &Envelope, s: &Sample, frames: u32) -> f32 {
     (p.first as f32 + at.min(length - 1.)) / frames.max(1) as f32
 }
 
+/// Direction-major sheets. Each facing owns a whole clip. Sampling is
+/// clamped to that clip even for smooth atlas interpolation at its end.
+pub fn directed_frame(l: &Layer, env: &Envelope, s: &Sample, frames: u32, facing: u16) -> f32 {
+    let Some(mount) = l.socket.as_ref() else {
+        return playhead(l, env, s, frames);
+    };
+    let Some(n) = mount.directions else {
+        return playhead(l, env, s, frames);
+    };
+    let stride = frames / n;
+    let turn = facing.wrapping_sub(u16::from(mount.first_facing) << 8);
+    let turn = if mount.reverse {
+        turn.wrapping_neg()
+    } else {
+        turn
+    };
+    let group = ((u32::from(turn) * n + 32768) >> 16) % n;
+    let frame = playhead(l, env, s, stride) * stride as f32;
+    ((group * stride) as f32 + frame.clamp(0., (stride - 1) as f32)) / frames as f32
+}
+
 /// Get endpoints for a stamp or for one connected segment of a ribbon.
 /// Sampling never advances the recorded track. "ago" is in ticks.
 pub fn recorded_path(

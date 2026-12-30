@@ -157,9 +157,34 @@ pub(super) fn sample(s: &Service, p: &Value) -> Result<Value> {
     } else {
         None
     };
+    let facing = number(p, "facing", 0, 255, 0)? as u16;
+    let mut needs_models = Vec::new();
     let mut samples = Vec::new();
     if e.cycles == 0 || tick / e.duration < e.cycles {
         for (layer, l) in e.layers.iter().enumerate() {
+            let mut env = env;
+            let mut rotation = 0.;
+            if let Some(mount) = &l.socket {
+                if mount.node.is_some() {
+                    needs_models.push(layer);
+                }
+                if mount.required {
+                    continue;
+                }
+                let (shift, angle) =
+                    vera20k_core::util::flh_transform::flat_marker(facing << 8, mount.flh);
+                let point = if l.anchor == oreo_fx::Anchor::Target {
+                    &mut env.target
+                } else {
+                    &mut env.origin
+                };
+                for i in 0..2 {
+                    point[i] += shift[i];
+                }
+                if mount.orient {
+                    rotation = angle;
+                }
+            }
             for index in 0..l.count {
                 let segment = oreo_fx::recorded_path(l, &env, index, |ago| {
                     if let Some(path) = &path {
@@ -187,7 +212,7 @@ pub(super) fn sample(s: &Service, p: &Value) -> Result<Value> {
                     active += 1;
                     if samples.len() < 256 {
                         let frames = book.manifest.materials[&l.material].frames();
-                        let cursor = oreo_fx::playhead(l, &env, &p, frames);
+                        let cursor = oreo_fx::directed_frame(l, &env, &p, frames, facing << 8);
                         let half = if l.fit_screen {
                             [
                                 p.half[0] * viewport[0] as f32 * 0.5,
@@ -198,7 +223,7 @@ pub(super) fn sample(s: &Service, p: &Value) -> Result<Value> {
                         };
                         samples.push(json!({"layer":layer,"order":l.order,"index":index,"material":l.material,
                            "center":p.center,"half":half,"opacity":p.opacity,"phase":p.phase,
-                           "angle":p.angle,"strength":p.strength,"frame":cursor,"tile":((cursor*frames as f32+0.0001) as u32).min(frames-1),"params":p.params}));
+                           "angle":p.angle+rotation,"strength":p.strength,"frame":cursor,"tile":((cursor*frames as f32+0.0001) as u32).min(frames-1),"params":p.params}));
                     }
                 }
             }
@@ -206,7 +231,8 @@ pub(super) fn sample(s: &Service, p: &Value) -> Result<Value> {
     }
     Ok(
         json!({"effect":key,"frame":tick,"subframe":fraction,"viewport":viewport,"active":active,"truncated":active>samples.len(),
-        "space":"unzoomed projected pixels; history reads path newest first, default is a synthetic trajectory","pathPoints":path.as_ref().map_or(0,Vec::len),"samples":samples}),
+        "glbLayersRequireTrial":needs_models,"facing":facing,
+        "space":"unzoomed projected pixels; fallback FLH without live GLB; history reads path newest first, default is a synthetic trajectory","pathPoints":path.as_ref().map_or(0,Vec::len),"samples":samples}),
     )
 }
 

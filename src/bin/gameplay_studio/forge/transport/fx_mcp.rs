@@ -45,7 +45,7 @@ fn tools(play: bool) -> Vec<Tool> {
     add(
         "fx_sample",
         "fx.sample",
-        "effect frame? seed? target? subframe? viewport? path?",
+        "effect frame? seed? target? subframe? viewport? path? facing?",
         true,
         "Sample a local effect in projected pixels at a zero-based tick. Endpoints are synthetic.",
     );
@@ -126,6 +126,9 @@ fn tools(play: bool) -> Vec<Tool> {
 
 fn schema(key: &str) -> Value {
     match key {
+        "facing" => {
+            json!({"type":"integer","minimum":0,"maximum":255,"description":"Native facing byte for FLH and directional atlas previews. GLB nodes require fx_trial."})
+        }
         "subframe" => {
             json!({"type":"integer","minimum":0,"maximum":999,"description":"Thousandths of a committed logical tick."})
         }
@@ -194,6 +197,9 @@ const METRICS: &[&str] = &[
     "dropped",
     "castDrops",
     "rejected",
+    "glbMarkers",
+    "flatMarkers",
+    "missingMarkers",
     "missingCoverage",
     "nativeReplacements",
     "coverage",

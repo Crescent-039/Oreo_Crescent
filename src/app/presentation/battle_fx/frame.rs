@@ -13,6 +13,18 @@ impl BattleFx {
     pub fn has_stage(&self, stage: Stage) -> bool {
         self.plan.draws.iter().any(|d| d.stage == stage)
     }
+    pub fn tracks_models(&self) -> bool {
+        self.pending.is_some()
+            || (!self.failed
+                && self.book.as_ref().is_some_and(|b| {
+                    self.casts.iter().any(|c| {
+                        b.manifest.effects[&c.name]
+                            .layers
+                            .iter()
+                            .any(|l| l.socket.as_ref().is_some_and(|m| m.node.is_some()))
+                    })
+                }))
+    }
     pub fn tracks_owners(&self) -> bool {
         self.pending.is_some()
             || self.book.as_ref().is_some_and(|book| {
@@ -47,6 +59,7 @@ impl BattleFx {
         [x, y, w, h]: [u32; 4],
         fraction: f32,
         offset: impl Fn(u64) -> [f32; 2],
+        mut marker: impl FnMut(u64, &str) -> Option<([f32; 2], f32)>,
     ) -> Plan {
         let mut plan = Plan::default();
         if self.casts.is_empty() || w == 0 || h == 0 || camera.zoom <= 0.0 {
@@ -125,6 +138,41 @@ impl BattleFx {
                     plan.no_subject += l.count as usize;
                     continue;
                 }
+                let mut env = env;
+                let (mut facing, mut rotation) = (0, 0.);
+                if let Some(mount) = &l.socket {
+                    let (pin, end) = if l.anchor == oreo_fx::Anchor::Target {
+                        (c.target.unwrap_or(c.origin), &mut env.target)
+                    } else {
+                        (c.origin, &mut env.origin)
+                    };
+                    facing = pin.headings[usize::from(mount.pivot == oreo_fx::Pivot::Turret)];
+                    let angle = if let Some((point, angle)) = mount
+                        .node
+                        .as_deref()
+                        .and_then(|name| marker(pin.object?.id, name))
+                    {
+                        *end = [
+                            point[0] - camera.camera_pos[0],
+                            point[1] - camera.camera_pos[1],
+                        ];
+                        plan.markers += 1;
+                        angle
+                    } else if mount.required {
+                        plan.missing_markers += 1;
+                        continue;
+                    } else {
+                        let (shift, angle) =
+                            crate::util::flh_transform::flat_marker(facing, mount.flh);
+                        end[0] += shift[0];
+                        end[1] += shift[1];
+                        plan.flat_markers += 1;
+                        angle
+                    };
+                    if mount.orient {
+                        rotation = angle;
+                    }
+                }
                 for index in 0..l.count {
                     if work == 0 || plan.draws.len() >= cap {
                         plan.capacity += (l.count - index) as usize;
@@ -141,7 +189,7 @@ impl BattleFx {
                     }) else {
                         continue;
                     };
-                    let Some(s) = oreo_fx::sample(
+                    let Some(mut s) = oreo_fx::sample(
                         l,
                         &segment,
                         Particle {
@@ -151,6 +199,7 @@ impl BattleFx {
                     ) else {
                         continue;
                     };
+                    s.angle += rotation;
                     let [cx, cy] = s.center.map(|v| v * zoom);
                     let [rx, ry] = if l.fit_screen {
                         [s.half[0] * w as f32 * 0.5, s.half[1] * h as f32 * 0.5]
@@ -219,7 +268,7 @@ impl BattleFx {
                                 m.atlas[0] as f32,
                                 m.atlas[1] as f32,
                                 m.frames() as f32,
-                                oreo_fx::playhead(l, &env, &s, m.frames()),
+                                oreo_fx::directed_frame(l, &env, &s, m.frames(), facing),
                             ],
                             identity: [index as f32, l.count as f32, owner as f32, flags as f32],
                             extra: [s.angle, c.origin.xyz[2] as f32],
@@ -243,6 +292,7 @@ impl BattleFx {
         renderer: &RendererState,
         viewport: [u32; 4],
         motion: &crate::app::presentation::unit_motion::UnitMotion,
+        poses: &[(u64, crate::app::presentation::instances::glb_shatter::Pose)],
     ) {
         if self.book.is_none() {
             return;
@@ -287,7 +337,40 @@ impl BattleFx {
         // The presentation clock may run at a higher refresh rate. Never
         // extrapolate into a not-yet-committed event or advance simulation.
         let fraction = motion.draw_fraction().clamp(0., 0.999);
-        self.plan = self.build_plan(book, camera, viewport, fraction, |id| motion.offset(id));
+        // Resolve nodes only on a visible, accepted GLB, once per (unit, name).
+        // Never query a concealed entity or force a model to load.
+        let mut visible = BTreeMap::new();
+        if self.tracks_models() {
+            visible.extend(poses.iter().map(|(id, pose)| (*id, pose)));
+        }
+        let mut cache = BTreeMap::new();
+        self.plan = self.build_plan(
+            book,
+            camera,
+            viewport,
+            fraction,
+            |id| motion.offset(id),
+            |id, name| {
+                let pose = visible.get(&id)?;
+                let key = (id, name.to_owned());
+                if let Some(result) = cache.get(&key) {
+                    return *result;
+                }
+                if cache.len() >= 512 {
+                    return None;
+                }
+                let result = renderer
+                    .unit_frame
+                    .models()
+                    .borrow_mut()
+                    .unit_marker(&pose.glb, name)
+                    .map(|(diff, angle)| {
+                        ([pose.origin[0] + diff[0], pose.origin[1] + diff[1]], angle)
+                    });
+                cache.insert(key, result);
+                result
+            },
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -419,6 +502,7 @@ impl BattleFx {
             "rejected":self.rejected,"castDrops":self.dropped,"coverage":p.coverage,
             "missingCoverage":self.missing_coverage.get(),"passes":p.passes,"copies":p.copies,"batches":p.batches,
             "tracked":self.observations.active.len(),
+            "glbMarkers":p.markers,"flatMarkers":p.flat_markers,"missingMarkers":p.missing_markers,
             "historySamples":self.casts.iter().map(|c|c.track.len()).sum::<usize>(),
             "adaptive":self.adaptive,"byEffect":by_effect,"truncated":self.casts.len()>64,
             "limits":{"workOrInstances":p.capacity,"coverage":p.overdraw,"bounds":p.bounds,"noSubject":p.no_subject},
@@ -510,7 +594,9 @@ mod tests {
         for l in &mut b.manifest.effects.get_mut("effect").unwrap().layers {
             l.min_quality = 1;
         }
-        let plan = |fx: &BattleFx, cam| fx.build_plan(&b, cam, [0, 0, 640, 400], 0.5, |_| [0.; 2]);
+        let plan = |fx: &BattleFx, cam| {
+            fx.build_plan(&b, cam, [0, 0, 640, 400], 0.5, |_| [0.; 2], |_, _| None)
+        };
         assert!(plan(&fx, camera()).replaced.contains(&id));
         let mut cam = camera();
         cam.camera_pos[0] += 2048.;
@@ -536,7 +622,7 @@ mod tests {
             None,
         );
         fx.now = 24;
-        let p = fx.build_plan(&b, camera(), [0, 0, 640, 400], 0., |_| [0.; 2]);
+        let p = fx.build_plan(&b, camera(), [0, 0, 640, 400], 0., |_| [0.; 2], |_, _| None);
         assert_eq!(
             (p.draws.len(), p.batches, p.copies, p.passes),
             (154, 2, 2, 2)
@@ -544,13 +630,13 @@ mod tests {
         let mut cam = camera();
         cam.camera_pos[0] += 1200.0;
         assert_eq!(
-            fx.build_plan(&b, cam, [0, 0, 640, 400], 0., |_| [0.; 2])
+            fx.build_plan(&b, cam, [0, 0, 640, 400], 0., |_| [0.; 2], |_, _| None)
                 .culled,
             154
         );
         fx.quality = 0;
         fx.bind(&b, &b.manifest.bindings[1], origin, None, 72, None);
-        let p = fx.build_plan(&b, camera(), [0, 0, 640, 400], 0., |_| [0.; 2]);
+        let p = fx.build_plan(&b, camera(), [0, 0, 640, 400], 0., |_| [0.; 2], |_, _| None);
         assert_eq!(p.draws.len(), 512);
         assert_eq!(p.dropped, 666);
         assert_eq!(p.passes, 2);
@@ -571,8 +657,8 @@ mod tests {
         assert_eq!(fx.casts[0].alpha(29), 0.5);
         assert_eq!(fx.casts[0].alpha(34), 0.0);
         fx.now = 26;
-        let first = fx.build_plan(&b, camera(), [0, 0, 640, 400], 0., |_| [0.; 2]);
-        let again = fx.build_plan(&b, camera(), [0, 0, 640, 400], 0., |_| [0.; 2]);
+        let first = fx.build_plan(&b, camera(), [0, 0, 640, 400], 0., |_| [0.; 2], |_, _| None);
+        let again = fx.build_plan(&b, camera(), [0, 0, 640, 400], 0., |_| [0.; 2], |_, _| None);
         assert_eq!(first.draws[1].quad, again.draws[1].quad);
     }
 }

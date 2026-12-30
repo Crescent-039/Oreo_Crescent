@@ -80,6 +80,7 @@ use crate::rules::voxel_asset_catalog::DeclaredModel;
 
 #[path = "model_mips.rs"]
 mod mips;
+mod socket;
 use mips::mip_chain;
 
 #[path = "model_resolve.rs"]
@@ -347,6 +348,7 @@ impl PartLayout {
 struct Layout {
     /// glTF model space to voxel space.
     to_voxels: Mat4,
+    markers: socket::Names,
     parts: Vec<(ModelPart, PartLayout)>,
     /// Every node with a mesh, in file order, alone at rest with the rest
     /// bounds of its own meshes and no clip ([`ModelNodes::MeshNode`]).
@@ -412,6 +414,7 @@ impl Layout {
             .collect();
         Self {
             to_voxels,
+            markers: socket::Names::default(),
             parts,
             mesh_nodes,
             fracture: None,

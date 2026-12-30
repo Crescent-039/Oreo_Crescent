@@ -180,6 +180,45 @@ fn layer(l: &Layer, m: &Manifest, nparams: usize) -> Result<()> {
         l.min_quality <= 2 && (1..=1024).contains(&l.count),
         "invalid count or quality"
     );
+    let mut groups = 1;
+    if let Some(s) = &l.socket {
+        ensure!(
+            l.anchor != Anchor::Screen && l.history.is_none(),
+            "sockets need world anchors without history"
+        );
+        ensure!(
+            s.flh.iter().all(|v| v.unsigned_abs() <= 8192),
+            "invalid FLH"
+        );
+        ensure!(
+            !s.required || s.node.is_some(),
+            "required needs a GLB node name"
+        );
+        if let Some(node) = &s.node {
+            ensure!(
+                !node.trim().is_empty() && node.len() <= 128 && !node.chars().any(char::is_control),
+                "invalid GLB node name"
+            );
+        }
+        if let Some(n) = s.directions {
+            ensure!(
+                matches!(n, 8 | 16 | 32) && !s.orient,
+                "choose orient or 8, 16 or 32 baked directions"
+            );
+            ensure!(
+                std::iter::once(mat)
+                    .chain(l.fallback.iter().map(|k| &m.materials[k]))
+                    .all(|m| m.frames() % n == 0),
+                "direction clips must divide each atlas evenly"
+            );
+            groups = n;
+        } else {
+            ensure!(
+                s.first_facing == 0 && !s.reverse,
+                "direction order requires directions"
+            );
+        }
+    }
     if let Some(p) = l.playback {
         ensure!(
             (0.001..=1000.).contains(&p.fps) && (0.001..=1000.).contains(&p.ticks_per_second),
@@ -192,9 +231,9 @@ fn layer(l: &Layer, m: &Manifest, nparams: usize) -> Result<()> {
         for item in std::iter::once(mat).chain(l.fallback.iter().map(|k| &m.materials[k])) {
             ensure!(
                 item.texture.is_some()
-                    && p.first < item.frames()
+                    && p.first < item.frames() / groups
                     && p.length
-                        .is_none_or(|n| n > 0 && n <= item.frames() - p.first),
+                        .is_none_or(|n| n > 0 && n <= item.frames() / groups - p.first),
                 "playback range exceeds material or fallback atlas"
             );
         }
@@ -476,7 +515,8 @@ pub fn capabilities() -> Value {
         "authoring":{
             "bindings":"event, effect, optional exact name, radius in cells, delay and duration in ticks, seed, strength, params. start accepts cell or waypoint. object requires an exact type name, with optional when.health [min,max] in [0,1], when.moving and when.protected. Triggers on entry, follows while visible and matching. animation requires a name. replaceNative only affects the matching visible standalone animation.",
             "effects":"duration, cycles (0 persistent), priority (admission only), radius, strength, onLost stop|fade|detach, parameters [{name,value}], layers",
-            "layers":"material, order, anchor origin|target|screen, fitScreen, mask, motion, count, history (1..64 ticks for stamps or beam segments), stream, sector [heading,sweep] in degrees, variation, turbulence, drift, acceleration, bounce, scatter, spread, angle, spin, align, arc, size, offset, start, span, stagger, curve, tracks, playback, minQuality, fallback",
+            "socket":{"scope":"layer, origin or target without history. Optional GLB node on a visible unit/aircraft, exact case. If missing use flh or skip when required. orient follows projected +Z or pivot. directions 8/16/32, consecutive equal clips per facing; firstFacing 0..255 then clockwise unless reverse. Choose orient or directions.","example":{"node":"Exhaust.L","required":false,"pivot":"body","flh":[-80,32,50],"orient":true}},
+            "layers":"material, order, socket, anchor origin|target|screen, fitScreen, mask, motion, count, history (1..64 ticks for stamps or beam segments), stream, sector [heading,sweep] in degrees, variation, turbulence, drift, acceleration, bounce, scatter, spread, angle, spin, align, arc, size, offset, start, span, stagger, curve, tracks, playback, minQuality, fallback",
             "tracks":"smooth|linear|hold, [[time,value],...] strictly increasing times in [0,1]. Channels size width height opacity strength angle x y progress spread frame and p0..p7 (declare parameters first). Angles in degrees. Offset, arc, drift, acceleration and turbulence in unzoomed pixels.",
             "playback":{"fps":30,"ticksPerSecond":15,"first":0,"length":16,"repeat":true},
             "examples":"examples/gameplay/BattleFX",

@@ -248,3 +248,48 @@ fn object_gates_and_recorded_paths_are_bounded() {
     d["bindings"][0].as_object_mut().unwrap().remove("name");
     assert!(read(&d).is_err());
 }
+
+#[test]
+fn direction_clip_does_not_bleed_and_rejects_incompatible_sockets() {
+    let mut d = document();
+    d["materials"]["smoke"]["texture"] = json!("sheet.png");
+    d["materials"]["smoke"]["atlas"] = json!([8, 8]);
+    let env = Envelope {
+        origin: [0.; 2],
+        target: [20., 30.],
+        screen: [0.; 2],
+        radius: 20.,
+        age: 59.,
+        duration: 60.,
+        strength: 1.,
+        seed: 73,
+        params: [0.; 8],
+    };
+    for n in [8, 16, 32] {
+        for reverse in [true, false] {
+            d["effects"]["pulse"]["layers"][0]["socket"] = json!({"pivot":"turret","flh":[220,-30,32],"directions":n,"reverse":reverse,"firstFacing":64});
+            let v = parse(&serde_json::to_vec(&d).unwrap()).unwrap();
+            let l = &v.effects["pulse"].layers[0];
+            let sample = sample(l, &env, Particle { index: 0, layer: 0 }).unwrap();
+            for i in 0..n {
+                let facing = (16384 + i * (65536 / n)) as u16;
+                let frame = directed_frame(l, &env, &sample, 64, facing) * 64.;
+                let group = if reverse { (n - i) % n } else { i };
+                assert_eq!(frame, ((group + 1) * (64 / n) - 1) as f32);
+            }
+        }
+    }
+    for v in [
+        json!({"required":true}),
+        json!({"directions":31}),
+        json!({"orient":true,"directions":8}),
+        json!({"flh":[-8193,0,0]}),
+    ] {
+        d["effects"]["pulse"]["layers"][0]["socket"] = v;
+        assert!(parse(&serde_json::to_vec(&d).unwrap()).is_err());
+    }
+    d["effects"]["pulse"]["layers"][0]["socket"] = json!({"directions":32});
+    d["effects"]["pulse"]["layers"][0]["playback"] =
+        json!({"fps":30,"ticksPerSecond":15,"length":3});
+    assert!(parse(&serde_json::to_vec(&d).unwrap()).is_err());
+}
