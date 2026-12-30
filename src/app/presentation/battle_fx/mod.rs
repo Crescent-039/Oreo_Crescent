@@ -2,6 +2,8 @@
 //! never loads these files, receives their handles or advances their clocks.
 mod bindings;
 mod frame;
+mod tracking;
+use tracking::{ObjectKey, Observations, Trail};
 
 use crate::assets::asset_manager::AssetManager;
 use crate::render::{
@@ -122,6 +124,8 @@ impl View<'_> {
 
 #[derive(Clone)]
 struct Cast {
+    track: Trail,
+    object_key: Option<ObjectKey>,
     animation: Option<Native>,
     name: String,
     event: Event,
@@ -151,6 +155,20 @@ impl Cast {
             Some((time, span)) => (1.0 - now.saturating_sub(time) as f32 / span as f32).max(0.0),
         }
     }
+    fn lost(&mut self, now: u64, e: &oreo_fx::Effect) -> bool {
+        if e.on_lost == Lost::Stop || now < self.start {
+            return false;
+        }
+        self.origin.object = None;
+        if let Some(p) = &mut self.target {
+            p.object = None;
+        }
+        self.object_key = None;
+        if e.on_lost == Lost::Fade || e.cycles == 0 {
+            self.stop.get_or_insert((now, 8));
+        }
+        true
+    }
     fn tick(&mut self, now: u64, book: &Book, view: &View<'_>) -> bool {
         let Some(e) = book.manifest.effects.get(&self.name) else {
             return false;
@@ -176,19 +194,7 @@ impl Cast {
             .target
             .as_mut()
             .is_none_or(|p| p.refresh(view, self.event == Event::Shield));
-        if !origin || !target {
-            if e.on_lost == Lost::Stop || now < self.start {
-                return false;
-            }
-            self.origin.object = None;
-            if let Some(p) = &mut self.target {
-                p.object = None;
-            }
-            if e.on_lost == Lost::Fade || e.cycles == 0 {
-                self.stop.get_or_insert((now, 8));
-            }
-        }
-        true
+        (origin && target) || self.lost(now, e)
     }
 }
 
@@ -211,6 +217,7 @@ pub(crate) struct BattleFx {
     missing_coverage: Cell<u32>,
     next: u64,
     casts: Vec<Cast>,
+    observations: Observations,
     projectiles: BTreeSet<u64>,
     animations: BTreeMap<u64, (i32, InternedId)>,
     commands: Vec<(usize, serde_json::Value)>,
@@ -387,6 +394,8 @@ impl BattleFx {
         // underlying native animation was already being displayed.
         self.casts.retain(|c| c.animation.is_none());
         self.animations.clear();
+        self.observations = Observations::default();
+        self.casts.retain(|c| c.event != Event::Object);
         self.book = Some(book);
     }
 

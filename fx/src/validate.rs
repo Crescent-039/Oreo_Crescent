@@ -154,6 +154,16 @@ impl Command {
 
 fn layer(l: &Layer, m: &Manifest, nparams: usize) -> Result<()> {
     let mat = m.materials.get(&l.material).context("unknown material")?;
+    if let Some(ticks) = l.history {
+        ensure!(
+            (1..=MAX_HISTORY).contains(&ticks)
+                && l.count <= 128
+                && !l.fit_screen
+                && matches!(l.motion, Motion::Beam | Motion::Static)
+                && l.anchor != Anchor::Screen,
+            "history requires 1..64 ticks, at most 128 stamps or beam segments, and a world anchor"
+        );
+    }
     if let Some(fallback) = &l.fallback {
         ensure!(
             m.materials
@@ -347,6 +357,7 @@ fn check(m: &Manifest) -> Result<()> {
                         | Event::Preview
                         | Event::Shield
                         | Event::Projectile
+                        | Event::Object
                         | Event::Animation
                 ),
             "binding {i}: unbounded lifetime needs a persistent anchor"
@@ -363,6 +374,22 @@ fn check(m: &Manifest) -> Result<()> {
                         && m.materials[&l.material].stage != Stage::Ground)),
             "replaceNative needs an animation binding and an unmasked origin layer in body or world"
         );
+        ensure!(
+            b.event != Event::Object || b.name.is_some(),
+            "object binding {i} needs an exact type"
+        );
+        if let Some(state) = &b.when {
+            ensure!(
+                b.event == Event::Object,
+                "binding {i}: when needs event object"
+            );
+            ensure!(
+                state
+                    .health
+                    .is_none_or(|[a, b]| a >= 0. && a <= b && b <= 1.),
+                "invalid health range in binding {i}"
+            );
+        }
         options(b.duration, b.radius, b.strength).with_context(|| format!("bindings[{i}]"))?;
         e.values(&b.params)
             .with_context(|| format!("bindings[{i}]"))?;
@@ -447,19 +474,19 @@ pub fn capabilities() -> Value {
             "color":"straight alpha display RGB. Do not premultiply. fx_terrain returns water,elevation,coverage. fx_scene samples the battlefield snapshot at the beginning of this pass.",
             "source":"Only bounded functions. Use Fx and the listed fx_ helpers. No attributes, loops, globals, storage, direct textures, external reads, raw GPU commands or callbacks into simulation."},
         "authoring":{
-            "bindings":"event, effect, optional exact name, radius in cells, delay and duration in ticks, seed, strength, params. start accepts cell or waypoint. animation requires a name. replaceNative only affects the matching visible standalone animation.",
+            "bindings":"event, effect, optional exact name, radius in cells, delay and duration in ticks, seed, strength, params. start accepts cell or waypoint. object requires an exact type name, with optional when.health [min,max] in [0,1], when.moving and when.protected. Triggers on entry, follows while visible and matching. animation requires a name. replaceNative only affects the matching visible standalone animation.",
             "effects":"duration, cycles (0 persistent), priority (admission only), radius, strength, onLost stop|fade|detach, parameters [{name,value}], layers",
-            "layers":"material, order, anchor origin|target|screen, fitScreen, mask, motion, count, stream, sector [heading,sweep] in degrees, variation, turbulence, drift, acceleration, bounce, scatter, spread, angle, spin, align, arc, size, offset, start, span, stagger, curve, tracks, playback, minQuality, fallback",
+            "layers":"material, order, anchor origin|target|screen, fitScreen, mask, motion, count, history (1..64 ticks for stamps or beam segments), stream, sector [heading,sweep] in degrees, variation, turbulence, drift, acceleration, bounce, scatter, spread, angle, spin, align, arc, size, offset, start, span, stagger, curve, tracks, playback, minQuality, fallback",
             "tracks":"smooth|linear|hold, [[time,value],...] strictly increasing times in [0,1]. Channels size width height opacity strength angle x y progress spread frame and p0..p7 (declare parameters first). Angles in degrees. Offset, arc, drift, acceleration and turbulence in unzoomed pixels.",
             "playback":{"fps":30,"ticksPerSecond":15,"first":0,"length":16,"repeat":true},
             "examples":"examples/gameplay/BattleFX",
             "independentValidation":"Use a matching Oreo build, a field probe and visually check the styled scene. A passed compiler is not a GPU result."
         },
-        "direct":["battlefield-refraction","heat-shimmer","depth-fade","target-outline","ground-projection","sprite-replacement","screen-tint","animated-atlas","paired-channel-atlas","fixed-step-volume-projection","particle-arc","client-side-HUD-control","ordered-multipass","terrain-wave-front"],
+        "direct":["battlefield-refraction","heat-shimmer","depth-fade","target-outline","ground-projection","sprite-replacement","screen-tint","animated-atlas","paired-channel-atlas","fixed-step-volume-projection","particle-arc","recorded-path","object-state","client-side-HUD-control","ordered-multipass","terrain-wave-front"],
         "runtime":{"scope":"Desktop Oreo with BattleFX v1. GPU, visibility, enabled terrain and available assets are checked during play.",
             "quality":["low","medium","high"],"watch":"opt-in offline only","probes":"geometry.battleFX contains active, dropped, degraded, replacements, masks and vegetation counters."},
         "stages":["ground","body","world"],"blend":["alpha","add","multiply"],"masks":["none","ground","object","target"],
-        "events":["start","launch","detonate","fire","weapon","wreck","preview","depart","arrive","strike","shield","transport","projectile","animation","signal"],
+        "events":["start","launch","detonate","fire","weapon","wreck","preview","depart","arrive","strike","shield","transport","projectile","animation","object","signal"],
         "motion":["static","burst","orbit","fly","beam","trail"],
         "handles":["FX.spawn","FX.update","FX.stop","FX.signal"],
         "shade":"fn shade(f: Fx) -> vec4f", "art":"flat .fx.wgsl functions and PNG atlases. texture and optional auxiliary use the same grid. fx_integrate samples density from alpha, accumulated front-to-back at 8 steps.",

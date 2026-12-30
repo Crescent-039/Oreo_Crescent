@@ -45,7 +45,7 @@ fn tools(play: bool) -> Vec<Tool> {
     add(
         "fx_sample",
         "fx.sample",
-        "effect frame? seed? target? subframe? viewport?",
+        "effect frame? seed? target? subframe? viewport? path?",
         true,
         "Sample a local effect in projected pixels at a zero-based tick. Endpoints are synthetic.",
     );
@@ -129,6 +129,9 @@ fn schema(key: &str) -> Value {
         "subframe" => {
             json!({"type":"integer","minimum":0,"maximum":999,"description":"Thousandths of a committed logical tick."})
         }
+        "path" => json!({"type":"array","minItems":1,"maxItems":65,
+            "description":"Newest to oldest positions at one-tick intervals in unzoomed pixels for history layers.",
+            "items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number"}}}),
         "viewport" => {
             json!({"type":"array","items":{"type":"integer","minimum":1,"maximum":65535},"minItems":2,"maxItems":2})
         }

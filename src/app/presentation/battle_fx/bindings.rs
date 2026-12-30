@@ -55,6 +55,8 @@ impl BattleFx {
             book,
             Cast {
                 animation: None,
+                track: Trail::default(),
+                object_key: None,
                 name: b.effect.clone(),
                 event: b.event,
                 handle,
@@ -176,6 +178,8 @@ impl BattleFx {
                 book,
                 Cast {
                     animation: None,
+                    track: Trail::default(),
+                    object_key: None,
                     name: name.to_owned(),
                     event: Event::Signal,
                     handle,
@@ -397,6 +401,9 @@ impl BattleFx {
                 );
             }
         }
+        if has(Event::Object) {
+            self.observe_objects(&book, &view);
+        }
         if has(Event::Animation) {
             let mut visible = BTreeMap::new();
             let bindings: Vec<_> = book
@@ -500,6 +507,20 @@ impl BattleFx {
                 .and_then(|c| self.command(&book, &view, plugin, c));
             if let Err(e) = result {
                 self.warn(&format!("HUD {plugin}: {e:#}"));
+            }
+        }
+        for c in &mut self.casts {
+            if self.now < c.start {
+                continue;
+            }
+            let e = &book.manifest.effects[&c.name];
+            if let Some(keep) = e.layers.iter().filter_map(|l| l.history).max() {
+                c.track.push(
+                    self.now,
+                    keep,
+                    c.origin.xyz,
+                    c.target.unwrap_or(c.origin).xyz,
+                );
             }
         }
     }

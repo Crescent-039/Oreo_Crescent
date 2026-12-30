@@ -203,3 +203,48 @@ fn moving_targets_share_no_random_state() {
     env.age = 60.0;
     assert!(sample(l, &env, Particle { index: 1, layer: 0 }).is_none());
 }
+
+#[test]
+fn object_gates_and_recorded_paths_are_bounded() {
+    let mut d = document();
+    d["bindings"] = json!([{"event":"object","name":"Tank","effect":"pulse",
+        "when":{"moving":true,"health":[0.2,0.65],"protected":false}}]);
+    d["effects"]["pulse"]["cycles"] = json!(0);
+    d["effects"]["pulse"]["layers"] =
+        json!([{"material":"smoke","motion":"beam","count":4,"history":10}]);
+    let b = read(&d).unwrap();
+    let state = b.manifest.bindings[0].when.as_ref().unwrap();
+    assert!(state.matches(0.65, true, false));
+    assert!(!state.matches(0.5, false, false));
+    assert!(!state.matches(0.5, true, true));
+    assert!(!state.matches(0.83, true, false));
+    let env = Envelope {
+        origin: [0.; 2],
+        target: [0.; 2],
+        screen: [0.; 2],
+        radius: 100.,
+        age: 22.,
+        duration: 47.,
+        strength: 1.,
+        seed: 11,
+        params: [0.; 8],
+    };
+    let l = &b.manifest.effects["pulse"].layers[0];
+    let sample = |i| recorded_path(l, &env, i, |t| Some([t, t * t]));
+    let a = sample(0).unwrap();
+    assert_eq!(a.target, [2.5, 6.25]);
+    assert_eq!(a.target, sample(1).unwrap().origin);
+    assert_eq!(sample(3).unwrap().target, [10., 100.]);
+    assert!(recorded_path(l, &env, 0, |_| Some([7., 9.])).is_none());
+    assert!(recorded_path(l, &env, 0, |_| None).is_none());
+    for x in [0, 65, 1024] {
+        let mut broken = d.clone();
+        broken["effects"]["pulse"]["layers"][0]["history"] = json!(x);
+        assert!(read(&broken).is_err());
+    }
+    let mut bad = d.clone();
+    bad["bindings"][0]["when"]["health"] = json!([0.85, 0.6]);
+    assert!(read(&bad).is_err());
+    d["bindings"][0].as_object_mut().unwrap().remove("name");
+    assert!(read(&d).is_err());
+}

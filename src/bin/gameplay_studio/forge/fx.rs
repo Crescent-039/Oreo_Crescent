@@ -147,13 +147,38 @@ pub(super) fn sample(s: &Service, p: &Value) -> Result<Value> {
         params: e.values(&BTreeMap::new())?,
     };
     let mut active = 0;
+    let path = if let Some(raw) = p.get("path") {
+        let coords = serde_json::from_value::<Vec<[f32; 2]>>(raw.clone())?;
+        ensure!(
+            (1..=65).contains(&coords.len()) && coords.iter().flatten().all(|x| x.abs() <= 1e6),
+            "expected up to 65 finite path points"
+        );
+        Some(coords)
+    } else {
+        None
+    };
     let mut samples = Vec::new();
     if e.cycles == 0 || tick / e.duration < e.cycles {
         for (layer, l) in e.layers.iter().enumerate() {
             for index in 0..l.count {
+                let segment = oreo_fx::recorded_path(l, &env, index, |ago| {
+                    if let Some(path) = &path {
+                        if ago > path.len().saturating_sub(1) as f32 {
+                            return None;
+                        }
+                        let a = path[ago.floor() as usize];
+                        let b = path[ago.ceil() as usize];
+                        Some(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * ago.fract()))
+                    } else {
+                        (ago <= tick as f32).then(|| [-ago * 5., -ago * 1.5])
+                    }
+                });
+                let Some(segment) = segment else {
+                    continue;
+                };
                 if let Some(p) = oreo_fx::sample(
                     l,
-                    &env,
+                    &segment,
                     Particle {
                         layer: layer as u32,
                         index,
@@ -181,7 +206,7 @@ pub(super) fn sample(s: &Service, p: &Value) -> Result<Value> {
     }
     Ok(
         json!({"effect":key,"frame":tick,"subframe":fraction,"viewport":viewport,"active":active,"truncated":active>samples.len(),
-        "space":"unzoomed projected pixels; synthetic endpoints","samples":samples}),
+        "space":"unzoomed projected pixels; history reads path newest first, default is a synthetic trajectory","pathPoints":path.as_ref().map_or(0,Vec::len),"samples":samples}),
     )
 }
 

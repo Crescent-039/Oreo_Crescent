@@ -126,9 +126,18 @@ impl BattleFx {
                         break;
                     }
                     work -= 1;
+                    let Some(segment) = oreo_fx::recorded_path(l, &env, index, |ago| {
+                        let follow = l.anchor == oreo_fx::Anchor::Target;
+                        if ago == 0. {
+                            return Some(if follow { target } else { origin });
+                        }
+                        c.track.position(ago, follow).map(|p| project(Pin::at(p)))
+                    }) else {
+                        continue;
+                    };
                     let Some(s) = oreo_fx::sample(
                         l,
-                        &env,
+                        &segment,
                         Particle {
                             index,
                             layer: layer as u32,
@@ -190,10 +199,10 @@ impl BattleFx {
                             area: [cx, cy, rx, ry],
                             rotation: [cs, sn, s.seed, s.opacity * c.alpha(self.now)],
                             ends: [
-                                origin[0] * zoom,
-                                origin[1] * zoom,
-                                target[0] * zoom,
-                                target[1] * zoom,
+                                segment.origin[0] * zoom,
+                                segment.origin[1] * zoom,
+                                segment.target[0] * zoom,
+                                segment.target[1] * zoom,
                             ],
                             time: [env.age, env.duration, s.phase, s.strength],
                             p: s.params[..4].try_into().unwrap(),
@@ -374,8 +383,11 @@ impl BattleFx {
             "drawn":p.draws.len(),"nativeReplacements":p.replaced.len(),"culled":p.culled,"dropped":p.dropped,"degraded":p.degraded,
             "rejected":self.rejected,"castDrops":self.dropped,"coverage":p.coverage,
             "missingCoverage":self.missing_coverage.get(),"passes":p.passes,"copies":p.copies,"batches":p.batches,
+            "tracked":self.observations.active.len(),
+            "historySamples":self.casts.iter().map(|c|c.track.len()).sum::<usize>(),
             "effects":self.casts.iter().take(64).map(|c|json!({"id":c.serial,"name":c.name,
-                "event":c.event,"start":c.start,"duration":c.duration})).collect::<Vec<_>>()})
+                "event":c.event,"start":c.start,"duration":c.duration,"subject":c.subject(),
+                "stopping":c.stop.is_some(),"history":c.track.len()})).collect::<Vec<_>>()})
     }
 }
 

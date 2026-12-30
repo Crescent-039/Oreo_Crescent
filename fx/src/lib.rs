@@ -3,7 +3,7 @@
 mod motion;
 mod shader;
 mod validate;
-pub use motion::{Envelope, Particle, Sample, playhead, sample};
+pub use motion::{Envelope, Particle, Sample, playhead, recorded_path, sample};
 use serde::{Deserialize, Serialize};
 pub use shader::{Shader, compile};
 use std::collections::BTreeMap;
@@ -15,6 +15,7 @@ pub const MAX_DOCUMENT: usize = 256 * 1024;
 pub const MAX_SHADER: usize = 16 * 1024;
 pub const MAX_TEXTURE: usize = 16 << 20;
 pub const MAX_PIXELS: usize = 24 << 20;
+pub const MAX_HISTORY: u32 = 64;
 pub const MAX_LIVE: usize = 512;
 pub const MAX_INSTANCES: usize = 4096;
 pub const MAX_PHASES: u8 = 4;
@@ -221,6 +222,10 @@ pub struct Layer {
     /// pair the emissive and translucent portions of a single spray.
     #[serde(default)]
     pub stream: Option<u32>,
+    /// Sample prior visible positions, measured in committed match ticks.
+    /// A static layer leaves discrete stamps, a beam joins consecutive ones.
+    #[serde(default)]
+    pub history: Option<u32>,
     #[serde(default = "sector")]
     pub sector: [f32; 2],
     #[serde(default)]
@@ -290,13 +295,34 @@ pub enum Event {
     Transport,
     Projectile,
     Animation,
+    Object,
     Signal,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ObjectState {
+    /// Inclusive health fraction, for example [0, 0.35].
+    #[serde(default)]
+    pub health: Option<[f32; 2]>,
+    #[serde(default)]
+    pub moving: Option<bool>,
+    #[serde(default)]
+    pub protected: Option<bool>,
+}
+impl ObjectState {
+    pub fn matches(&self, health: f32, moving: bool, protected: bool) -> bool {
+        self.health.is_none_or(|[a, b]| (a..=b).contains(&health))
+            && self.moving.is_none_or(|v| moving == v)
+            && self.protected.is_none_or(|v| protected == v)
+    }
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Binding {
     pub event: Event,
+    #[serde(default)]
+    pub when: Option<ObjectState>,
     pub effect: String,
     /// Hide this visible standalone native animation only while its exact
     /// replacement has a drawable quad in the current frame.

@@ -87,6 +87,37 @@ pub fn playhead(l: &Layer, e: &Envelope, s: &Sample, frames: u32) -> f32 {
     (p.first as f32 + at.min(length - 1.)) / frames.max(1) as f32
 }
 
+/// Get endpoints for a stamp or for one connected segment of a ribbon.
+/// Sampling never advances the recorded track. "ago" is in ticks.
+pub fn recorded_path(
+    l: &Layer,
+    e: &Envelope,
+    index: u32,
+    mut ago: impl FnMut(f32) -> Option<[f32; 2]>,
+) -> Option<Envelope> {
+    let Some(duration) = l.history else {
+        return Some(*e);
+    };
+    let beam = l.motion == Motion::Beam;
+    let slots = if beam {
+        l.count
+    } else {
+        l.count.saturating_sub(1)
+    }
+    .max(1);
+    let t = |i: u32| duration as f32 * i as f32 / slots as f32;
+    let a = ago(t(index))?;
+    let b = if beam { ago(t(index + 1))? } else { a };
+    if beam && (a[0] - b[0]).hypot(a[1] - b[1]) < 0.01 {
+        return None;
+    }
+    Some(Envelope {
+        origin: a,
+        target: b,
+        ..*e
+    })
+}
+
 pub fn sample(l: &Layer, e: &Envelope, p: Particle) -> Option<Sample> {
     let index = p.index as f32;
     let tick = e.age / e.duration;
