@@ -27,7 +27,8 @@ fn WaterRippleHorizontal(input: VeraPixel) -> @location(0) vec4f {
         discard;
     }
     let wave = water_waves(input.position.xy, input.params.y).x;
-    return refract_axis(pixel, vec2i(1, 0), wave * frame.camera.z * 1.5 * input.params.x);
+    let strength = input.params.x * water_filter_gain(pixel);
+    return refract_axis(pixel, vec2i(1, 0), wave * frame.camera.z * 1.5 * strength);
 }
 
 @fragment
@@ -37,7 +38,8 @@ fn WaterRippleVertical(input: VeraPixel) -> @location(0) vec4f {
         discard;
     }
     let waves = water_waves(input.position.xy, input.params.y);
-    let refracted = refract_axis(pixel, vec2i(0, 1), waves.y * frame.camera.z * 1.5 * input.params.x);
+    let strength = input.params.x * water_filter_gain(pixel);
+    let refracted = refract_axis(pixel, vec2i(0, 1), waves.y * frame.camera.z * 1.5 * strength);
 
     // Soften the gain near the shore using the same terrain mask.
     let reach = max(1, i32(round(6.0 * frame.camera.z)));
@@ -49,6 +51,6 @@ fn WaterRippleVertical(input: VeraPixel) -> @location(0) vec4f {
                         select(0.0, 1.0, is_water(pixel + dy)));
     let tint = mix(vec3f(0.055, 0.15, 0.19), vec3f(0.025, 0.057, 0.16), depth);
     let highlight = pow(saturate(0.5 + 0.25 * (waves.x + waves.y)), 6.0) * 0.095 * depth;
-    return vec4f(mix(refracted.rgb, tint, saturate(0.24 * depth * input.params.x))
-                 + highlight * input.params.x * vec3f(0.6, 0.85, 1.0), refracted.a);
+    return vec4f(mix(refracted.rgb, tint, saturate(0.24 * depth * strength))
+                 + highlight * strength * vec3f(0.6, 0.85, 1.0), refracted.a);
 }

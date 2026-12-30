@@ -27,7 +27,7 @@ mod ramp_tests;
 mod river_gpu_tests;
 
 use crate::assets::asset_manager::AssetManager;
-use crate::map::landscape::{Biome, Surface, Weather};
+use crate::map::landscape::{Biome, RockStyle, Surface, Weather};
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::map::theater::TheaterData;
 use crate::render::batch::BatchRenderer;
@@ -96,6 +96,19 @@ pub(super) struct WeatherState {
     // The cached ground reads these two exact, quantized weights. Canopy
     // and weather motion use continuous weights outside the retained pass.
     palette: [u8; 2],
+}
+
+/// Conservative bounds for pit_fill. Different fronts can wet and melt
+/// the same crater, so bound the two channels independently. The shader
+/// checks the actual overlap at the crater, including feathered borders.
+fn can_pool(weather: WeatherState, ground: &super::climate::Field) -> bool {
+    let mut wet = weather.wet > 43;
+    let mut thawed = weather.snow < 89;
+    for zone in &ground.zones[..ground.count()] {
+        wet |= zone.coverage[0] > 0. && zone.air.soil[0] > 0.43;
+        thawed |= zone.coverage[1] > 0. && zone.air.soil[1] < 0.89;
+    }
+    wet && thawed
 }
 
 /// All four phases come from the match clock, not a client frame counter.
@@ -206,6 +219,19 @@ fn uniforms(
         pct(s.craters),
         pct(s.weathering),
     ]);
+    u[atmosphere::GEOLOGY..atmosphere::STRATA].copy_from_slice(&[
+        f32::from(s.geology_strength()) / 100.,
+        match s.rock() {
+            RockStyle::Granite => 0.,
+            RockStyle::Sandstone => 1.,
+            RockStyle::Glacier => 2.,
+            RockStyle::Basalt => 3.,
+        },
+        f32::from(s.layers != Default::default()),
+        s.snow_line.map_or(-1., f32::from),
+    ]);
+    u[atmosphere::STRATA] = pct(s.vent_strength());
+    u[atmosphere::STRATA + 2] = materials::material_count(s) as f32;
     u
 }
 
@@ -213,6 +239,7 @@ pub(crate) struct Landscape {
     style: Surface,
     crown_span: f32,
     scarp_layer: u32,
+    strata_layer: u32,
     motion_cap: u8,
     applied_cap: u8,
     decals: interactions::InitialDecals,
@@ -304,30 +331,33 @@ impl Landscape {
         water: Option<&wgpu::TextureView>,
     ) -> Option<Self> {
         let style = profile.recipe;
+        let geology = style.geology_strength() > 0;
         let size = [terrain.width() as u32, terrain.height() as u32];
 
         let vegetation = style.has_vegetation();
         let planes = field::planes(&style);
+        let extra = field::geology_planes(&style);
         let ordinary_layers = planes + u32::from(vegetation);
         if size.contains(&0)
             || size.into_iter().max().unwrap_or(0) > u32::from(crate::map::landscape::MAX_GRID_SIDE)
             || size[0].max(size[1]).max(materials::SIZE) > device.limits().max_texture_dimension_2d
             || (vegetation && device.limits().max_texture_dimension_2d < canopy::SIZE)
             || device.limits().max_texture_array_layers
-                < ordinary_layers.max(canopy::layer_count(&style))
+                < (ordinary_layers + extra).max(canopy::layer_count(&style))
+            || device.limits().max_texture_array_layers < materials::layers(&style)
         {
             log::warn!("OreoTerrain skipped: projected field {size:?} outside device limits");
             return None;
         }
         // Keep the habitat and sparse vegetation state at their fixed
         // indices. On flat maps there is no horizon texture or sampling.
-        let horizon = if device.limits().max_texture_array_layers >= 6 {
+        let horizon = if device.limits().max_texture_array_layers >= 6 + extra {
             field::horizon::prepare(terrain, style.sun_shadows)
         } else {
             None
         };
         let (plants, outlines) = canopy::texture(device, queue, &style);
-        let (data, falls, scarps) = field::build(terrain, theater, &style, &outlines);
+        let (data, falls, scarps, strata) = field::build(terrain, theater, &style, &outlines);
         let base_layers = if horizon.is_some() {
             6
         } else {
@@ -335,9 +365,10 @@ impl Landscape {
         };
         // Append one plane only on maps with real cliff edges. The original
         // indices of habitat, damage and solar sectors stay fixed.
-        let scarps = scarps.filter(|_| base_layers < device.limits().max_texture_array_layers);
+        let scarps = scarps.filter(|_| base_layers + extra < device.limits().max_texture_array_layers);
         let scarp_layer = if scarps.is_some() { base_layers } else { 0 };
-        let layers = base_layers + u32::from(scarps.is_some());
+        let strata_layer = base_layers + u32::from(scarps.is_some());
+        let layers = strata_layer + extra;
         let texture = |label, extent| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -384,6 +415,24 @@ impl Landscape {
             field_size,
         );
         drop(data);
+        if extra > 0 {
+            let mut dst = map.as_image_copy();
+            dst.origin.z = strata_layer;
+            queue.write_texture(
+                dst,
+                &strata,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4 * size[0]),
+                    rows_per_image: Some(size[1]),
+                },
+                wgpu::Extent3d {
+                    depth_or_array_layers: extra,
+                    ..field_size
+                },
+            );
+        }
+        drop(strata);
         for (layer, bytes) in [(5, horizon), (scarp_layer, scarps)] {
             let Some(bytes) = bytes else { continue };
             let mut dst = map.as_image_copy();
@@ -434,6 +483,7 @@ impl Landscape {
         });
         let mut initial = uniforms(&style, weather, &sky, 0, &[[0.; 2]; 8], cover.as_ref());
         initial[atmosphere::TRANSIT + 3] = scarp_layer as f32;
+        initial[atmosphere::STRATA + 1] = strata_layer as f32;
         queue.write_buffer(&constants, 0, bytemuck::cast_slice(&initial));
         let placeholder;
         let water = match water {
@@ -444,7 +494,7 @@ impl Landscape {
                 &placeholder
             }
         };
-        let pipeline = pipeline::create(device, batch, &falls);
+        let pipeline = pipeline::create(device, batch, &falls, geology);
         let base_views = [
             water.clone(),
             map.create_view(&Default::default()),
@@ -472,6 +522,7 @@ impl Landscape {
             crown_span: canopy::maximum_span(&style),
             style,
             scarp_layer,
+            strata_layer,
             motion_cap: 100,
             applied_cap: 100,
             decals,
@@ -552,6 +603,14 @@ impl Landscape {
     /// What this frame actually uses, even if no simulation tick advanced.
     pub(crate) fn applied_motion_cap(&self) -> u8 {
         self.applied_cap
+    }
+
+    pub(crate) fn animates_vents(&self) -> bool {
+        self.style.vent_strength() > 0
+    }
+
+    pub(crate) fn smooths_slopes(&self) -> bool {
+        self.style.geology_strength() > 0
     }
 
     pub(crate) fn update(
@@ -693,6 +752,7 @@ impl Landscape {
         self.applied_cap = self.motion_cap;
         u[atmosphere::TRANSIT + 2] = f32::from(100 - self.applied_cap) / 100.;
         u[atmosphere::TRANSIT + 3] = self.scarp_layer as f32;
+        u[atmosphere::STRATA + 1] = self.strata_layer as f32;
         self.passes = atmosphere::Passes::for_frame(&u);
         queue.write_buffer(&self.constants, 0, bytemuck::cast_slice(&u));
     }
@@ -716,9 +776,8 @@ impl Landscape {
             && self.style.scars
             && self.style.craters > 0
             && self.style.weathering > 0
-            && self.weather.wet > 43
-            && self.weather.snow < 89
-            && self.atlas.has_basins();
+            && self.atlas.has_basins()
+            && can_pool(self.weather, &self.ground);
         let plumes = self.sky.transit.count();
         if !(plants || pools || plumes != 0) || batch.camera_uniform()._pad > 0.5 {
             return;
@@ -793,6 +852,37 @@ impl Landscape {
 #[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::*;
+    #[test]
+    fn basin_pass_admits_local_rain_and_thaw_but_skips_inactive_districts() {
+        let dry = WeatherState {
+            wet: 0,
+            snow: 0,
+            palette: [0; 2],
+        };
+        let frozen = WeatherState {
+            wet: 91,
+            snow: 100,
+            ..dry
+        };
+        let mut ground = crate::render::climate::Field::default();
+        assert!(!can_pool(dry, &ground));
+        assert!(!can_pool(frozen, &ground));
+        assert!(can_pool(WeatherState { wet: 75, ..dry }, &ground));
+
+        ground.clock = [0., 1., 1., 1.];
+        ground.zones[0].air.soil = [0.95, 1., 0., 0.];
+        assert!(!can_pool(dry, &ground));
+        ground.zones[0].coverage[0] = 1.;
+        assert!(can_pool(dry, &ground));
+        assert!(!can_pool(frozen, &ground));
+
+        ground.zones[1].coverage[1] = 1.;
+        assert!(!can_pool(frozen, &ground));
+        ground.clock[1] = 2.;
+        assert!(can_pool(frozen, &ground));
+        assert!(can_pool(WeatherState { snow: 95, ..dry }, &ground));
+    }
+
     #[test]
     fn restores_validated_map_settings_only() {
         assert!(restored(None, &[], None).is_none());

@@ -11,6 +11,11 @@ mod relief_gpu_tests;
 
 pub(super) const SIZE: u32 = 512;
 pub(super) const LEVELS: u32 = 10;
+mod geology;
+
+pub(super) fn layers(style: &Surface) -> u32 {
+    material_count(style) + 4 * u32::from(style.geology_strength() > 0)
+}
 const DDS_LIMIT: usize = 24 << 20;
 const PIXELS: u64 = 4096 * 4096;
 
@@ -224,7 +229,7 @@ fn upload_mips(queue: &wgpu::Queue, tex: &wgpu::Texture, index: u32, mut data: V
 
 // Tile art still uses the first alpha plane for atmospheric motion.
 // No ground, waterfall, water mask or relief pass samples the other layers.
-fn material_count(style: &Surface) -> u32 {
+pub(super) fn material_count(style: &Surface) -> u32 {
     if style.keep_ground {
         1
     } else if style.relief > 0 {
@@ -240,13 +245,13 @@ pub(super) fn upload(
     assets: &AssetManager,
     style: &Surface,
 ) -> wgpu::TextureView {
-    let layers = material_count(style);
+    let base = material_count(style);
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Landscape · base, earth, stone, snow"),
         size: wgpu::Extent3d {
             width: SIZE,
             height: SIZE,
-            depth_or_array_layers: layers,
+            depth_or_array_layers: layers(style),
         },
         mip_level_count: LEVELS,
         sample_count: 1,
@@ -255,7 +260,7 @@ pub(super) fn upload(
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    if layers == 1 {
+    if base == 1 {
         upload_mips(queue, &tex, 0, generated(style, 0));
         return tex.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -297,8 +302,13 @@ pub(super) fn upload(
         }
         upload_mips(queue, &tex, index as u32, data);
     }
-    if layers == 7 {
+    if base == 7 {
         upload_mips(queue, &tex, 6, relief::bake(style));
+    }
+    // Do not displace packed derivatives or the optional relief material.
+    for index in base..layers(style) {
+        let data = geology::detail(style.seed, 4 + (index - base) as usize);
+        upload_mips(queue, &tex, index, data);
     }
     tex.create_view(&Default::default())
 }

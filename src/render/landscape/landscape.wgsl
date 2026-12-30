@@ -20,6 +20,29 @@ struct SurfaceParams {
     impulses:array<vec4f,12>,
     puffs:array<vec4f,224>,
     weather: OreoClimate, // ground cache only. Keep the rest of the uniform layout stable.
+    geology: vec4f, // amount, rock family, authored layers, snow line (-1 off)
+    strata: vec4f, // vent strength, first field layer, first detail layer, reserved
+};
+
+// Projected map coordinates stay continuous across TMPs. Contact marks,
+// map visibility and depth are always resolved by the host shader.
+struct GeoSample {
+    world: vec2f,
+    field_uv: vec2f,
+    kind: u32,
+    lod: f32,
+    legacy: vec3f,
+    art: vec3f,
+    terrain: vec4f,
+    edges: vec4f,
+    shape: vec4f,
+    bank: vec4f,
+    grass: vec4f,
+    soil: vec4f,
+    stone: vec4f,
+    frost: vec4f,
+    cover: vec4f, // local snowpack, rain, path influence, native ground
+    sand: f32, // deposition after shelter and slope
 };
 @group(2) @binding(1) var geo_field: texture_2d_array<f32>;
 @group(2) @binding(2) var geo_material: texture_2d_array<f32>;
@@ -107,6 +130,22 @@ fn projected_ground(input:VertexOutput)->vec2f {
     return input.map_cell+vec2f(y+x,y-x);
 }
 
+// Terrain, cliffs and shoreline ice use the same physical coordinates and
+// retained local deposits, even after a weather front has receded.
+fn geo_soil_at(p:vec2f)->vec3f {
+    if geo.weather.clock.w<=0.5 {return vec3f(geo.climate.yx,0.);}
+    var soil=geo.weather.base.soil;
+    for (var i=0u; i<u32(geo.weather.clock.y); i+=1u) {
+        let area=geo.weather.zones[i];
+        soil=mix(soil,area.air.soil,oreo_zone_weight(p,area.bounds)*area.coverage);
+    }
+    return soil.xyz;
+}
+
+fn geo_dust(base:vec3f,soil:vec4f,sand:f32)->vec3f {
+    return mix(base,vec3f(0.58,0.40,0.23)*(0.88+0.25*soil.a)+0.08*soil.rgb,sand*0.64);
+}
+
 fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     let cell=vec2i(input.map_cell);
     let dims=vec2f(textureDimensions(geo_field));
@@ -132,17 +171,9 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     let slope=min(0.60,length(rise)*0.27);
     let signed=(edges.rg*255.0-128.0)/32.0;
     let substrate=terrain.b;
-    var climate=geo.climate.xy;
-    var dust=0.;
-    if geo.weather.clock.w>0.5 {
-        var soil=geo.weather.base.soil;
-        for (var i=0u; i<u32(geo.weather.clock.y); i+=1u) {
-            let area=geo.weather.zones[i];
-            soil=mix(soil,area.air.soil,oreo_zone_weight(p,area.bounds)*area.coverage);
-        }
-        climate=soil.yx;
-        dust=soil.z;
-    }
+    let deposits=geo_soil_at(p);
+    let climate=deposits.yx;
+    let dust=deposits.z;
     let biome=u32(geo.climate.z);
     // Low-frequency, periodic displacement shared by all four layers.
     let warp=material_warp(absolute);
@@ -153,7 +184,7 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     let paving=paving_weight(kind,shape.b,signed.y,warp);
     if close>0. && kind!=5u {layers=ground_layers(substrate,edges,close,rock.weight,paving);}
     let uv=q*(scale/15.0)+seed;
-    let survey=survey_ground(p,kind,vec3f(0.),uv,layers,true,rock.weight,paving);
+    let survey=survey_ground(p,kind,vec3f(0.),uv,layers,true,rock.weight,paving,climate);
     let d=uv+grain_offset(survey.grains.z);
     let lod=max(0.0,log2(1.12*scale/max(0.1,camera.zoom)));
     let grass=textureSampleLevel(geo_material,geo_sampler,d,0,lod);
@@ -192,7 +223,7 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     var albedo=mix(bed.rgb,stone.rgb,granite);
     albedo*=1.0+cloud*0.21;
     let sand=smoothstep(0.08,0.88,dust+cloud*0.31+speck*0.21-0.3*slope)*saturate(dust*4.);
-    albedo=mix(albedo,vec3f(0.58,0.40,0.23)*(0.88+0.25*soil.a)+0.08*soil.rgb,sand*0.64);
+    albedo=geo_dust(albedo,soil,sand);
     // Damp earth darkens. Low pockets become cool, reflective puddles.
     let puddles=smoothstep(0.85,1.25,rain-0.56*slope+cloud*0.39+speck*0.29);
     albedo*=1.0-0.19*rain*rain;
@@ -297,7 +328,7 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
     let flow_masks=vec4f(0.5+dot(rise,vec2f(0.137,0.044)),shape.gb,saturate(bend*0.62));
     let backdrop=select(background,1.-paving,kind==3u || kind==6u);
     albedo=biotope(albedo,kind,absolute,sample_art,terrain_masks,edges,flow_masks,grass,soil,stone,snow_albedo,
-        warp,vec4f(rain,snow,coast,backdrop),vec4f(paths,rock_mask,soil_mask,scattered),face_weight);
+        warp,vec4f(rain,snow,coast,backdrop),vec4f(paths,rock_mask,soil_mask,scattered),face_weight,climate.x);
     // Painted details continue onto the turf of a shoulder but never
     // cross the vertical face. The native category still owns contact.
     let land=select(0.,1.,kind==1u || kind==2u)*select(1.,rock.strength,kind==2u)*(1.-rock.weight);
@@ -305,6 +336,11 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
         let shoulder=close*geo.finish.x*geo.sea.w*(1.-snow)*smoothstep(0.13,0.68,coast);
         let margin=road_margin(albedo,art,paving,soil,stone,signed.y,rain,shoulder,survey.grains);
         albedo=mix(albedo,margin,select(1.,land,kind==1u || kind==2u));
+    }
+    if geo.geology.x>0.0 && (kind==1u || kind==2u || kind==4u) {
+        let s=GeoSample(absolute,coord,kind,lod,albedo,art,terrain,edges,shape,bank,
+            grass,soil,stone,frost,vec4f(climate.x,rain,paths,background),sand);
+        albedo=mix(albedo,geo_outcrop(s),geo.geology.x);
     }
     if kind!=3u && kind!=6u && kind!=5u {
         // Fade on both sides of a protected strip before a hard class
@@ -349,7 +385,15 @@ fn fs_landscape(input:VertexOutput) -> FragOutput {
         color=vec4f(surface_color(input,original.rgb),original.a);
     }
     var out: FragOutput;
-    out.color=vec4f(lit_terrain(input,color),color.a);
+    var point=input;
+    let ramp=(input.fx_flags>>24u)&31u;
+    if geo.geology.x>0.0 && ramp!=0u && (input.fx_flags&8192u)!=0u {
+        // The four light samples belong to physical corners, not the flat
+        // screen diamond. Only change the light lookup, never TMP depth.
+        let q=geo_footprint(input.diamond,ramp);
+        point.diamond=vec2f(30.+30.*(q.x-q.y),15.*(q.x+q.y));
+    }
+    out.color=vec4f(lit_terrain(point,color),color.a);
     out.depth=depth;
     if camera.pad1>0.5 {out.color=debug_depth_color(depth);}
     return out;

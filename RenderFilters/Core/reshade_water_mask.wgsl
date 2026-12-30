@@ -19,3 +19,10 @@ fn terrain_class(pixel: vec2i) -> f32 {
 fn is_water(pixel: vec2i) -> bool {
     return terrain_class(pixel) > 0.5;
 }
+
+// Called for visible water only. Plain maps carry alpha 1. On a generated
+// shore the tide pass reserves part of the colour for ice, foam and reefs.
+fn water_filter_gain(pixel: vec2i) -> f32 {
+    let alpha = textureLoad(water_mask, pixel, 0).a;
+    return saturate((alpha - 0.625) / 0.375);
+}

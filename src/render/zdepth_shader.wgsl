@@ -32,7 +32,8 @@ struct Instance {
     @location(1) size: vec2f,
     @location(2) uv_origin: vec2f,
     @location(3) uv_size: vec2f,
-    @location(4) depth: f32,
+    // Terrain writes fragment depth. Leave location 4 unused so the 15
+    // attributes and vertex_index fit the WebGL2 vertex input limit.
     @location(5) tint: vec3f,
     @location(6) alpha_rotation: vec4f,
     @location(7) light_top: u32,
@@ -47,7 +48,8 @@ struct Instance {
 };
 
 struct VertexOutput {
-    @invariant @builtin(position) position: vec4f,
+    // The terrain and its moving surface use depth equality across passes.
+    @builtin(position) @invariant position: vec4f,
     @location(0) uv: vec2f,
     @location(1) tint: vec3f,
     @location(2) @interpolate(flat) canvas_top: f32,

@@ -89,10 +89,11 @@ impl Field {
     }
 
     pub(super) fn apply(&mut self, blits: &mut Vec<CellBlits>, [w, h]: [i32; 2]) {
-        let in_view = |b: &CellBlits| {
+        let overlaps = |b: &CellBlits, [px, py]: [i32; 2]| {
             let [x, y] = b.origin;
-            x + 60 > 0 && y + 30 > 0 && x < w && y < h
+            x > -60 - px && y > -30 - py && x < w + px && y < h + py
         };
+        let in_view = |b: &CellBlits| overlaps(b, [0; 2]);
         if !blits.iter().any(|b| b.frames.contains(&FULL_SHROUD_FRAME)) {
             blits.retain(|b| in_view(b) && b.frames != [NO_FRAME; 2]);
             return;
@@ -101,7 +102,9 @@ impl Field {
         self.samples.clear();
         self.samples
             .resize(self.stride * (h / 15 + 20) as usize, Sample::default());
-        for b in blits.iter() {
+        // A caller may supply a larger patch than the allocated halo.
+        // Do not let its negative columns wrap into an unrelated row.
+        for b in blits.iter().filter(|b| overlaps(b, PAD)) {
             let i = self.index(b.origin);
             let [ground, fog] = b.frames.map(|v| u32::from(v == FULL_SHROUD_FRAME));
             self.samples[i].covered = ground | (fog << 16);
@@ -144,6 +147,34 @@ impl Field {
 #[cfg(all(test, tests_render_s_z))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn far_offscreen_blits_cannot_alias_the_visible_plane() {
+        let mut field = Field::default();
+        let mut blits = vec![CellBlits {
+            origin: [-59, -29],
+            frames: [0; 2],
+            shade: [0; 2],
+        }];
+        for origin in [
+            [i32::MIN, 0],
+            [0, i32::MAX],
+            [-300, 45],
+            [0, -180],
+            [900, 30],
+            [30, 900],
+        ] {
+            blits.push(CellBlits {
+                origin,
+                frames: [FULL_SHROUD_FRAME; 2],
+                shade: [0; 2],
+            });
+        }
+        field.apply(&mut blits, [60, 30]);
+        assert_eq!(blits.len(), 1);
+        assert_eq!(blits[0].shade, [0; 2]);
+        assert!(field.samples.iter().all(|sample| sample.covered == 0));
+    }
 
     #[test]
     fn two_channels_at_an_open_front_and_a_tiny_pocket() {

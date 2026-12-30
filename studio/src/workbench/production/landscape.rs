@@ -22,6 +22,27 @@ const WEATHER: [(&str, &str); 7] = [
     ("sandstorm", "沙尘暴"),
 ];
 
+const SHAPES: [(&str, &str); 7] = [
+    ("rolling", "丘陵"),
+    ("ridges", "山脊"),
+    ("mesas", "台地"),
+    ("dunes", "沙丘"),
+    ("caldera", "火山口"),
+    ("fjord", "峡湾"),
+    ("lagoon", "潟湖"),
+];
+const ROCKS: [(&str, &str); 5] = [
+    ("", "随地表"),
+    ("granite", "花岗岩"),
+    ("sandstone", "砂岩"),
+    ("glacier", "冰川"),
+    ("basalt", "玄武岩"),
+];
+
+fn option_index(items: &[(&str, &str)], v: &Value) -> usize {
+    items.iter().position(|item| item.0 == s(v)).unwrap_or(0)
+}
+
 #[derive(Default)]
 pub(in super::super) struct Composer {
     draft: Value,
@@ -39,6 +60,7 @@ pub(in super::super) struct Composer {
     paused_river: Option<Value>,
     layout: Layout,
     shelved: std::collections::BTreeMap<Layout, Composer>,
+    paused_snow_line: Option<Value>,
 }
 
 struct OptionRow {
@@ -203,6 +225,15 @@ impl Composer {
                 None,
             );
             add(
+                "shape",
+                "地貌轮廓",
+                SHAPES[option_index(&SHAPES, &spec["landform"]["shape"])]
+                    .1
+                    .into(),
+                "切换丘陵、山脊、台地、沙丘、火山口、峡湾和潟湖。桥梁设为 0 时潟湖保留湖盆。",
+                None,
+            );
+            add(
                 "attempts",
                 "候选数",
                 self.attempts.to_string(),
@@ -253,14 +284,14 @@ impl Composer {
             for (k, label, min, max, tip) in [
                 (
                     "/landform/height",
-                    "丘陵高度",
+                    "地貌高度",
                     0,
                     8,
                     "最高自然起伏。设为 0 保留平原和独立高台。",
                 ),
                 (
                     "/landform/wavelength",
-                    "丘陵间距",
+                    "地貌尺度",
                     12,
                     80,
                     "数值越大，山脊越宽，开阔地越多。",
@@ -351,6 +382,59 @@ impl Composer {
             }
         }
         if !spec["surface"].is_null() {
+            let surface = &spec["surface"];
+            let custom = surface["layers"]
+                .as_object()
+                .is_some_and(|layers| layers.values().any(Value::is_string));
+            let geology = surface["geology"].as_u64().unwrap_or_else(|| {
+                if custom || surface["variation"].as_u64() == Some(0) {
+                    0
+                } else {
+                    100
+                }
+            });
+            add(
+                "/surface/geology",
+                "地貌细节",
+                geology.to_string(),
+                "控制岩层、坡面、崖脚碎石和近岸细节的强度。0 恢复原有地表。",
+                Some((0, 100)),
+            );
+            if geology > 0 {
+                add(
+                    "rockStyle",
+                    "岩壁材质",
+                    ROCKS[option_index(&ROCKS, &surface["rockStyle"])].1.into(),
+                    "点击依次切换自动、花岗岩、砂岩、冰川和玄武岩。",
+                    None,
+                );
+                if self.style() == "volcanic" {
+                    add(
+                        "/surface/lavaFlow",
+                        "熔岩溢流",
+                        surface["lavaFlow"].as_u64().unwrap_or(100).to_string(),
+                        "控制崖壁和盆地里的流动熔岩。0 只保留静态地裂。",
+                        Some((0, 100)),
+                    );
+                }
+                let line = surface["snowLine"].as_u64();
+                add(
+                    "snowLine",
+                    "高山积雪",
+                    if line.is_some() { "开" } else { "关" }.into(),
+                    "沿山脊增加随高度变化的积雪。启用后可调整雪线高度。",
+                    None,
+                );
+                if let Some(z) = line {
+                    add(
+                        "/surface/snowLine",
+                        "雪线高度",
+                        z.to_string(),
+                        "以地图的高度等级计。向阳面和沟谷会产生局部变化。",
+                        Some((0, 14)),
+                    );
+                }
+            }
             let w = WEATHER
                 .iter()
                 .find(|(id, _)| *id == self.weather())
@@ -647,6 +731,32 @@ impl Composer {
                 "请输入有效文件名，不带扩展名。"
             );
             self.name = input.to_owned();
+        } else if key == "shape" {
+            let next = (option_index(&SHAPES, &self.draft["landform"]["shape"]) + 1) % SHAPES.len();
+            self.draft["landform"]["shape"] = json!(SHAPES[next].0);
+        } else if key == "rockStyle" {
+            let surface = &mut self.draft["surface"];
+            let next = (option_index(&ROCKS, &surface["rockStyle"]) + 1) % ROCKS.len();
+            if next == 0 {
+                surface
+                    .as_object_mut()
+                    .context("请选择地表。")?
+                    .remove("rockStyle");
+            } else {
+                surface["rockStyle"] = json!(ROCKS[next].0);
+            }
+        } else if key == "snowLine" {
+            let surface = self.draft["surface"]
+                .as_object_mut()
+                .context("请选择地表。")?;
+            if let Some(value) = surface.remove("snowLine") {
+                self.paused_snow_line = Some(value);
+            } else {
+                surface.insert(
+                    "snowLine".into(),
+                    self.paused_snow_line.take().unwrap_or_else(|| json!(4)),
+                );
+            }
         } else if key == "weather" {
             let ix = WEATHER
                 .iter()
@@ -1287,6 +1397,36 @@ mod tests {
     }
 
     #[test]
+    fn landform_controls_cycle_and_preserve_the_authors_settings() {
+        let d = maps();
+        let mut c = Composer::create(&d, false).unwrap();
+        for (id, _) in SHAPES.iter().cycle().skip(1).take(SHAPES.len()) {
+            c.update("shape", "").unwrap();
+            assert_eq!(s(&c.draft["landform"]["shape"]), *id);
+        }
+        c.update("snowLine", "").unwrap();
+        c.update("/surface/snowLine", "3").unwrap();
+        c.update("snowLine", "").unwrap();
+        assert!(c.update("/surface/snowLine", "1").is_err());
+        c.update("snowLine", "").unwrap();
+        c.update("rockStyle", "").unwrap();
+        c.choose("volcanic").unwrap();
+        c.update("/surface/lavaFlow", "76").unwrap();
+        c.update("/surface/geology", "0").unwrap();
+        assert!(c.update("rockStyle", "").is_err());
+        c.update("/surface/geology", "100").unwrap();
+        let report = c.request("rev1").unwrap();
+        let layer = &report["spec"]["surface"];
+        assert_eq!(layer["rockStyle"], "granite");
+        assert_eq!(layer["lavaFlow"], 76);
+        assert_eq!(layer["snowLine"], 3);
+        for _ in 1..ROCKS.len() {
+            c.update("rockStyle", "").unwrap();
+        }
+        assert!(c.draft["surface"].get("rockStyle").is_none());
+    }
+
+    #[test]
     fn preview_and_preset_changes_keep_explicit_choices() {
         let d = maps();
         let mut c = Composer::create(&d, false).unwrap();
@@ -1447,6 +1587,16 @@ mod tests {
         assert_eq!(r["surface"]["seed"], 785);
         assert!(r.get("spec").is_none());
         assert!(c.update("/landform/height", "2").is_err());
+        assert!(c.update("shape", "").is_err());
+        assert!(c.update("rockStyle", "").is_err());
+        assert_eq!(
+            c.rows()
+                .iter()
+                .find(|r| r.key == "/surface/geology")
+                .unwrap()
+                .value,
+            "0"
+        );
         c.choose("off").unwrap();
         c.choose("coast").unwrap();
         assert_eq!(c.request("rev1").unwrap(), r);

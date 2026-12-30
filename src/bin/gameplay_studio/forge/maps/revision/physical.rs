@@ -4,6 +4,7 @@
 use super::*;
 use delta::Delta;
 use std::ops::Range;
+use vera20k_core::map::map_export::multiplayer_map_text;
 use vera20k_core::util::{lcw, lzo};
 
 const KNOWN: &[&str] = &[
@@ -305,7 +306,7 @@ impl<'a> Source<'a> {
 
     /// The only bytes a style edit replaces are this section's settings.
     /// Keep comments and reject unknown settings rather than discarding them.
-    pub(super) fn surface(&self, surface: Option<&Surface>) -> Result<Vec<u8>> {
+    pub(super) fn surface(&self, surface: Option<&Surface>, resume: bool) -> Result<Vec<u8>> {
         use vera20k_core::map::landscape::{SECTION, Scenery, Tree};
         let mut body = Vec::new();
         let mut switched = false;
@@ -324,6 +325,10 @@ impl<'a> Source<'a> {
                         | "strength"
                         | "scale"
                         | "variation"
+                        | "geology"
+                        | "rockstyle"
+                        | "snowline"
+                        | "lavaflow"
                         | "gravel"
                         | "snow"
                         | "moisture"
@@ -367,8 +372,8 @@ impl<'a> Source<'a> {
                     || Tree::key(key),
                 "cannot safely replace unknown [{SECTION}] key {key}"
             );
-            if surface.is_none() {
-                // Disabling a style must not replace its materials, custom
+            if surface.is_none() || resume {
+                // Toggling a style must not replace its materials, custom
                 // spelling, line endings, comments or any of its parameters.
                 if key.eq_ignore_ascii_case("Enabled") {
                     let (_, value) = parts(line)?;
@@ -378,7 +383,7 @@ impl<'a> Source<'a> {
                         .context("Enabled value")?;
                     let at = line.len() - line[eq + 1..].trim_ascii_start().len();
                     body.extend_from_slice(&line[..at]);
-                    body.extend_from_slice(b"no");
+                    body.extend_from_slice(if resume { b"yes" } else { b"no" });
                     body.extend_from_slice(&line[at + value.len()..]);
                     switched = true;
                 } else {
@@ -390,7 +395,11 @@ impl<'a> Source<'a> {
                 body.extend_from_slice(&line[i..]);
             }
         }
-        if let Some(s) = surface {
+        if resume {
+            if !switched {
+                self.line(&mut body, "Enabled=yes");
+            }
+        } else if let Some(s) = surface {
             let text = s.section().map_err(|e| anyhow!("surface: {e}"))?;
             for line in text.lines().skip(1) {
                 self.line(&mut body, line);
@@ -665,6 +674,30 @@ fn entities(
     Ok(())
 }
 
+/// Lobby blocks begin with ordinary LZO literal runs. Some generated
+/// maps intentionally use the old colours with this newer encoding.
+/// Keep those two choices independent when refreshing a verified preview.
+fn uses_lobby_blocks(map: &MapFile) -> bool {
+    let Some(section) = map.ini.section("PreviewPack") else {
+        return false;
+    };
+    let Ok(data) = STANDARD.decode(section.read_packed_text()) else {
+        return false;
+    };
+    let mut rest = data.as_slice();
+    while !rest.is_empty() {
+        let [lo, hi, _, _, tag, ..] = rest else {
+            return false;
+        };
+        let len = usize::from(u16::from_le_bytes([*lo, *hi]));
+        if *tag > 15 || len == 0 || len + 4 > rest.len() {
+            return false;
+        }
+        rest = &rest[len + 4..];
+    }
+    !data.is_empty()
+}
+
 pub(super) fn write(
     bytes: &[u8],
     a: &MapFile,
@@ -679,7 +712,17 @@ pub(super) fn write(
     terrain(&source, a, b, delta, &mut updates)?;
     let planes = overlays(&source, a, delta, &mut updates)?;
     entities(&source, a, b, stock, &mut updates)?;
-    let (old_preview, old_bounds) = grids.0.preview(starts, false)?;
+    // Recognize both Studio palettes by matching every embedded pixel.
+    // A manually painted map preview must survive a regional edit.
+    let (mut old_preview, old_bounds) = grids.0.preview(starts, false, None)?;
+    let mut style = None;
+    if a.preview.decoded.as_ref().is_some_and(|img| img.rgba != old_preview.rgba)
+        && let Ok(Some(s)) = Surface::configured(&a.ini)
+        && s.geology_strength() > 0
+    {
+        old_preview = grids.0.preview(starts, false, Some(&s))?.0;
+        style = Some(s);
+    }
     let standard = a.preview.decoded.as_ref().is_some_and(|img| {
         img.width == old_preview.width
             && img.height == old_preview.height
@@ -693,7 +736,7 @@ pub(super) fn write(
     };
     let mut new_rgba = None;
     if standard {
-        let (after, header) = grids.1.preview(starts, false)?;
+        let (after, header) = grids.1.preview(starts, false, style.as_ref())?;
         ensure!(header == old_bounds, "preview projection changed");
         preview = "unchanged";
         if old_preview.rgba != after.rgba {
@@ -702,10 +745,12 @@ pub(super) fn write(
                 .chunks_exact(4)
                 .flat_map(|rgba| rgba[..3].iter().copied())
                 .collect::<Vec<_>>();
-            updates.insert(
-                "PreviewPack",
-                source.pack("PreviewPack", &lzo::compress_chunks(&rgb, 8192))?,
-            );
+            let pack = if style.is_some() || uses_lobby_blocks(a) {
+                lzo::compress_lobby_preview(&rgb)
+            } else {
+                lzo::compress_chunks(&rgb, 8192)
+            };
+            updates.insert("PreviewPack", source.pack("PreviewPack", &pack)?);
             new_rgba = Some(after.rgba);
             preview = "updated";
         }
@@ -783,5 +828,73 @@ fn empty_overlay_cells_keep_their_hidden_payload_after_repacking() -> Result<()>
     let loaded = MapFile::from_bytes(&result.bytes)?;
     assert!(loaded.overlays.is_empty());
     assert_eq!(unpack(&loaded, "OverlayDataPack", area, false)?[index], 197);
+    Ok(())
+}
+
+#[test]
+fn editing_plain_colours_preserves_the_source_preview_encoding() -> Result<()> {
+    for lobby in [false, true] {
+        let mut spec = json!({
+            "version":1,"name":"Plain","players":2,"size":[48,48],
+            "starts":[[36,49],[74,49]],"homeOre":false
+        });
+        if lobby {
+            spec["surface"] = json!({"biome":"meadow","geology":0});
+        }
+        let (bytes, _) = generate(&spec)?;
+        assert_eq!(uses_lobby_blocks(&MapFile::from_bytes(&bytes)?), lobby);
+        let mut image = content::Image::default();
+        image.put("Maps/Plain.map".into(), bytes.into())?;
+        let result = produce(
+            &image,
+            None,
+            &json!({"map":"project/Plain.map"}),
+            None,
+            "patch",
+            &json!({"region":[48,53,13,13],"changes":{
+                "objects":[{"kind":"tree","type":"TREE03","at":[50,54]}]}}),
+        )?;
+        assert_eq!(result.report["preservation"]["preview"], "updated");
+        let edited = MapFile::from_bytes(&result.bytes)?;
+        assert_eq!(uses_lobby_blocks(&edited), lobby);
+        assert!(edited.preview.decoded.is_some());
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs stock digital game data via OREO_FORGE_TEST_DATA"]
+fn a_shaped_map_without_a_surface_keeps_its_lobby_thumbnail_after_an_edit() -> Result<()> {
+    let dir = std::path::PathBuf::from(std::env::var("OREO_FORGE_TEST_DATA")?);
+    let mut spec: Value = serde_json::from_str(super::super::WATERSHED)?;
+    spec.as_object_mut().context("watershed recipe")?.remove("surface");
+    spec["size"] = json!([140, 142]);
+    spec["landform"]["shape"] = json!("ridges");
+    spec["landform"]["height"] = json!(2);
+    spec["landform"]["rocks"] = json!(0);
+    spec["landform"]["trees"] = json!(60);
+    let (bytes, _) = generate_with_data(&spec, Some(&dir))?;
+    let map = MapFile::from_bytes(&bytes)?;
+    assert!(uses_lobby_blocks(&map));
+    let tree = map
+        .terrain_objects
+        .iter()
+        .find(|o| layout::standard_tree(&o.name))
+        .context("no scenery")?;
+    let rect = [tree.rx, tree.ry, 1, 1];
+    let mut image = content::Image::default();
+    image.put("Maps/Ridge.map".into(), bytes.into())?;
+    let result = produce(
+        &image,
+        Some(&dir),
+        &json!({"map":"project/Ridge.map"}),
+        None,
+        "patch",
+        &json!({"region":rect,"changes":{"removeTrees":[rect]}}),
+    )?;
+    assert_eq!(result.report["preservation"]["preview"], "updated");
+    let edited = MapFile::from_bytes(&result.bytes)?;
+    assert!(uses_lobby_blocks(&edited));
+    assert!(edited.preview.decoded.is_some());
     Ok(())
 }

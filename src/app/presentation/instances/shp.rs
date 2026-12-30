@@ -2836,10 +2836,14 @@ fn emit_building_anims(
         // armed (`lighting::building_anim_light`).
         let (anim_tint, palette_light) = if config.is_none_or(|c| c.should_use_cell_drawer) {
             if config.is_some_and(|c| c.use_normal_light) {
-                (
-                    [1.0; 3],
-                    crate::render::palette_light::PaletteLight::color_scheme([1000; 3], 1000),
-                )
+                // A neutral light must not manufacture a 53-row indexed
+                // material for a slot with no palette metadata.
+                let neutral = if attached_palette.rows() == 0 {
+                    attached_palette.with_brightness(1000)
+                } else {
+                    crate::render::palette_light::PaletteLight::color_scheme([1000; 3], 1000)
+                };
+                ([1.0; 3], neutral)
             } else {
                 crate::app::presentation::lighting::building_anim_light(
                     building,

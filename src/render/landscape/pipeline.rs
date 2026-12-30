@@ -29,6 +29,14 @@ pub(super) struct Pipelines {
     pub(super) mask: Option<wgpu::RenderPipeline>,
 }
 
+const EMBEDDED: &str = include_str!("../../../RenderFilters/Core/oreo_landforms.wgsl");
+const PLAIN: &str = "
+fn geo_outcrop(s: GeoSample) -> vec3f { return s.legacy; }
+fn geo_tide_detail(start:vec3f, p:vec2f, b:vec4f, depth:f32, ripple:vec2f, frost:f32) -> vec3f { return start; }
+fn geo_ice_layer(c:vec3f,p:vec2f,b:vec4f,frost:f32) -> vec4f { return vec4f(c,1.); }
+fn geo_vent(p:vec2f, uv:vec2f, coast:f32,snowpack:f32) -> vec4f { return vec4f(0.); }
+";
+
 struct Falls {
     pipe: wgpu::RenderPipeline,
     instances: wgpu::Buffer,
@@ -82,11 +90,11 @@ impl Pipelines {
     }
 }
 
-fn shader_source() -> String {
+fn shader_source(detail: &str) -> String {
     let fade = super::underfoot::PRINT_FADE;
     let spans = super::canopy::SPANS.map(|w| format!("{w}.")).join(",");
     let text = format!(
-        "{ZDEPTH_SHADER}\nconst PRINT_FADE: f32 = {fade};\nconst PARK_SPANS = array<f32,16>({spans});\n{}\n{}",
+        "{ZDEPTH_SHADER}\nconst PRINT_FADE: f32 = {fade};\nconst PARK_SPANS = array<f32,16>({spans});\n{}\n{}\n{detail}",
         include_str!("ramp.wgsl"),
         concat!(
             include_str!("../weather_visibility.wgsl"),
@@ -146,48 +154,64 @@ fn shader_source() -> String {
 #[cfg(all(test, tests_render_a_r))]
 #[test]
 fn terrain_and_water_validate_as_one_shader_module() {
-    let source = shader_source();
-    let module = naga::front::wgsl::parse_str(&source)
+    for layer in [PLAIN, EMBEDDED] {
+        let source = shader_source(layer);
+        let module = naga::front::wgsl::parse_str(&source)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
         .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
-    naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::empty(),
-    )
-    .validate(&module)
-    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
-    for name in [
-        "vs_tide",
-        "fs_tide",
-        "vs_basin",
-        "fs_basin",
-        "fs_tide_mask",
-        "vs_spray",
-        "fs_spray",
-        "vs_falls",
-        "fs_falls",
-        "vs_plume",
-        "fs_plume",
-        "fs_landscape",
-        "fs_earth_receiver",
-        "fs_timber_receiver",
-        "fs_tree_receiver",
-        "vs_crown",
-        "vs_woodland",
-        "fs_foliage",
-        "vs_branch_shadow",
-        "fs_crown",
-        "vs_sky",
-        "fs_sky",
-        "fs_weather",
-        "fs_reflection",
-        "fs_mirror_record",
-        "fs_hull_plate",
-        "fs_hull_mirror",
-    ] {
-        assert!(
-            module.entry_points.iter().any(|entry| entry.name == name),
-            "{name}"
-        );
+        for name in [
+            "vs_tide",
+            "fs_tide",
+            "vs_basin",
+            "fs_basin",
+            "fs_tide_mask",
+            "vs_spray",
+            "fs_spray",
+            "vs_falls",
+            "fs_falls",
+            "vs_plume",
+            "fs_plume",
+            "fs_landscape",
+            "fs_earth_receiver",
+            "fs_timber_receiver",
+            "fs_tree_receiver",
+            "vs_crown",
+            "vs_woodland",
+            "fs_foliage",
+            "vs_branch_shadow",
+            "fs_crown",
+            "vs_sky",
+            "fs_sky",
+            "fs_weather",
+            "fs_reflection",
+            "fs_mirror_record",
+            "fs_hull_plate",
+            "fs_hull_mirror",
+        ] {
+            assert!(
+                module.entry_points.iter().any(|entry| entry.name == name),
+                "{name}"
+            );
+        }
+        let (_, surface) = module.types.iter().find(|(_, ty)| {
+            ty.name.as_deref() == Some("SurfaceParams")
+        }).expect("surface uniform");
+        let naga::TypeInner::Struct { span, members } = &surface.inner else { panic!("surface layout") };
+        assert_eq!(*span as usize, super::atmosphere::FLOATS * 4);
+        for (key, offset) in [
+            ("motion", super::atmosphere::TRANSIT),
+            ("weather", super::atmosphere::GROUND),
+            ("geology", super::atmosphere::GEOLOGY),
+            ("strata", super::atmosphere::STRATA),
+        ] {
+            let m = members.iter().find(|m| m.name.as_deref() == Some(key)).unwrap();
+            assert_eq!(m.offset as usize, offset * 4, "{key}");
+        }
     }
 }
 
@@ -195,6 +219,36 @@ pub(super) fn create(
     device: &wgpu::Device,
     batch: &BatchRenderer,
     ledges: &[super::field::Ledge],
+    geology: bool,
+) -> Pipelines {
+    if !geology {
+        return make_pipelines(device, batch, ledges, PLAIN);
+    }
+    // A designer can iterate the climate artwork without rebuilding the
+    // executable. Resolve from the installed Core directory at map load,
+    // never from the map itself. Keep the bundled version as a fallback.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    if let Ok(source) =
+        crate::render::filter_sources::ShaderFiles::new(None).read("oreo_landforms.wgsl")
+    {
+        if let Some(p) =
+            crate::render::display_pipeline(device, "Landscape geology override", || {
+                Ok(make_pipelines(device, batch, ledges, &source))
+            })
+        {
+            log::info!("Landscape geology loaded from oreo_landforms.wgsl");
+            return p;
+        }
+        log::warn!("Using embedded landscape geology");
+    }
+    make_pipelines(device, batch, ledges, EMBEDDED)
+}
+
+fn make_pipelines(
+    device: &wgpu::Device,
+    batch: &BatchRenderer,
+    ledges: &[super::field::Ledge],
+    detail: &str,
 ) -> Pipelines {
     let tex = |binding, view_dimension| wgpu::BindGroupLayoutEntry {
         binding,
@@ -254,7 +308,7 @@ pub(super) fn create(
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Landscape material shader"),
         source: wgpu::ShaderSource::Wgsl(
-            crate::render::webgl::camera_source(device, shader_source()).into(),
+            crate::render::webgl::camera_source(device, shader_source(detail)).into(),
         ),
     });
     let make =
