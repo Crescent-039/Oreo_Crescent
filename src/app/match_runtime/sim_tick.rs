@@ -3348,7 +3348,11 @@ fn finish_simulation_frame(
                 .match_state
                 .match_presentation
                 .battle_fx
-                .collect_visuals(resuming, &mut output);
+                .collect_visuals(
+                    resuming,
+                    rt.simulation.pending_network_interruption().is_some(),
+                    &mut output,
+                );
             if output.outcome_waiting || output.trigger_movie_waiting {
                 // House4F860B/4F8732 pauses after MPlayer_Defeated has
                 // already posted its text (4FC271/4FC34F). The sim handed

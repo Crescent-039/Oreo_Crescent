@@ -259,7 +259,10 @@ impl BattleFx {
                     if let Some(native) = c.animation
                         && native.replace
                         && l.anchor == oreo_fx::Anchor::Origin
-                        && l.mask == Mask::None
+                        // Object coverage is built after native admission and
+                        // can fail. Never let a dependent layer act as the
+                        // only replacement for an independent animation.
+                        && !uses_owners
                         && m.stage != Stage::Ground
                         && s.strength > 0.
                     {
@@ -641,6 +644,20 @@ mod tests {
         assert!(plan(&fx, cam).replaced.is_empty());
         fx.quality = 0;
         assert!(plan(&fx, camera()).replaced.is_empty());
+
+        // An unmasked shader can still read object coverage itself.
+        fx.quality = 2;
+        b.shaders.get_mut("a.fx.wgsl").unwrap().owners = true;
+        let draw = fx.build_plan(
+            &b,
+            camera(),
+            [0, 0, 640, 400],
+            0.5,
+            |_| [0.; 2],
+            |_, _| None,
+        );
+        assert!(draw.owners && !draw.draws.is_empty());
+        assert!(draw.replaced.is_empty());
     }
 
     #[test]

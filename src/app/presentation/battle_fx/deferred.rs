@@ -15,12 +15,16 @@ impl super::BattleFx {
     pub(crate) fn collect_visuals(
         &mut self,
         resuming: bool,
+        interrupted: bool,
         frame: &mut SimFrameOutput,
     ) -> Option<Vec<SimSoundEvent>> {
         self.deferred_visuals.collect(
             resuming,
             frame.tick.frame_committed,
-            frame.network_waiting
+            // A network interruption retains its continuation even when
+            // the output is no longer marked as waiting for peer credit.
+            interrupted
+                || frame.network_waiting
                 || frame.outcome_waiting
                 || frame.trigger_movie_waiting
                 || frame.network_failure.is_some(),
