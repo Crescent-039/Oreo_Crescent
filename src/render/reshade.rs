@@ -21,6 +21,8 @@ use super::reshade_snow::Snow;
 use super::reshade_water::{WaterMask, WaterRipples};
 use super::reshade_wgsl::{ColorAdjustment, ShaderClock, ShaderOptions};
 
+mod sunlight;
+
 const COMMON_SHADER: &str = concat!(
     include_str!("weather_visibility.wgsl"),
     "\n",
@@ -60,7 +62,7 @@ struct Frame {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct FilterUniforms {
-    custom: bool,
+    filter_frame: bool,
     speed: f32,
     extra_arg: f32,
     color: ColorAdjustment,
@@ -345,8 +347,8 @@ impl CustomFilter {
 }
 
 fn frame_layout(device: &wgpu::Device, custom: bool) -> wgpu::BindGroupLayout {
-    // Only external filters receive the climate buffer. All other pipelines
-    // keep their original layout including the native water and light passes.
+    // External filters and projected map sunlight share the filter layout.
+    // Water, bloom and the dedicated weather passes use the base layout.
     let entries = [
             wgpu::BindGroupLayoutEntry {
                 binding: 0,
@@ -431,6 +433,7 @@ pub(crate) struct Effects {
     wgsl_history: FilterHistory,
     live: super::live_light::LivePlane,
     model_surfaces: super::reshade_qgr::surfaces::Surfaces,
+    sunlight: sunlight::Sunlight,
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     custom_layout: wgpu::PipelineLayout,
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -442,6 +445,7 @@ pub(crate) struct Effects {
 pub(crate) enum Stage {
     Grade,
     Laser,
+    Sunlight,
     Custom,
     Cloud,
     Ground,
@@ -733,6 +737,7 @@ impl Effects {
             custom,
             live,
             model_surfaces: super::reshade_qgr::surfaces::Surfaces::new(device, batch),
+            sunlight: sunlight::Sunlight::default(),
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             custom_layout,
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -769,8 +774,11 @@ impl Effects {
     }
 
     pub(crate) fn custom_uses_elevation(&self) -> bool {
-        self.weather_active() || self.selected()
-            .is_some_and(|filter| filter.pipeline.is_some() && filter.options.elevation)
+        self.weather_active()
+            || self.sunlight.current.is_some()
+            || self
+                .selected()
+                .is_some_and(|filter| filter.pipeline.is_some() && filter.options.elevation)
     }
 
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -793,7 +801,21 @@ impl Effects {
     }
 
     pub(crate) fn needs_model_surfaces(&self, emitting: bool) -> bool {
-        self.live_lighting() || (emitting && self.indexed_bloom_enabled())
+        self.solar_lighting() || (emitting && self.indexed_bloom_enabled())
+    }
+
+    // Availability of a compiled pipeline alone does not mean that it
+    // contributes a timing interval. Match the battlefield filter chain.
+    pub(crate) fn has_battlefield_passes(&self, lasers: bool, emitting: bool) -> bool {
+        (lasers && self.enabled(Stage::Laser))
+            || self.needs_model_surfaces(emitting)
+            || self.enabled(Stage::Custom)
+            || self.snow_visible()
+            || (self.tuning.cloud > 0. && self.enabled(Stage::Cloud))
+            || self
+                .qgr
+                .as_ref()
+                .is_some_and(|qgr| qgr.active(self.tuning, emitting))
     }
 
     pub(crate) fn visual_normals(&self) -> &wgpu::TextureView {
@@ -915,10 +937,10 @@ impl Effects {
         }
         quad.params[2..].copy_from_slice(&times);
         let uniforms = FilterUniforms {
-            custom: true,
             speed,
             extra_arg: parameters.get(6).map_or(0.0, |parameter| parameter.value),
             color: filter.options.color_adjustment(),
+            ..Default::default()
         };
         let groups = (water.unwrap_or_else(|| self.water_mask.dry()), batch.camera_bind_group());
         self.encode(
@@ -940,6 +962,7 @@ impl Effects {
         batch: &BatchRenderer,
         depth: &wgpu::TextureView,
         surfaces: &[super::reshade_qgr::SurfaceDraw<'_>],
+        terrain: Option<super::landscape::Receivers<'_>>,
     ) {
         let camera = batch.camera_uniform();
         if viewport[2] == 0 || viewport[3] == 0 {
@@ -974,6 +997,35 @@ impl Effects {
                 depth,
                 viewport,
                 surfaces,
+                // A solar-only frame needs canopy coverage, not a second
+                // material pass over all ground. Never change crown
+                // occlusion when a flash appears or vanishes.
+                terrain.and_then(|mut terrain| {
+                    terrain.foliage_only = !(self.live_lighting()
+                        || (!emitters.is_empty() && self.indexed_bloom_enabled()));
+                    (!terrain.foliage_only || self.sunlight.current.is_some()).then_some(terrain)
+                }),
+            );
+        }
+        if let (Some(args), Some(mask)) = (self.sunlight.current, water) {
+            let mut quad = custom_quad(viewport);
+            quad.args = args;
+            quad.params[0] = if self.sunlight.silhouettes { 1. } else { 0. };
+            self.encode(
+                Stage::Sunlight,
+                gpu,
+                encoder,
+                target,
+                viewport,
+                camera,
+                seconds,
+                &[quad],
+                Some((
+                    mask,
+                    batch.camera_bind_group(),
+                    FilterUniforms::default(),
+                    None,
+                )),
             );
         }
         let Some(qgr) = self.qgr.as_ref().filter(|qgr| qgr.active(self.tuning, !emitters.is_empty())) else {
@@ -992,6 +1044,7 @@ impl Effects {
 
     fn pipeline(&self, stage: Stage) -> Option<&wgpu::RenderPipeline> {
         match stage {
+            Stage::Sunlight => self.sunlight.pipeline.as_ref(),
             Stage::Laser => self.laser.as_ref().filter(|_| self.tuning.laser > 0.0),
             Stage::Grade => self.story.grade.as_ref(),
             Stage::Custom => self.selected()?.pipeline.as_ref(),
@@ -1056,7 +1109,12 @@ impl Effects {
         let device = gpu.device();
         let snapshot = custom_groups.and_then(|groups| groups.3);
         let scratch = snapshot.cloned().unwrap_or_else(|| self.scratch(device, target));
-        let uniforms = custom_groups.map_or_else(FilterUniforms::default, |groups| groups.2);
+        // The pipeline selects the frame layout even when no custom preset
+        // is active. Map sunlight also needs binding 3 (a neutral field without weather).
+        let uniforms = FilterUniforms {
+            filter_frame: matches!(stage, Stage::Custom | Stage::Sunlight),
+            ..custom_groups.map_or_else(FilterUniforms::default, |groups| groups.2)
+        };
         let group = self.frame_group(device, &scratch, viewport, camera, seconds, false, uniforms);
         let laser_quads;
         let quads = if matches!(stage, Stage::Laser) {
@@ -1070,8 +1128,12 @@ impl Effects {
             quads
         };
         let instances = quad_buffer(device, quads);
-        if snapshot.is_none() {
-            encoder.copy_texture_to_texture(target.as_image_copy(), scratch.as_image_copy(), target.size());
+        if snapshot.is_none() && !matches!(stage, Stage::Sunlight) {
+            encoder.copy_texture_to_texture(
+                target.as_image_copy(),
+                scratch.as_image_copy(),
+                target.size(),
+            );
         }
         let output = target.create_view(&Default::default());
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1169,8 +1231,8 @@ impl Effects {
         ];
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ReShade"),
-            layout: if uniforms.custom { &self.filter_frame } else { &self.layout },
-            entries: &entries[..if uniforms.custom { 4 } else { 3 }],
+            layout: if uniforms.filter_frame { &self.filter_frame } else { &self.layout },
+            entries: &entries[..if uniforms.filter_frame { 4 } else { 3 }],
         })
     }
 }
@@ -1190,6 +1252,18 @@ pub(super) fn create_pipeline(
     vertex: &wgpu::ShaderModule,
     source: &str,
     entry: &str,
+) -> Result<wgpu::RenderPipeline> {
+    make_pipeline(device, format, layout, vertex, source, entry, None)
+}
+
+fn make_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    layout: &wgpu::PipelineLayout,
+    vertex: &wgpu::ShaderModule,
+    source: &str,
+    entry: &str,
+    blend: Option<wgpu::BlendState>,
 ) -> Result<wgpu::RenderPipeline> {
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let fragment = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1214,8 +1288,8 @@ pub(super) fn create_pipeline(
             entry_point: Some(entry),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
+                blend,
+                write_mask: if blend.is_some(){wgpu::ColorWrites::COLOR}else{wgpu::ColorWrites::ALL},
             })],
             compilation_options: Default::default(),
         }),
@@ -1301,6 +1375,61 @@ mod tests {
 
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[test]
+    #[ignore = "requires a wgpu adapter and the packaged building depth textures"]
+    fn map_sunlight_submits_its_first_frame_without_a_filter_preset() {
+        use super::{BatchRenderer, Effects, GpuContext};
+        let gpu = GpuContext::new_offscreen((80, 64), wgpu::Backends::PRIMARY).unwrap();
+        let device = gpu.device();
+        let batch = BatchRenderer::new(&gpu);
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut fx = Effects::for_story(&gpu, &batch, Some(root)).unwrap();
+        let sun = [0.6, -0.4, 0.8, 1.0];
+        fx.prepare_sun(&gpu, Some(sun));
+        assert_eq!(fx.map_sun(), Some(sun));
+        let make = |format, usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Map sunlight regression"),
+                size: wgpu::Extent3d {
+                    width: 80,
+                    height: 64,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
+                view_formats: &[],
+            })
+        };
+        let scene = make(gpu.surface_format(), wgpu::TextureUsages::COPY_SRC);
+        let depth = make(
+            wgpu::TextureFormat::Depth32Float,
+            wgpu::TextureUsages::empty(),
+        );
+        let water = fx.water_mask.dry().clone();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        // Creating the shader alone cannot catch an incompatible group on draw.
+        fx.encode_battlefield(
+            &gpu,
+            &mut encoder,
+            &scene,
+            [0, 0, 80, 64],
+            Some(&water),
+            0.,
+            None,
+            &[],
+            &batch,
+            &depth.create_view(&Default::default()),
+            &[],
+            None,
+        );
+        gpu.queue().submit([encoder.finish()]);
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
     #[ignore = "requires a wgpu adapter; run explicitly"]
     fn solar_filter_requests_model_normals_without_bloom_or_emitters() {
         use super::{BatchRenderer, Effects, GpuContext};
@@ -1313,11 +1442,19 @@ mod tests {
         let batch = BatchRenderer::new(&gpu);
         let mut fx = Effects::load_for_developer(&gpu, &batch, Some(dir.path())).unwrap();
         fx.tuning.bloom = 0.;
+        fx.tuning.cloud = 0.;
+        fx.tuning.snow_density = 0.;
         fx.load_wgsl(&gpu, dir.path(), name).unwrap();
+        assert!(fx.has_battlefield_passes(false, false));
         assert!(fx.needs_model_surfaces(false));
         fx.disable_wgsl();
         assert!(!fx.needs_model_surfaces(false));
         assert!(!fx.needs_model_surfaces(true));
+        assert!(!fx.has_battlefield_passes(false, false));
+        assert!(!fx.has_battlefield_passes(false, true));
+        fx.tuning.bloom = 1.;
+        assert!(!fx.has_battlefield_passes(false, false));
+        assert!(fx.has_battlefield_passes(false, true));
     }
 
     #[test]
@@ -1560,6 +1697,8 @@ mod tests {
                     include_str!("reshade_filter.wgsl"),
                     "\n",
                     include_str!("building_receiver.wgsl"),
+                    "\n",
+                    include_str!("column_trace.wgsl"),
                     "\n",
                     include_str!("beam_illumination.wgsl"),
                     "\n",

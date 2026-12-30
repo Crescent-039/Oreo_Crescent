@@ -86,7 +86,8 @@ fn main(input:VeraPixel)->@location(0) vec4f {
     let posed=textureLoad(model_surfaces,pixel,0);
     // Explicitly unlit GLB materials retain their authored color.
     if posed.r==255u {return src;}
-    let model=posed.r>0u && posed.r<=225u;
+    let surface_valid=posed.r>0u && posed.r<=225u;
+    let model=surface_valid && posed.a!=1u;
     let ground=terrain_lift(pixel)/CE;
     let dzx=(terrain_lift(pixel+vec2i(1,0))-terrain_lift(pixel-vec2i(1,0)))*frame.camera.z*.5;
     let dzy=(terrain_lift(pixel+vec2i(0,1))-terrain_lift(pixel-vec2i(0,1)))*frame.camera.z*.5;
@@ -95,7 +96,7 @@ fn main(input:VeraPixel)->@location(0) vec4f {
     var mat=0u;
     var depth=-1e10;
     var owner=0xffffffffu;
-    if model {
+    if surface_valid {
         n=oreo_pose_normal(posed.r);
         z=(f32(posed.g|(posed.b<<8u))-32768.)/CE;
     }

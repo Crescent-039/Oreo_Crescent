@@ -5,6 +5,7 @@
 //! ordinary pass per parent.
 
 use crate::render::batch::BatchRenderer;
+use crate::render::landscape::Foliage;
 use crate::render::overlay_atlas::OverlayAtlas;
 use crate::render::palette_textures::PaletteSet;
 use crate::render::sprite_atlas::SpriteAtlas;
@@ -24,10 +25,11 @@ use crate::render::tactical_draw_plan::RenderZPolicy;
 /// Display sweep6D8DB0 use the same sprite payload and GPU blitters at their
 /// respective frame phases.
 #[derive(Clone, Copy)]
-pub(super) enum ObjectDrawPhase {
+pub(super) enum ObjectDrawPhase<'a> {
     StaticTree,
-    BuildingBase,
+    BuildingBase(Option<&'a Foliage>),
     Display,
+    Woodland(&'a Foliage),
 }
 
 /// One planned draw. An ordinary item is one instance of `runs[run]`;
@@ -57,7 +59,7 @@ enum StageItem<'a> {
 /// everything planned before it replays first.
 pub(super) fn draw_native_object_pass<'a>(
     encoder: &mut wgpu::CommandEncoder,
-    phase: ObjectDrawPhase,
+    phase: ObjectDrawPhase<'a>,
     color: &wgpu::TextureView,
     depth: &wgpu::TextureView,
     terrain: &mut TerrainDrawRenderer,
@@ -125,11 +127,17 @@ pub(super) fn draw_native_object_pass<'a>(
     };
     let runs = match phase {
         ObjectDrawPhase::StaticTree => &ground.static_tree_runs,
-        ObjectDrawPhase::BuildingBase => &ground.building_base_runs,
-        ObjectDrawPhase::Display => &ground.runs,
+        ObjectDrawPhase::BuildingBase(_) => &ground.building_base_runs,
+        ObjectDrawPhase::Display | ObjectDrawPhase::Woodland(_) => &ground.runs,
+    };
+    let foliage = match phase {
+        ObjectDrawPhase::Woodland(leaves) => Some(leaves),
+        ObjectDrawPhase::BuildingBase(leaves) => leaves,
+        _ => None,
     };
     let camera = batch.camera_uniform();
     let replay = StageReplay {
+        foliage,
         color,
         depth,
         tactical,
@@ -348,7 +356,12 @@ pub(super) fn draw_native_object_pass<'a>(
                     plan_packed(&mut stages, terrain, tactical, composite);
                 }
             } else if let Some(rect) = terrain.piece_footprint(instance, tactical) {
-                let kind = if intervals && restarts_shadow_count(run, instance) {
+                // The sprite and its canopy test must execute together,
+                // including when the building is a native depth writer.
+                let kind = if intervals
+                    && foliage.is_none()
+                    && restarts_shadow_count(run, instance)
+                {
                     StageKind::OpaqueBody
                 } else {
                     StageKind::Ordinary
@@ -382,6 +395,7 @@ fn plan_packed<'a>(
 
 /// The frame state every stage replays against.
 struct StageReplay<'a> {
+    foliage: Option<&'a Foliage>,
     color: &'a wgpu::TextureView,
     depth: &'a wgpu::TextureView,
     tactical: [u32; 4],
@@ -687,27 +701,25 @@ impl StageReplay<'_> {
             ObjectTexture::TerrainShp(_) | ObjectTexture::SpriteAtlasEdit(_, _) => {
                 unreachable!("native destination edits split normal runs")
             }
-            ObjectTexture::UnitAtlasPage(page) => {
-                if let (Some(palette), Some(texture)) = (
-                    self.palette_set,
-                    self.unit_atlas.and_then(|atlas| atlas.page_texture(page)),
-                ) {
-                    batch.draw_voxel_sprites_range(
-                        pass,
-                        texture,
-                        &palette.bind_group,
-                        buffer,
-                        start,
-                        count,
-                        run.render_z,
-                    );
-                }
-            }
-            ObjectTexture::UnitPosePage(page) => {
-                if let (Some(texture), Some(palette)) = (
-                    self.pose_cache.and_then(|cache| cache.page_texture(page)),
-                    self.palette_set,
-                ) {
+            ObjectTexture::UnitAtlasPage(page) | ObjectTexture::UnitPosePage(page) => {
+                let texture = if matches!(run.target, ObjectTexture::UnitPosePage(_)) {
+                    self.pose_cache.and_then(|cache| cache.page_texture(page))
+                } else {
+                    self.unit_atlas.and_then(|atlas| atlas.page_texture(page))
+                };
+                if let (Some(texture), Some(palette)) = (texture, self.palette_set) {
+                    if let Some(leaves) = self.foliage
+                        && run.render_z == RenderZPolicy::ReadOnly
+                    {
+                        return leaves.draw(
+                            pass,
+                            true,
+                            false,
+                            [batch.camera_bind_group(), &texture.bind_group, &palette.bind_group],
+                            buffer,
+                            start..start + count,
+                        );
+                    }
                     batch.draw_voxel_sprites_range(
                         pass,
                         texture,
@@ -721,6 +733,18 @@ impl StageReplay<'_> {
             }
             ObjectTexture::ShpPage(page) => {
                 if let Some(texture) = self.sprite_atlas.and_then(|atlas| atlas.page(page)) {
+                    if let Some(leaves) = self.foliage
+                        && run.render_z != RenderZPolicy::None
+                    {
+                        return leaves.draw(
+                            pass,
+                            false,
+                            run.render_z != RenderZPolicy::ReadOnly,
+                            [batch.camera_bind_group(), &texture.texture.bind_group, self.zshape],
+                            buffer,
+                            start..start + count,
+                        );
+                    }
                     // The plan's Z policy selects the native leaf family:
                     // buildings write (`0x6E00` -> `0x004990e0`), everything
                     // else tests only (`0x2E00` -> `0x00494b60`).

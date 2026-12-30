@@ -247,6 +247,23 @@ pub(super) fn build_world_instances(
     cursor: &crate::app::input::cursor::CursorTargets,
     mut visual: Option<&mut crate::app::studio_trial::Visual>,
 ) -> WorldInstances {
+    let tactical_rect = crate::app::input::camera::tactical_viewport_px(
+        platform,
+        renderer,
+        &frontend.screen,
+        &match_state.match_presentation,
+        settings,
+    );
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    {
+        let tactical = renderer.frame_to_composition(&frontend.screen, tactical_rect);
+        live_buildings::begin(
+            renderer,
+            &match_state.sim_runtime,
+            &match_state.match_presentation,
+            tactical,
+        );
+    }
     let breakup = config.game_config().is_none_or(|c| c.graphics.vxl_breakup);
     let hover = cursor.hover;
     let terrain_started = Instant::now();
@@ -254,9 +271,12 @@ pub(super) fn build_world_instances(
     let terrain_buffer =
         std::mem::take(&mut match_state.match_presentation.cached_terrain_instances);
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    // Weather needs the water classification even when refraction and the
+    // standalone snow filter are off, both on open sea and mixed shore tiles.
     let mark_water = renderer.reshade.as_ref().is_some_and(|effects| {
         effects.water().is_some()
             || effects.snow_visible()
+            || effects.weather_active()
             || effects.custom_uses_water()
             || (visual.is_some() && !effects.custom_uses_elevation())
     });
@@ -264,7 +284,9 @@ pub(super) fn build_world_instances(
     let mark_water = false;
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let mark_mixed_water = renderer.reshade.as_ref().is_some_and(|effects| {
-        effects.snow_visible() || effects.custom_uses_water()
+        effects.snow_visible()
+            || effects.weather_active()
+            || effects.custom_uses_water()
             || effects.water().is_some_and(|water| water.mixed_water())
             // Carry material flags for the separate Studio pass only when
             // the displayed frame does not consume a production mask.
@@ -286,8 +308,8 @@ pub(super) fn build_world_instances(
                 uv_size: uv.uv_size,
                 pixel_size: uv.pixel_size,
                 draw_offset: uv.draw_offset,
-                water_surface: (mark_water || atlas.landscape.is_some()) && atlas.is_water_surface(tile_id),
-                water_contacts: if mark_mixed_water || atlas.landscape.is_some() {
+                water_surface: (mark_water || atlas.painted_ground().is_some()) && atlas.is_water_surface(tile_id),
+                water_contacts: if mark_mixed_water || atlas.painted_ground().is_some() {
                     atlas.water_contacts(TileKey {
                         tile_id,
                         sub_tile,
@@ -307,13 +329,18 @@ pub(super) fn build_world_instances(
         // Terrain draws regardless of shroud — the native tile walk has no
         // explored gate (`CellOverlay_TileDraw @ 0x00480350`); the flat shroud
         // curtain blacks out unexplored ground in the multiply pass.
+        let view = [match_state.input.camera_x, match_state.input.camera_y, sw, sh];
+        let [left, top, width, height] = match_state.match_presentation.tile_atlas.as_ref()
+            .and_then(|atlas| atlas.landscape.as_ref())
+            .zip(match_state.sim_runtime.presentation())
+            .map_or(view, |(map, rt)| map.foliage_view(view, rt.simulation.session().binary_frame()));
         crate::render::terrain_instances::build_visible_instances(
             grid,
             Some(match_state.match_presentation.lighting.grid()),
-            match_state.input.camera_x,
-            match_state.input.camera_y,
-            sw,
-            sh,
+            left,
+            top,
+            width,
+            height,
             uv_fn,
             match_state
                 .sim_runtime
@@ -562,13 +589,7 @@ pub(super) fn build_world_instances(
         .zip(match_state.sim_runtime.frame())
         .map(|(runtime, frame)| {
             let presentation = &match_state.match_presentation;
-            let (x, y, width, height) = crate::app::input::camera::tactical_viewport_px(
-                platform,
-                renderer,
-                &frontend.screen,
-                &match_state.match_presentation,
-                settings,
-            );
+            let (x, y, width, height) = tactical_rect;
             let local_owner = crate::app::input::commands::preferred_local_owner_name(match_state)
                 .and_then(|name| runtime.simulation.interner().get(&name));
             instances::DisplayEffectInputs {
@@ -1023,6 +1044,7 @@ pub(super) fn build_world_instances(
             .as_mut()
             .and_then(|a| a.landscape.as_mut())
         {
+            surface.limit_motion(renderer.gpu.timer());
             super::surface_contacts::update(
                 surface,
                 &match_state.sim_runtime,
@@ -1030,7 +1052,7 @@ pub(super) fn build_world_instances(
                 match_state.sandbox_full_visibility,
                 &mut planned_objects,
                 renderer.gpu.queue(),
-                match_state.match_presentation.climate.field(),
+                &match_state.match_presentation.climate,
             );
         }
     }
@@ -1378,7 +1400,7 @@ fn build_pixel_fx_sparkle_instances(
             .match_presentation
             .tile_atlas
             .as_ref()
-            .is_some_and(|atlas| atlas.landscape.is_some()),
+            .is_some_and(|atlas| atlas.painted_ground().is_some()),
         wall_ms: crate::app::match_runtime::frame_pacer::wall_clock_ms() as u32,
         enable_extra_animations,
         local_owner_id,
@@ -1445,7 +1467,21 @@ fn build_smudge_instances(
     // Each visible smudge cell asks for its type's art: build and hash a
     // type's name key once a frame.
     let placements = std::cell::RefCell::new(vec![None; rules.smudge_types.len()]);
-    let lookup = |type_id: u16, _frame: u8| -> Option<TilePlacement> {
+    let preplaced = match_state
+        .match_presentation
+        .tile_atlas
+        .as_ref()
+        .and_then(|atlas| atlas.painted_ground())
+        .and_then(|land| land.initial_decals(grid));
+    let lookup = |type_id: u16, _frame: u8, cell: [u16; 2]| -> Option<TilePlacement> {
+        // A type can occur both as authored art and as a generated decal.
+        // Decide by source cell before the shared per-type placement cache.
+        if let Some(original) = preplaced
+            && rules.smudge_types.get(type_id).is_some_and(|d| d.crater || d.burn)
+            && original.get(&cell) != Some(grid.cell(cell[0], cell[1]))
+        {
+            return None;
+        }
         *placements
             .borrow_mut()
             .get_mut(usize::from(type_id))?

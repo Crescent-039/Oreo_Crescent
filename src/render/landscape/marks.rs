@@ -1,4 +1,4 @@
-//! Local, unsaved surface history. Only visible draw records enter this collector.
+//! Viewer-local ink. Committed hit facts and admitted art share sparse world pages.
 //! CPU pages are allocated on first contact. Decay is in simulation time.
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -8,6 +8,15 @@ pub(super) const RES: u32 = 8;
 // Four map cells per page. The shader uses the same 32-pixel address split.
 pub(super) const PAGE: u32 = 32;
 mod atlas;
+mod damage;
+mod footprints;
+mod relief;
+pub(super) use relief::Relief;
+mod revision;
+mod strata;
+use damage::{Aging, Shells};
+pub(crate) use damage::{Brush, ImpactStyle};
+pub(super) use revision::Revisions;
 mod wakes;
 pub(super) use atlas::Atlas;
 pub(super) use wakes::Wakes;
@@ -17,35 +26,93 @@ const MAX_STAMPS: usize = 8192;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Contact {
-    Wheels(u64, [i32; 2]),
-    Wake(u64, [i32; 2]),
+    Wheels(u64, [i32; 2], f32, bool),
+    Downwash(u64, [i32; 2], f32, f32),
+    Wake(u64, [i32; 2], i32),
     Blast(u64, [i32; 2]),
+    Splash(u64, [i32; 3]),
     Fire(u64, [i32; 2]),
 }
 
 struct Page {
     data: Box<[u8; BYTES]>,
     changed: bool,
+    // Base-plane alpha above the minimum depth in pit_fill. Change the
+    // residency flag at transitions only. Never scan quiet pages per draw.
+    deep_samples: u16,
+}
+
+impl Page {
+    fn blank() -> Self {
+        Self {
+            data: Box::new([0; BYTES]),
+            changed: false,
+            deep_samples: 0,
+        }
+    }
+    fn write(&mut self, off: usize, rgba: [u8; 4], k: [u32; 2], dirty: &mut Vec<[u32; 2]>) {
+        self.deep_samples += u16::from(rgba[3] > 15);
+        self.deep_samples -= u16::from(self.data[off + 3] > 15);
+        self.data[off..off + 4].copy_from_slice(&rgba);
+        if !self.changed {
+            self.changed = true;
+            dirty.push(k);
+        }
+    }
+    fn rgba(&self, off: usize) -> [u8; 4] {
+        self.data[off..off + 4].try_into().unwrap()
+    }
 }
 
 #[derive(Default)]
 pub(super) struct History {
     size: [u32; 2],
-    last_decay: Option<u32>,
+    due: std::collections::BTreeSet<(u32, [u32; 2])>,
+    frame: u32,
+    retention: i32,
+    // Only damaged pages need these. Water and bare tire tracks share the
+    // smaller base atlas. Debris has independent allocations and dirty runs.
+    finish: BTreeMap<[u32; 2], Page>,
+    film_dirty: Vec<[u32; 2]>,
+    clocks: BTreeMap<[u32; 2], Aging>,
+    shells: Shells,
+    last_axles: Option<u32>,
     pages: BTreeMap<[u32; 2], Page>,
     dirty: Vec<[u32; 2]>,
     limit: usize,
     // Shadow caches contain only the last *visible* sweep. A teleport,
     // emergence from the fog or re-entry into the view cannot draw a line.
-    vehicles: HashMap<u64, [f32; 2]>,
-    current: HashMap<u64, [f32; 2]>,
+    vehicles: HashMap<u64, ([f32; 2], [f32; 2])>,
+    current: HashMap<u64, ([f32; 2], [f32; 2])>,
     effects: HashSet<u64>,
+    masked: HashSet<u64>,
     next: HashSet<u64>,
     budget: usize,
     pub(super) counts: [u64; 3],
 }
 
 impl History {
+    // Committed axle positions can arrive before the next draw. Settle
+    // due deposits first, so rolling cannot revive an expired tread.
+    pub(super) fn advance_tracks(
+        &mut self,
+        frame: u32,
+        style: &Surface,
+        air: Option<crate::render::climate::Sample>,
+    ) {
+        self.retention = style.retention;
+        if self.due.first().is_some_and(|(at, _)| *at <= frame) {
+            self.decay(
+                frame,
+                super::weathering_step(style, super::climate(style, frame), air),
+            );
+        }
+        self.begin_axles(frame);
+    }
+    pub(super) fn page_count(&self) -> usize {
+        self.pages.len()
+    }
+
     pub(super) fn new(cells: [u32; 2]) -> Self {
         Self {
             limit: usize::MAX,
@@ -54,6 +121,7 @@ impl History {
         }
     }
 
+    #[cfg(all(test, tests_render_a_r))]
     fn pixel(&mut self, x: i32, y: i32, ink: [u8; 4]) {
         if x < 0 || y < 0 || x as u32 >= self.size[0] || y as u32 >= self.size[1] || ink == [0; 4] {
             return;
@@ -63,99 +131,22 @@ impl History {
         if self.pages.len() >= self.limit && !self.pages.contains_key(&key) {
             return;
         }
-        let page = self.pages.entry(key).or_insert_with(|| Page {
-            data: Box::new([0; BYTES]),
-            changed: false,
-        });
+        let page = self.pages.entry(key).or_insert_with(Page::blank);
+        // Model the same natural-ink schedule as real tracks.
+        let clock = self.clocks.entry(key).or_default();
+        clock.natural = true;
+        clock.schedule(self.frame, key, &mut self.due);
         let offset = (((y % PAGE) * PAGE + x % PAGE) * 4) as usize;
-        for (p, v) in page.data[offset..offset + 4].iter_mut().zip(ink) {
-            if *p < v {
-                *p = v;
-                if !page.changed {
-                    page.changed = true;
-                    self.dirty.push(key);
-                }
-            }
+        let mut color = page.rgba(offset);
+        for (p, v) in color.iter_mut().zip(ink) {
+            *p = (*p).max(v);
+        }
+        if color != page.rgba(offset) {
+            page.write(offset, color, key, &mut self.dirty);
         }
     }
 
-    fn blast(&mut self, [x, y]: [f32; 2], fire: bool) {
-        if self.budget < 20 {
-            return;
-        }
-        self.budget -= 20;
-        let r = if fire { 3.6 } else { 6.4 };
-        for j in -8..=8 {
-            for i in -8..=8 {
-                let (u, v) = (x.floor() as i32 + i, y.floor() as i32 + j);
-                let d = ((u as f32 + 0.5 - x).hypot(v as f32 + 0.5 - y)) / r;
-                let grit = ((u * 37 ^ v * 17 ^ (u * v)) & 15) as f32 / 15.0;
-                let f = d * (0.90 + grit * 0.2);
-                let burn = ((1.10 - f) * 260.0).clamp(0.0, 222.0);
-                let (rim, pit) = if fire {
-                    (0, 0)
-                } else {
-                    let light = if (j + i) > 0 { 1.0 } else { 0.36 };
-                    (
-                        ((1.0 - (f - 0.66).abs() * 6.4) * 219.0 * light) as u8,
-                        ((0.63 - f) * 640.0) as u8,
-                    )
-                };
-                self.pixel(u, v, [0, burn as u8, rim, pit]);
-            }
-        }
-        self.counts[if fire { 2 } else { 1 }] += 1;
-    }
-
-    fn tread(&mut self, a: [f32; 2], b: [f32; 2]) {
-        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-        let d = dx.hypot(dy);
-        if !(0.025..=10.0).contains(&d) {
-            return;
-        }
-        let steps = (d * 1.4).ceil() as usize;
-        if self.budget < steps {
-            return;
-        }
-        self.budget -= steps;
-        for k in 0..=steps {
-            let t = k as f32 / steps as f32;
-            for side in [-1.6, 1.6] {
-                let x = a[0] + t * dx - dy * side / d - 0.5;
-                let y = a[1] + t * dy + dx * side / d - 0.5;
-                let (u, v) = (x.floor() as i32, y.floor() as i32);
-                for i in u..=u + 1 {
-                    for j in v..=v + 1 {
-                        let q = (x - i as f32).hypot(y - j as f32);
-                        self.pixel(i, j, [((1.04 - q) * 250.0) as u8, 0, 0, 0]);
-                    }
-                }
-            }
-        }
-        self.counts[0] += 1;
-    }
-
-    fn decay(&mut self, frame: u32, wash: u32) {
-        let then = *self.last_decay.get_or_insert(frame);
-        let steps = frame.saturating_sub(then) / 45;
-        if steps == 0 {
-            return;
-        }
-        self.last_decay = Some(then + steps * 45);
-        let fading = [15, 3, 3, 2].map(|v| ((v + wash) * steps.min(256)).min(255) as u8);
-        for (&key, page) in &mut self.pages {
-            for rgba in page.data.chunks_exact_mut(4) {
-                for (v, f) in rgba.iter_mut().zip(fading) {
-                    *v = v.saturating_sub(f);
-                }
-            }
-            if !page.changed {
-                page.changed = true;
-                self.dirty.push(key);
-            }
-        }
-    }
-
+    #[cfg(all(test, tests_render_a_r))]
     pub(super) fn capture(
         &mut self,
         frame: u32,
@@ -163,33 +154,59 @@ impl History {
         wash: u32,
         contacts: impl Iterator<Item = Contact>,
     ) {
+        self.capture_live(frame, style, wash, contacts, None, |_| false);
+    }
+
+    pub(super) fn capture_live(
+        &mut self,
+        frame: u32,
+        style: &Surface,
+        wash: u32,
+        contacts: impl Iterator<Item = Contact>,
+        terrain: Option<Relief<'_>>,
+        alive: impl Fn(u64) -> bool,
+    ) {
+        self.retention = style.retention;
         self.decay(frame, wash);
-        self.current.clear();
+        self.frame = frame;
         self.next.clear();
         self.budget = MAX_STAMPS;
-        let at = |coord: [i32; 2]| coord.map(|v| v as f32 * (RES as f32 / 256.0));
+        self.begin_axles(frame);
+        self.shells.trim(frame);
         for c in contacts.take(MAX_DRAWN) {
             match c {
-                Contact::Wheels(id, coord) if style.tracks => {
-                    let b = at(coord);
-                    if self.current.insert(id, b).is_none()
-                        && let Some(&a) = self.vehicles.get(&id)
-                    {
-                        self.tread(a, b);
-                    }
+                Contact::Wheels(id, coord, _, tyre) if style.tracks && !style.keep_ground => {
+                    self.axle_profile(id, coord, 1.0, tyre);
                 }
                 Contact::Blast(id, coord) | Contact::Fire(id, coord) if style.scars => {
                     let fire = matches!(c, Contact::Fire(..));
-                    if self.next.insert(id)
-                        && (!self.effects.contains(&id) || (fire && frame % 45 == 0))
-                    {
-                        self.blast(at(coord), fire);
+                    if !self.next.insert(id) {
+                        continue;
+                    }
+                    if self.masked.contains(&id) || self.covered_by_shot(coord) {
+                        // A matching flame can outlive the spatial grace period.
+                        self.masked.insert(id);
+                    } else if !self.effects.contains(&id) || (fire && frame % 45 == 0) {
+                        self.queue(Brush::fallback(id, coord, fire), frame);
                     }
                 }
                 _ => {}
             }
         }
-        std::mem::swap(&mut self.vehicles, &mut self.current);
+        // Also spread large groups of pure art contacts over draws.
+        self.paint_pending(wash, terrain);
+        // A camera pan, invisibility or fog can hide a still-running
+        // animation. Keep only identities already admitted to this view.
+        // Hidden positions, types and commands are never consulted.
+        for &id in &self.effects {
+            if self.next.len() >= MAX_DRAWN {
+                break;
+            }
+            if !self.next.contains(&id) && alive(id) {
+                self.next.insert(id);
+            }
+        }
+        self.masked.retain(|id| self.next.contains(id));
         std::mem::swap(&mut self.effects, &mut self.next);
     }
 }
@@ -198,10 +215,29 @@ impl History {
 mod tests {
     use super::*;
     #[test]
+    fn tile_art_ignores_tracks_but_keeps_impacts_for_scorched_wood() {
+        let mut marks = History::new([64, 64]);
+        let style = Surface {
+            keep_ground: true,
+            tracks: true,
+            scars: true,
+            ..Surface::default()
+        };
+        for frame in 0..8 {
+            let wheel = Contact::Wheels(1, [4000 + 32 * frame as i32, 240], 0., false);
+            marks.capture(frame, &style, 0, std::iter::once(wheel));
+        }
+        assert!(marks.pages.is_empty());
+        let blast = Contact::Blast(2, [2048, 2048]);
+        marks.capture(8, &style, 0, std::iter::once(blast));
+        assert_eq!(marks.counts, [0, 1, 0]);
+    }
+
+    #[test]
     fn page_budget_and_viewer_gaps() {
         let mut m = History::new([64, 64]);
         let s = Surface::default();
-        let car = |x| Contact::Wheels(1, [x, 240]);
+        let car = |x| Contact::Wheels(1, [x, 240], 0., false);
         m.capture(1, &s, 0, [car(640)].into_iter());
         m.capture(2, &s, 0, std::iter::empty());
         m.capture(3, &s, 0, [car(700)].into_iter());

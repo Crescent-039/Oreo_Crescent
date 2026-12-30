@@ -5,8 +5,8 @@ fn grid_record(i: u32) -> vec4f {
     return textureLoad(light_grid, vec2i(i32(i % 256u), i32(i / 256u)), 0);
 }
 
-fn atlas_pair(asset: i32, row: i32) -> vec2i {
-    let p = textureLoad(building_shapes, vec2i(asset, row), 0);
+fn atlas_pair(pos: vec2i) -> vec2i {
+    let p = textureLoad(building_shapes, pos, 0);
     return vec2i(vec2u(p.r + (p.g << 8u), p.b + (p.a << 8u)));
 }
 
@@ -22,9 +22,9 @@ fn receiver(world: vec2f) -> vec4f {
         let b = grid_record(bin.x + i);
         if b.w >= 0. { continue; }
         let id = i32(-1. - b.w);
-        let local = vec2i(floor(world - b.xy)) - (atlas_pair(id, 0) - 32768);
-        if any(local < vec2i(0)) || any(local >= atlas_pair(id, 2)) { continue; }
-        let p = textureLoad(building_shapes, atlas_pair(id, 1) + local, 0);
+        let local = vec2i(floor(world - b.xy)) - (atlas_pair(vec2i(id, 0)) - 32768);
+        if any(local < vec2i(0)) || any(local >= atlas_pair(vec2i(id, 2))) { continue; }
+        let p = textureLoad(building_shapes, atlas_pair(vec2i(id, 1)) + local, 0);
         let word = p.r | (p.g << 8u) | (p.b << 16u) | (p.a << 24u);
         let height = f32((word >> 18u) & 1023u) + b.z / .8660254;
         if word == 0u || height < best { continue; }

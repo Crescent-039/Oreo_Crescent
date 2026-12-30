@@ -555,8 +555,16 @@ pub(super) fn dispatch_draw_passes(
         Some((ripple_bounds, mask, camera))
     });
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-    let weather_ground = renderer.reshade.as_ref().is_some_and(|fx| fx.ground_active())
-        && match_state.match_presentation.tile_atlas.as_ref().is_some_and(|a| a.landscape.is_none())
+    // A vegetation-only landscape leaves weather deposits on the native tiles.
+    let weather_ground = renderer
+        .reshade
+        .as_ref()
+        .is_some_and(|fx| fx.ground_active())
+        && match_state
+            .match_presentation
+            .tile_atlas
+            .as_ref()
+            .is_some_and(|a| a.painted_ground().is_none())
         && water.is_some();
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let ground_only = weather_ground || water
@@ -566,18 +574,56 @@ pub(super) fn dispatch_draw_passes(
     let ground_only = false;
     // Keep the immutable ground, then animate only visible river and
     // shore quads before optional refraction, decks, units and buildings.
-    let tidal = match_state.match_presentation.tile_atlas.as_ref()
-        .and_then(|atlas| Some((atlas.landscape.as_ref()?, &atlas.zdepth_bind_group, pool.get("terrain")?)))
-        .filter(|_| {
-            use crate::render::draw_state::{FX_TERRAIN_WATER, FX_TERRAIN_WATER_EDGES};
-            renderer.batch_renderer.camera_uniform()._pad <= 0.5
-                && data.terrain.iter().any(|t| t.draw_state.fx_flags & (FX_TERRAIN_WATER | FX_TERRAIN_WATER_EDGES) != 0)
+    let camera = renderer.batch_renderer.camera_uniform();
+    let river = match_state
+        .match_presentation
+        .tile_atlas
+        .as_ref()
+        .filter(|_| camera._pad <= 0.5)
+        .and_then(|atlas| {
+            Some((
+                atlas.painted_ground()?,
+                &atlas.zdepth_bind_group,
+                pool.get("terrain")?,
+            ))
         });
-    let ground_only = ground_only || tidal.is_some();
+    let tidal = river.filter(|_| {
+        use crate::render::draw_state::{FX_TERRAIN_WATER, FX_TERRAIN_WATER_EDGES};
+        data.terrain
+            .iter()
+            .any(|t| t.draw_state.fx_flags & (FX_TERRAIN_WATER | FX_TERRAIN_WATER_EDGES) != 0)
+    });
+    // A recessed spring can be on screen with every pool tile beyond the
+    // terrain halo. Only visible pools need reflections and impact spray.
+    let falls = river.is_some_and(|(surface, _, _)| surface.falls_visible(camera));
+    let water_in_view = tidal.is_some();
+    let ground_only = ground_only || water_in_view || falls;
     let ground = GroundFrame {
         terrain: data.terrain,
         smudge: data.smudge,
         a_plane: match_state.match_presentation.shroud_buffer.as_ref(),
+    };
+    use crate::render::gpu_timer::Phase as GpuPhase;
+    let timing = if let Some(surface) = match_state
+        .match_presentation
+        .tile_atlas
+        .as_ref()
+        .and_then(|atlas| atlas.landscape.as_ref())
+        && let Some(timer) = renderer.gpu.timer().for_landscape()
+        && !data.terrain.is_empty()
+        && renderer.batch_renderer.camera_uniform()._pad <= 0.5
+        && tac_w != 0
+        && tac_h != 0
+    {
+        let target = view.texture();
+        timer.landscape_ground(
+            encoder,
+            surface.applied_motion_cap(),
+            [target.width(), target.height(), tac_w, tac_h],
+        );
+        timer
+    } else {
+        Default::default()
     };
     let terrain_step = {
         let presentation = &match_state.match_presentation;
@@ -620,8 +666,8 @@ pub(super) fn dispatch_draw_passes(
                     .as_ref()
                     .map_or(0, |atlas| atlas.hd_generation()),
                 overlay_atlas.map_or(0, |atlas| atlas.hd_generation()),
-                presentation.tile_atlas.as_ref().and_then(|a| a.landscape.as_ref())
-                    .map_or(0, |surface| surface.revision()),
+                presentation.tile_atlas.as_ref().and_then(|a| a.painted_ground())
+                    .map_or(0, |surface| surface.revision(batch.camera_uniform())),
             ],
             targets: [view.texture().clone(), world_depth.texture().clone()],
         };
@@ -699,8 +745,16 @@ pub(super) fn dispatch_draw_passes(
         pass = begin_main_load_pass(encoder, view, &world_depth);
         pass.set_scissor_rect(tac_x, tac_y, tac_w, tac_h);
     }
-    if let Some((surface, atlas, tiles)) = tidal {
-        surface.draw_water(&mut pass, &renderer.batch_renderer, atlas, tiles);
+    if let Some((surface, atlas, _)) = river.filter(|_| water_in_view || falls) {
+        timing.in_pass(&mut pass, GpuPhase::Water);
+        surface.draw_water(
+            &mut pass,
+            &renderer.batch_renderer,
+            atlas,
+            tidal.map(|(_, _, tiles)| tiles),
+            falls,
+        );
+        timing.in_pass(&mut pass, GpuPhase::Ground);
     }
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     if let Some((Some(bounds), mask, camera)) = &water
@@ -806,6 +860,46 @@ pub(super) fn dispatch_draw_passes(
         pass.set_scissor_rect(tac_x, tac_y, tac_w, tac_h);
     }
 
+    if let Some(atlas) = match_state.match_presentation.tile_atlas.as_ref()
+        && let Some(surface) = &atlas.landscape
+        && let Some(tiles) = pool.get("terrain")
+    {
+        surface.draw_ground_motion(&mut pass, &renderer.batch_renderer, &atlas.zdepth_bind_group, tiles);
+    }
+
+    // Solid foliage must precede both the static building pass and
+    // Display. The depth and the per-column guard share a single draw.
+    let foliage = if let Some(atlas) = match_state.match_presentation.tile_atlas.as_ref()
+        && let Some(surface) = &atlas.landscape
+        && surface.has_woodland(&renderer.batch_renderer)
+        && let Some(tiles) = pool.get("terrain")
+        && tiles.1 != 0
+    {
+        drop(pass);
+        renderer
+            .terrain_draw_renderer
+            .note_external_passes(encoder, 1);
+        timing.phase(encoder, GpuPhase::Foliage);
+        let foliage = surface.draw_foliage(
+            encoder,
+            [view, &world_depth],
+            tactical,
+            &renderer.batch_renderer,
+            &atlas.zdepth_bind_group,
+            tiles,
+        );
+        timing.phase(encoder, GpuPhase::Objects);
+        renderer
+            .terrain_draw_renderer
+            .note_external_passes(encoder, 1);
+        pass = begin_main_load_pass(encoder, view, &world_depth);
+        pass.set_scissor_rect(tac_x, tac_y, tac_w, tac_h);
+        foliage
+    } else {
+        None
+    };
+
+    timing.in_pass(&mut pass, GpuPhase::Objects);
     let bracket_tex = match_state
         .match_presentation
         .selection_overlay
@@ -875,9 +969,19 @@ pub(super) fn dispatch_draw_passes(
     // railing pass from its tables. Retail gate/resource regression:
     // map::theater::theater_tests::active_retail_tile_shadow_route_is_dormant.
 
-    if let Some(probe) = visual.as_deref_mut() {
+    let hull_windows = tidal.filter(|(_, _, tiles)| tiles.1 != 0)
+        .map(|(surface, _, _)| surface.hull_windows(&renderer.batch_renderer, view, &world_depth,
+            [tac_x, tac_y, tac_w, tac_h]))
+        .unwrap_or_default();
+    if visual.is_some() || !hull_windows.is_empty() {
         drop(pass);
-        probe.scene(renderer.gpu.device(), encoder, "ground", view.texture());
+        if let Some(probe) = visual.as_deref_mut() {
+            probe.scene(renderer.gpu.device(), encoder, "ground", view.texture());
+        }
+        if !hull_windows.is_empty() && let Some((surface, atlas, tiles)) = tidal {
+            surface.capture_hulls(encoder, view, &world_depth, &renderer.batch_renderer,
+                atlas, tiles, &hull_windows);
+        }
         pass = begin_main_load_pass(encoder, view, &world_depth);
         pass.set_scissor_rect(tac_x, tac_y, tac_w, tac_h);
     }
@@ -895,7 +999,7 @@ pub(super) fn dispatch_draw_passes(
             &data.object_layers[2].static_tree_runs,
         ),
         (
-            merge_passes::ObjectDrawPhase::BuildingBase,
+            merge_passes::ObjectDrawPhase::BuildingBase(foliage.as_ref()),
             &data.object_layers[2].building_base_runs,
         ),
     ] {
@@ -969,13 +1073,19 @@ pub(super) fn dispatch_draw_passes(
     // Ground keeps the simulation's partial signed-key sort; other layers
     // retain submission order. Texture bindings never reorder parent slots.
     drop(pass);
+    timing.phase(encoder, GpuPhase::Objects);
     renderer
         .terrain_draw_renderer
         .note_external_passes(encoder, 1);
     for layer in 0..=3 {
+        let phase = if layer == 2 && let Some(leaves) = &foliage {
+            merge_passes::ObjectDrawPhase::Woodland(leaves)
+        } else {
+            merge_passes::ObjectDrawPhase::Display
+        };
         merge_passes::draw_native_object_pass(
             encoder,
-            super::merge_passes::ObjectDrawPhase::Display,
+            phase,
             view,
             &world_depth,
             &mut renderer.terrain_draw_renderer,
@@ -1097,6 +1207,7 @@ pub(super) fn dispatch_draw_passes(
             &world_depth,
             tactical,
             data.object_layers,
+            foliage.as_ref(),
         );
     }
 
@@ -1202,6 +1313,16 @@ pub(super) fn dispatch_draw_passes(
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     {
         use crate::render::reshade::Stage;
+        if timing.tracing_landscape()
+            && renderer.reshade.as_ref().is_some_and(|fx| {
+                fx.has_battlefield_passes(
+                    !data.reshade_lasers.is_empty(),
+                    !data.qgr_emitters.is_empty(),
+                )
+            })
+        {
+            timing.phase(encoder, GpuPhase::Light);
+        }
         let viewport = [tac_x, tac_y, tac_w, tac_h];
         encode_reshade(
             renderer,
@@ -1239,6 +1360,25 @@ pub(super) fn dispatch_draw_passes(
                     }
                 }
             }
+            let terrain = match_state
+                .match_presentation
+                .tile_atlas
+                .as_ref()
+                .and_then(|atlas| {
+                    Some(crate::render::landscape::Receivers {
+                        foliage_only: false,
+                        surface: atlas.landscape.as_ref()?,
+                        atlas: &atlas.zdepth_bind_group,
+                        tiles: pool.get("terrain")?,
+                    })
+                });
+            effects.project_ground_units(
+                &renderer.gpu,
+                encoder,
+                &renderer.batch_renderer,
+                renderer.combat_light_renderer.composition_texture().size(),
+                match_state.match_presentation.unit_atlas.as_ref(),
+            );
             effects.encode_battlefield(
                 &renderer.gpu,
                 encoder,
@@ -1251,6 +1391,7 @@ pub(super) fn dispatch_draw_passes(
                 &renderer.batch_renderer,
                 &world_depth,
                 &surfaces,
+                terrain,
             );
             if let Some(probe) = visual.as_deref_mut()
                 && probe.valid(view.texture())
@@ -1281,7 +1422,7 @@ pub(super) fn dispatch_draw_passes(
                     probe.sample(device, encoder, "surface", effects.visual_normals());
                 } else {
                     let tex =
-                        project_normals(device, encoder, batch, &world_depth, viewport, &surfaces);
+                        project_normals(device, encoder, batch, &world_depth, viewport, &surfaces, terrain);
                     probe.words(
                         device,
                         encoder,
@@ -1362,6 +1503,24 @@ pub(super) fn dispatch_draw_passes(
         }
     }
 
+    if let Some(atlas) = match_state.match_presentation.tile_atlas.as_ref()
+        && let Some(surface) = &atlas.landscape
+        && let Some(tiles) = pool.get("terrain")
+    {
+        surface.finish_world(
+            encoder,
+            &timing,
+            view,
+            &world_depth,
+            &renderer.batch_renderer,
+            &atlas.zdepth_bind_group,
+            tiles,
+            [tac_x, tac_y, tac_w, tac_h],
+            water_in_view,
+            &hull_windows,
+        );
+    }
+    timing.phase(encoder, GpuPhase::Other);
     if let Some(probe) = visual.as_deref_mut() {
         probe.scene(renderer.gpu.device(), encoder, "lit", view.texture());
     }
@@ -2191,7 +2350,7 @@ fn draw_tiles_and_smudges<'a>(
     let draw_tiles = |pass: &mut wgpu::RenderPass<'a>, range: std::ops::Range<u32>| {
         if let Some((atlas, (buffer, count))) = tiles {
             let range = range.start.min(count)..range.end.min(count);
-            if let Some(surface) = &atlas.landscape {
+            if let Some(surface) = atlas.painted_ground() {
                 surface.draw(pass, batch, &atlas.zdepth_bind_group, buffer, range);
             } else {
                 batch.draw_zdepth_range(pass, &atlas.zdepth_bind_group, buffer, range);

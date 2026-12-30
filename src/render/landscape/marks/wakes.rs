@@ -1,7 +1,7 @@
 //! Visual ship trails. Transport an expanding crest from each actual
 //! passage, not from the ship's current heading. A turn leaves a curved V.
 //! Keep only recent visible observations and reuse the sparse page pool.
-use super::{Atlas, BYTES, History, PAGE, Page, RES};
+use super::{Atlas, History, PAGE, Page, RES};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 const LIFETIME: u32 = 72;
@@ -228,10 +228,7 @@ impl Wakes {
                 if image.pages.len() >= image.limit && !image.pages.contains_key(&key) {
                     continue;
                 }
-                let page = image.pages.entry(key).or_insert_with(|| Page {
-                    data: Box::new([0; BYTES]),
-                    changed: false,
-                });
+                let page = image.pages.entry(key).or_insert_with(Page::blank);
                 if !page.changed {
                     page.changed = true;
                     image.dirty.push(key);

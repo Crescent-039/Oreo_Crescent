@@ -384,7 +384,7 @@
     "RenderFilters/Core/smaa_blend.wgsl": "bfc28a8372542b7f322bd7530072b46467555f1b89e6a06d83eb27b798c41bf1",
     "RenderFilters/Core/smaa_edges.wgsl": "6e8e92fc4bfca09ba1e84c6581c707c7850925702aa8ad97715f4ec51ecbb6d2",
     "RenderFilters/Core/smaa_weights.wgsl": "7852bb3d5753b7adaa45a868eee44ff5dc5dca268a4a4a70e237ab2c0900a408",
-    "RenderFilters/LiveBuildingLight.wgsl": "5a6a2e915c387ef94fee93a416e8f485d95d377336149170389a1919174877c6",
+    "RenderFilters/LiveBuildingLight.wgsl": "c1f719043c144137a54b14c4b269a9b19582512ad21a384b2a89c75320f50d39",
     "RenderFilters/battlefield-embers.wgsl": "e816ae76cc1dd1329cb02511a38541633ac12a4782c0e4517f09e536b0f982d3",
     "RenderFilters/cherry-blossoms.wgsl": "da53775105a79aaf72c02112ff8c0d911f1432176ed45f68a93ff29b5573c8b8",
     "RenderFilters/dappled-moonlight.wgsl": "7afc3ff2c08f6233f2481d1b9c5f1a934e8a70daf1da3e33f6e48ea997bcd226",

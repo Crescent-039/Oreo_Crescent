@@ -208,6 +208,19 @@ pub(crate) struct UnitAtlasPageStatistics {
     pub texel_payload_bytes: u64,
 }
 
+/// Both kinds of shadow are derived from models in this atlas. A draw uses
+/// either its projected geometry or a retained mask, never both at once.
+#[derive(Default)]
+struct UnitShadows {
+    /// First eligible composed-body mask for each supported shadow key, with
+    /// the image cache's flush count when it was composed: a flush frees it
+    /// natively, so an older mask is composed again. Pictures never move, so
+    /// an uploaded mask stays where it was written.
+    composed: HashMap<UnitSpriteKey, (u32, Vec<u8>)>,
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    projected: super::solar_voxel::Casters,
+}
+
 /// A paged GPU texture atlas of unit voxel pictures, each drawn the first
 /// time a draw asks for it.
 ///
@@ -221,14 +234,10 @@ pub struct UnitAtlas {
     /// A draw takes its HVA frame as `Foot+0x538` modulo the model's count.
     pub frame_counts: BTreeMap<(smol_str::SmolStr, VxlLayer, i32), u32>,
     /// The pictures drawn so far, where they sit, and the keys still to draw.
-    /// A `RefCell`, like `shadow_masks`: the Display-order visitors place
+    /// A `RefCell`, like `shadows`: the Display-order visitors place
     /// pictures while they share the atlas through the match presentation's `&`.
     resident: RefCell<Resident>,
-    /// First eligible composed-body mask for each supported shadow key, with
-    /// the image cache's flush count when it was composed: a flush frees it
-    /// natively, so an older mask is composed again. Pictures never move, so
-    /// an uploaded mask stays where it was written.
-    shadow_masks: RefCell<HashMap<UnitSpriteKey, (u32, Vec<u8>)>>,
+    shadows: RefCell<UnitShadows>,
     /// Voxel models admitted so far. Every key derives from a model, so
     /// coverage is checked per model, never per key.
     covered: UnitAtlasDemand,
@@ -730,6 +739,16 @@ impl UnitAtlas {
         self.page(page).map(|atlas_page| &atlas_page.texture)
     }
 
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub(super) fn solar_model(&self, name: &str) -> Option<&UnitModel> {
+        self.models.get(name)
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub(crate) fn projected_shadows(&self) -> std::cell::RefMut<'_, super::solar_voxel::Casters> {
+        std::cell::RefMut::map(self.shadows.borrow_mut(), |s| &mut s.projected)
+    }
+
     /// An atlas with no model admitted and no picture drawn, whose pages and
     /// pictures stay within the device's `max_texture_dim`.
     fn new(max_texture_dim: u32) -> Self {
@@ -737,7 +756,7 @@ impl UnitAtlas {
             pages: Vec::new(),
             frame_counts: BTreeMap::new(),
             resident: RefCell::default(),
-            shadow_masks: RefCell::default(),
+            shadows: RefCell::default(),
             covered: UnitAtlasDemand::default(),
             models: HashMap::new(),
             vpl: None,
@@ -1487,6 +1506,9 @@ struct GunParts {
 /// pairs are rasterized; their parts share the result across layer keys.
 pub(crate) struct PoseParts {
     pose: (u32, u8, u8, Option<VxlSlopeBlend>),
+    // Surface sampling can change while an idle unit holds the same pose.
+    // An old native raster cannot satisfy a subsequent HD request.
+    hd: bool,
     body: Option<VxlSprite>,
     guns: BTreeMap<i32, RenderedGunParts>,
 }
@@ -1714,9 +1736,13 @@ impl UnitModel {
             }
             VxlLayer::Body | VxlLayer::Turret | VxlLayer::Barrel => {
                 let key_pose = (params.frame, params.facing, params.slope_type, slope_blend);
-                if pose.as_ref().is_none_or(|parts| parts.pose != key_pose) {
+                if pose
+                    .as_ref()
+                    .is_none_or(|parts| parts.pose != key_pose || parts.hd != hd)
+                {
                     *pose = Some(PoseParts {
                         pose: key_pose,
+                        hd,
                         body: self
                             .body
                             .as_ref()

@@ -325,6 +325,21 @@ pub const fn pack_voxel_z_gradient(gradient: ZGradient, bridge_split: bool) -> u
         }
 }
 
+/// A turret, barrel and hull can live on different atlas pages. Their
+/// union has one ground contact. Do not use a gun's bottom as a separate
+/// footprint when comparing it with foliage. Bit 16 is otherwise part of
+/// an overlay's row stride, which is never a unit composite.
+pub const Z_GRADIENT_SHARED_FOOT_FLAG: u32 = 1 << 16;
+
+pub const fn pack_unit_z_gradient(bridge_split: bool, multipart: bool) -> u32 {
+    pack_voxel_z_gradient(ZGradient::Vertical, bridge_split)
+        | if multipart {
+            Z_GRADIENT_SHARED_FOOT_FLAG
+        } else {
+            0
+        }
+}
+
 /// One independently clipped native unit-composite blit rectangle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VoxelDepthRegion {

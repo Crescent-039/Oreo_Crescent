@@ -1312,6 +1312,21 @@ fn picture_frame_format(
     }
 }
 
+/// The terrain, mark pages and 4K render targets share an allocator.
+/// Growing Vulkan heaps in 128–256 MiB steps can leave hundreds of MiB
+/// unused across blocks on Windows. Start at 16 MiB to avoid
+/// many small blocks while the atlases warm up, then grow to 64 MiB.
+/// The limits apply to pools only, not to dedicated image allocations.
+fn device_memory_hints(backend: wgpu::Backend, fallback: bool) -> wgpu::MemoryHints {
+    if cfg!(windows) && backend == wgpu::Backend::Vulkan && !fallback {
+        wgpu::MemoryHints::Manual {
+            suballocated_device_memory_block_size: (16 << 20)..(64 << 20),
+        }
+    } else {
+        wgpu::MemoryHints::default()
+    }
+}
+
 async fn request_device(
     adapter: &wgpu::Adapter,
     texture_dim: u32,
@@ -1354,6 +1369,7 @@ async fn request_device(
     adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("RA2 Device"),
+            memory_hints: device_memory_hints(adapter.get_info().backend, fallback),
             required_features,
             required_limits,
             ..Default::default()
@@ -1754,6 +1770,31 @@ mod tests {
     use super::{
         SurfaceRecovery, acquire_with_recovery, block_on, present_settings, requested_texture_dim,
     };
+
+    #[test]
+    fn device_memory_hints_only_tune_the_native_windows_vulkan_path() {
+        use wgpu::Backend::{Dx12, Gl, Metal, Vulkan};
+        use wgpu::MemoryHints::{Manual, Performance};
+
+        let native = super::device_memory_hints(Vulkan, false);
+        if cfg!(windows) {
+            let Manual {
+                suballocated_device_memory_block_size: range,
+            } = native
+            else {
+                panic!("expected bounded Vulkan pool growth");
+            };
+            assert_eq!(range, (16 << 20)..(64 << 20));
+        } else {
+            assert!(matches!(native, Performance));
+        }
+        for (api, fallback) in [(Vulkan, true), (Dx12, false), (Gl, true), (Metal, false)] {
+            assert!(matches!(
+                super::device_memory_hints(api, fallback),
+                Performance
+            ));
+        }
+    }
 
     /// With VSync a picture over one refresh must not wait a whole refresh
     /// more: two pictures stay queued. Without it, one keeps input delay low.

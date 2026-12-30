@@ -14,6 +14,6 @@ fn owner_free(v: VertexOutput) -> @location(0) u32 {
 fn owner_at_z(v: VertexOutput) -> OwnerPixel {
     if !probe_covered(v) { discard; }
     let z=native_candidate(v);
-    if z>65535 { discard; }
+    if z>65535 || (probe_key.y!=0u && covered_by_plant(v,z)) { discard; }
     return OwnerPixel(probe_key.x, stored_native_depth(max(z,0)));
 }

@@ -100,7 +100,7 @@ fn recentered_art_extent(registry: &SmudgeTypeRegistry, art: ArtExtent) -> ArtEx
 /// signed common intensity (+10C) with its CellConvert (+34). Original
 /// full-view/type/SHP execution: `tools/spatial_oracle/smudge_render`.
 ///
-/// `atlas_lookup` resolves a (smudge_type_id, SHP frame) to a TilePlacement
+/// `atlas_lookup` resolves a (smudge_type_id, SHP frame, source cell) to a TilePlacement
 /// (atlas UVs + pixel size + draw offset). The closure is borrowed because the
 /// smudge atlas lives on the renderer side and uses interior types we don't
 /// want to expose here. `art` bounds every placement it returns; only the
@@ -113,7 +113,7 @@ pub fn build_visible_instances(
     registry: &SmudgeTypeRegistry,
     resolved_terrain: &ResolvedTerrainGrid,
     cell_lights: &CellLightGrid,
-    atlas_lookup: &dyn Fn(u16, u8) -> Option<TilePlacement>,
+    atlas_lookup: &dyn Fn(u16, u8, [u16; 2]) -> Option<TilePlacement>,
     art: ArtExtent,
     camera_x: f32,
     camera_y: f32,
@@ -273,7 +273,7 @@ fn visible_instances_in(
     registry: &SmudgeTypeRegistry,
     resolved_terrain: &ResolvedTerrainGrid,
     cell_lights: &CellLightGrid,
-    atlas_lookup: &dyn Fn(u16, u8) -> Option<TilePlacement>,
+    atlas_lookup: &dyn Fn(u16, u8, [u16; 2]) -> Option<TilePlacement>,
     [camera_x, camera_y, screen_w, screen_h]: [f32; 4],
 ) -> VisibleSmudges {
     let mut instances: Vec<(u32, SmudgeInstance)> = Vec::with_capacity(64);
@@ -346,7 +346,7 @@ fn visible_instances_in(
             continue;
         };
         let (sx, sy): (f32, f32) = iso_to_screen(rx, ry, terrain_cell.level);
-        let placement: TilePlacement = match atlas_lookup(type_id, 0) {
+        let placement: TilePlacement = match atlas_lookup(type_id, 0, [rx, ry]) {
             Some(p) => p,
             None => continue,
         };
@@ -440,7 +440,7 @@ mod tests {
             &registry,
             &terrain,
             &CellLightGrid::new(),
-            &|_, _| Some(placement),
+            &|_, _, _| Some(placement),
             art,
             0.0,
             0.0,
@@ -512,7 +512,7 @@ mod tests {
                 &registry,
                 &terrain,
                 &CellLightGrid::new(),
-                &|_, _| Some(placement),
+                &|_, _, _| Some(placement),
                 art,
                 -400.0,
                 0.0,
@@ -575,7 +575,7 @@ mod tests {
             &registry,
             &terrain,
             &lights,
-            &|_, _| Some(placement),
+            &|_, _, _| Some(placement),
             art,
             -400.0,
             0.0,
@@ -600,7 +600,7 @@ mod tests {
             &registry,
             &terrain,
             &CellLightGrid::new(),
-            &|_, _| Some(placement),
+            &|_, _, _| Some(placement),
             art,
             -400.0,
             0.0,
@@ -619,7 +619,7 @@ mod tests {
             &registry,
             &terrain,
             &CellLightGrid::new(),
-            &|_, _| Some(placement),
+            &|_, _, _| Some(placement),
             art,
             ax - 10.0,
             ay - 10.0,
@@ -652,7 +652,7 @@ mod tests {
             &registry,
             &terrain,
             &CellLightGrid::new(),
-            &|_, _| Some(placement),
+            &|_, _, _| Some(placement),
             [-400.0, 0.0, 800.0, 600.0],
         );
         assert_eq!(with_extra.instances.len(), 2);
