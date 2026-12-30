@@ -230,7 +230,9 @@ fn fs_reflection(input:VertexOutput)->FragOutput{
     }
     if geo.geology.x>0. && u32(geo.climate.z)==1u {
         let open=geo_ice_layer(vec3f(0.),pos,b,shore_frost(snowpack)).a;
-        attenuation=saturate(attenuation)*open;
+        // The shore colour uses this same blend. Only the visible share
+        // of opaque ice can hide a reflection.
+        attenuation=saturate(attenuation)*mix(1.,open,geo.geology.x);
     }
     let filter_color=vec3f(0.63,0.82,0.87)+detail*facet*vec3f(0.14,0.08,0.077);
     let tint=filter_color*color.rgb/color.a;

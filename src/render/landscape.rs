@@ -98,6 +98,19 @@ pub(super) struct WeatherState {
     palette: [u8; 2],
 }
 
+/// Conservative bounds for pit_fill. Different fronts can wet and melt
+/// the same crater, so bound the two channels independently. The shader
+/// checks the actual overlap at the crater, including feathered borders.
+fn can_pool(weather: WeatherState, ground: &super::climate::Field) -> bool {
+    let mut wet = weather.wet > 43;
+    let mut thawed = weather.snow < 89;
+    for zone in &ground.zones[..ground.count()] {
+        wet |= zone.coverage[0] > 0. && zone.air.soil[0] > 0.43;
+        thawed |= zone.coverage[1] > 0. && zone.air.soil[1] < 0.89;
+    }
+    wet && thawed
+}
+
 /// All four phases come from the match clock, not a client frame counter.
 /// Rounding to percent allows stationary cameras to keep their ground copy.
 pub(super) fn climate(s: &Surface, frame: u32) -> WeatherState {
@@ -763,9 +776,8 @@ impl Landscape {
             && self.style.scars
             && self.style.craters > 0
             && self.style.weathering > 0
-            && self.weather.wet > 43
-            && self.weather.snow < 89
-            && self.atlas.has_basins();
+            && self.atlas.has_basins()
+            && can_pool(self.weather, &self.ground);
         let plumes = self.sky.transit.count();
         if !(plants || pools || plumes != 0) || batch.camera_uniform()._pad > 0.5 {
             return;
@@ -840,6 +852,37 @@ impl Landscape {
 #[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::*;
+    #[test]
+    fn basin_pass_admits_local_rain_and_thaw_but_skips_inactive_districts() {
+        let dry = WeatherState {
+            wet: 0,
+            snow: 0,
+            palette: [0; 2],
+        };
+        let frozen = WeatherState {
+            wet: 91,
+            snow: 100,
+            ..dry
+        };
+        let mut ground = crate::render::climate::Field::default();
+        assert!(!can_pool(dry, &ground));
+        assert!(!can_pool(frozen, &ground));
+        assert!(can_pool(WeatherState { wet: 75, ..dry }, &ground));
+
+        ground.clock = [0., 1., 1., 1.];
+        ground.zones[0].air.soil = [0.95, 1., 0., 0.];
+        assert!(!can_pool(dry, &ground));
+        ground.zones[0].coverage[0] = 1.;
+        assert!(can_pool(dry, &ground));
+        assert!(!can_pool(frozen, &ground));
+
+        ground.zones[1].coverage[1] = 1.;
+        assert!(!can_pool(frozen, &ground));
+        ground.clock[1] = 2.;
+        assert!(can_pool(frozen, &ground));
+        assert!(can_pool(WeatherState { snow: 95, ..dry }, &ground));
+    }
+
     #[test]
     fn restores_validated_map_settings_only() {
         assert!(restored(None, &[], None).is_none());
