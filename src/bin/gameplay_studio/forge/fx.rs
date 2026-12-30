@@ -49,6 +49,7 @@ pub(super) fn describe() -> Value {
         "shaders":{"lens.fx.wgsl":"fn shade(f: Fx) -> vec4f { let w = fx_ring(length(f.local),f.phase,0.09); return vec4f(fx_scene(f.pixel - f.local*w*8.0).rgb,w); }"}});
     v["atlases"] = json!({"input":"Ordered PNG files or APNG clips under Assets/. Set frames and atlas on the matching material. Divisor 1..8.",
         "example":[{"output":"cloud.png","sources":["Cloud/FX_000.png","Cloud/FX_001.png"],"divisor":2}]});
+    v["mode"] = json!({"default":"replace","extend":"Supply a partial spec with schema and new materials, effects or bindings. Exact duplicates are deduplicated. Existing assets, materials and effects cannot be changed in extend mode. Still requires the manifest hash."});
     v["replace"] = json!(
         "Supply expected as a filename to previous SHA-256 map for each replaced resource. Use a project transaction."
     );
@@ -82,11 +83,99 @@ fn resources(spec: &Value, shaders: Option<&Value>) -> Result<Vec<(String, Vec<u
     Ok(data)
 }
 
+/// Add a partial definition without silently replacing other effects. A
+/// replace is still possible, but needs a full document and file hashes.
+fn composed(image: &Image, v: &Value) -> Result<Value> {
+    let mut result = v.clone();
+    match v.get("mode").map(Value::as_str) {
+        None | Some(Some("replace")) => return Ok(result),
+        Some(Some("extend")) => {}
+        _ => anyhow::bail!("mode must be extend or replace"),
+    }
+    let fragment = &v["spec"];
+    object(fragment, "schema effects? materials? bindings?")?;
+    ensure!(
+        fragment["schema"] == oreo_fx::VERSION,
+        "unexpected extension schema"
+    );
+    let mut spec = if let Some((_, raw)) = image
+        .files
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(MANIFEST))
+    {
+        oreo_fx::parse(raw).context("fix the existing BattleFX manifest before extending")?;
+        serde_json::from_slice(raw)?
+    } else {
+        json!({"schema":oreo_fx::VERSION,"effects":{},"materials":{},"bindings":[]})
+    };
+    for group in ["materials", "effects"] {
+        let Some(map) = fragment.get(group) else {
+            continue;
+        };
+        for (key, entry) in map
+            .as_object()
+            .with_context(|| format!("{group} must be an object"))?
+        {
+            let current = spec[group].as_object_mut().context("malformed manifest")?;
+            if let Some((id, old)) = current.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)) {
+                ensure!(
+                    id == key && old == entry,
+                    "conflict: {group}.{key} already exists. Reuse or rename it, or explicitly replace the full document"
+                );
+            } else {
+                current.insert(key.clone(), entry.clone());
+            }
+        }
+    }
+    if let Some(list) = fragment.get("bindings") {
+        if spec.get("bindings").is_none() {
+            spec["bindings"] = json!([]);
+        }
+        let current = spec["bindings"]
+            .as_array_mut()
+            .context("malformed bindings")?;
+        for item in list.as_array().context("bindings must be an array")? {
+            if !current.contains(item) {
+                ensure!(current.len() < 256, "too many bindings");
+                current.push(item.clone());
+            }
+        }
+    }
+    result["spec"] = spec;
+    Ok(result)
+}
+
+fn proposed(ws: &Workspace, image: &Image, v: &Value) -> Result<Vec<(String, Vec<u8>)>> {
+    let args = composed(image, v)?;
+    let mut files = resources(&args["spec"], args.get("shaders"))?;
+    files.extend(assets::sheets::render(ws, &args)?);
+    if v.get("mode").and_then(Value::as_str) == Some("extend") {
+        for (key, bytes) in &files {
+            if key.eq_ignore_ascii_case(MANIFEST) {
+                continue;
+            }
+            if let Some((name, previous)) = image
+                .files
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            {
+                ensure!(
+                    name == key && previous.as_ref() == bytes.as_slice(),
+                    "conflict: {key} already belongs to this project. Reference the existing file or choose a new name"
+                );
+            }
+        }
+        files.retain(|(key, _)| {
+            key.eq_ignore_ascii_case(MANIFEST) || !image.files.contains_key(key)
+        });
+    }
+    Ok(files)
+}
+
 pub(super) fn edit(ws: &Workspace, image: &mut Image, v: &Value) -> Result<()> {
-    object(v, "op plugin spec shaders? expected? atlases?")?;
+    object(v, "op plugin spec shaders? expected? atlases? mode?")?;
     let id = field(v, "plugin")?;
-    let mut files = resources(&v["spec"], v.get("shaders"))?;
-    files.extend(assets::sheets::render(ws, v)?);
+    let files = proposed(ws, image, v)?;
     for (name, bytes) in files {
         let old = v
             .get("expected")
@@ -100,15 +189,14 @@ pub(super) fn edit(ws: &Workspace, image: &mut Image, v: &Value) -> Result<()> {
 
 pub(super) fn validate(s: &Service, p: &Value) -> Result<Value> {
     let mut image = Image::read(&s.ws)?;
-    if let Some(spec) = p.get("spec") {
-        let mut files = resources(spec, p.get("shaders"))?;
-        files.extend(assets::sheets::render(&s.ws, p)?);
+    if p.get("spec").is_some() {
+        let files = proposed(&s.ws, &image, p)?;
         for (name, bytes) in files {
             image.put(name, bytes.into())?;
         }
     } else {
         ensure!(
-            p.get("shaders").is_none() && p.get("atlases").is_none(),
+            p.get("shaders").is_none() && p.get("atlases").is_none() && p.get("mode").is_none(),
             "supply spec with shaders or atlases"
         );
     }
@@ -376,7 +464,8 @@ pub(super) fn recheck(ws: &Workspace, image: &Image, edits: &Value) -> Result<()
         .flatten()
         .filter(|v| v["op"] == "fx" && v.get("atlases").is_some())
     {
-        for (key, bytes) in assets::sheets::render(ws, e)? {
+        let args = composed(image, e)?;
+        for (key, bytes) in assets::sheets::render(ws, &args)? {
             ensure!(
                 image
                     .files
@@ -391,6 +480,32 @@ pub(super) fn recheck(ws: &Workspace, image: &Image, edits: &Value) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn extend_keeps_existing_skills_and_deduplicates_identical_entries() {
+        let spec = &describe()["edit"]["spec"];
+        let mut img = Image::default();
+        img.put(MANIFEST.into(), serde_json::to_vec(spec).unwrap().into())
+            .unwrap();
+        let mut v = json!({"mode":"extend","spec":{
+            "schema":oreo_fx::VERSION,"effects":{"second":{"duration":39,"layers":[{"material":"lens"}]}},
+            "bindings":[spec["bindings"][0],{"event":"detonate","effect":"second"}]}});
+        let merged = composed(&img, &v).unwrap();
+        assert_eq!(merged["spec"]["bindings"].as_array().unwrap().len(), 2);
+        assert_eq!(merged["spec"]["effects"]["pulse"], spec["effects"]["pulse"]);
+        let full = serde_json::to_vec(&merged["spec"]).unwrap();
+        let parsed = oreo_fx::parse(&full).unwrap();
+        assert_eq!(parsed.effects.len(), 2);
+        img.put(MANIFEST.into(), full.into()).unwrap();
+        assert_eq!(composed(&img, &v).unwrap(), merged);
+        v["spec"]["effects"]["second"]["duration"] = json!(1);
+        assert!(composed(&img, &v).is_err());
+        v["spec"] =
+            json!({"schema":oreo_fx::VERSION,"materials":{"LENS":spec["materials"]["lens"]}});
+        assert!(composed(&img, &v).is_err());
+        v["mode"] = json!("overwrite");
+        assert!(composed(&img, &v).is_err());
+    }
+
     #[test]
     fn fx_contract_example_and_broken_package() {
         let edit = &describe()["edit"];

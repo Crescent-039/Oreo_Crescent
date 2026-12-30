@@ -348,6 +348,13 @@ fn check(m: &Manifest) -> Result<()> {
         );
         options(Some(e.duration), Some(e.radius), Some(e.strength))
             .with_context(|| format!("effect {id}"))?;
+        ensure!(
+            e.sounds.len() <= 8
+                && e.sounds
+                    .iter()
+                    .all(|s| identifier(&s.sound) && s.at < e.duration && s.cooldown <= 3600),
+            "invalid sounds in {id}: use up to 8 registered sound IDs, at within the first cycle, cooldown up to 3600 ticks"
+        );
         let mut args = BTreeSet::new();
         ensure!(
             e.parameters.len() <= 8
@@ -516,13 +523,15 @@ pub fn capabilities() -> Value {
             "bindings":"event, effect, optional exact name, radius in cells, delay and duration in ticks, seed, strength, params. start accepts cell or waypoint. object requires an exact type name, with optional when.health [min,max] in [0,1], when.moving and when.protected. Triggers on entry, follows while visible and matching. animation requires a name. replaceNative only affects the matching visible standalone animation.",
             "effects":"duration, cycles (0 persistent), priority (admission only), radius, strength, onLost stop|fade|detach, parameters [{name,value}], layers",
             "socket":{"scope":"layer, origin or target without history. Optional GLB node on a visible unit/aircraft, exact case. If missing use flh or skip when required. orient follows projected +Z or pivot. directions 8/16/32, consecutive equal clips per facing; firstFacing 0..255 then clockwise unless reverse. Choose orient or directions.","example":{"node":"Exhaust.L","required":false,"pivot":"body","flh":[-80,32,50],"orient":true}},
-            "layers":"material, order, socket, anchor origin|target|screen, fitScreen, mask, motion, count, history (1..64 ticks for stamps or beam segments), stream, sector [heading,sweep] in degrees, variation, turbulence, drift, acceleration, bounce, scatter, spread, angle, spin, align, arc, size, offset, start, span, stagger, curve, tracks, playback, minQuality, fallback",
+            "sounds":{"scope":"effect. Up to eight one-shots by registered Voc ID. First cycle only. Same ID shares cooldown. Eight requests per committed tick. Never use raw file paths.","example":[{"at":3,"anchor":"target","sound":"TankMove","cooldown":6}]},
+            "sensitivity":"optional layer tag flash, shake or distortion. Multiply opacity by OREO_FX_FLASH, OREO_FX_SHAKE, OREO_FX_DISTORTION (0..1). OREO_FX_AUDIO=0 silences package cues.",
+            "layers":"material, order, socket, sensitivity, anchor origin|target|screen, fitScreen, mask, motion, count, history (1..64 ticks for stamps or beam segments), stream, sector [heading,sweep] in degrees, variation, turbulence, drift, acceleration, bounce, scatter, spread, angle, spin, align, arc, size, offset, start, span, stagger, curve, tracks, playback, minQuality, fallback",
             "tracks":"smooth|linear|hold, [[time,value],...] strictly increasing times in [0,1]. Channels size width height opacity strength angle x y progress spread frame and p0..p7 (declare parameters first). Angles in degrees. Offset, arc, drift, acceleration and turbulence in unzoomed pixels.",
             "playback":{"fps":30,"ticksPerSecond":15,"first":0,"length":16,"repeat":true},
             "examples":"examples/gameplay/BattleFX",
             "independentValidation":"Use a matching Oreo build, a field probe and visually check the styled scene. A passed compiler is not a GPU result."
         },
-        "direct":["battlefield-refraction","heat-shimmer","depth-fade","target-outline","ground-projection","sprite-replacement","screen-tint","animated-atlas","paired-channel-atlas","fixed-step-volume-projection","particle-arc","recorded-path","object-state","client-side-HUD-control","ordered-multipass","terrain-wave-front"],
+        "direct":["battlefield-refraction","heat-shimmer","depth-fade","target-outline","ground-projection","sprite-replacement","screen-tint","animated-atlas","paired-channel-atlas","fixed-step-volume-projection","particle-arc","recorded-path","object-state","client-side-HUD-control","ordered-multipass","terrain-wave-front","unit-glb-node","flat-mount","facing-clips","audio-one-shots","sensitivity-controls"],
         "runtime":{"scope":"Desktop Oreo with BattleFX v1. GPU, visibility, enabled terrain and available assets are checked during play.",
             "quality":["low","medium","high","auto","off"],"adaptive":"auto follows the existing OREO_TERRAIN_TARGET_MS GPU budget on procedural maps when supported; otherwise high. OREO_TERRAIN_PROFILE=1 reports BattleFX phase time.","watch":"opt-in offline only","probes":"geometry.battleFX contains active, dropped, degraded, replacements, masks and vegetation counters."},
         "stages":["ground","body","world"],"blend":["alpha","add","multiply"],"masks":["none","ground","object","target"],
@@ -543,7 +552,7 @@ pub fn capabilities() -> Value {
 pub fn receipt(book: &Book) -> Value {
     let effects: BTreeMap<_,_>=book.manifest.effects.iter().map(|(name,e)|{
         (name,json!({"instances":e.layers.iter().map(|l|l.count).sum::<u32>(),
-            "duration":e.duration,"cycles":e.cycles,"priority":e.priority,"parameters":e.parameters}))
+            "duration":e.duration,"cycles":e.cycles,"priority":e.priority,"parameters":e.parameters,"sounds":e.sounds}))
     }).collect();
     let shaders: BTreeMap<_, _> = book
         .shaders

@@ -137,7 +137,7 @@ routes! {s,p;
     "fx.describe","","read","Discover BattleFX material ABI, budgets, triggers and a ready-to-edit example" => Ok(fx::describe());
     "fx.inspect","shader?","read","Read BattleFX source, declared shaders and hashes in the selected project" => fx::inspect(s,p);
     "fx.profile","effect quality? copies?","read","Estimate BattleFX peak windows, copies, masks and texture memory" => fx::profile(s,p);
-    "fx.validate","spec? shaders? atlases?","read","Compile BattleFX and check the project or an in-memory candidate without writing files" => fx::validate(s,p);
+    "fx.validate","spec? shaders? atlases? mode?","read","Compile BattleFX and check the project or an in-memory candidate without writing files" => fx::validate(s,p);
     "fx.sample","effect frame? seed? target? subframe? viewport? path? facing?","read","Sample a BattleFX timeline in projected pixels using the player sampler" => fx::sample(s,p);
     "provenance.describe","","read","Observation boundaries, evidence queries, asset binding and undo" => Ok(provenance::describe());
     "provenance.rules","section? key? entity?","read","Inspect the selected sources, staged INI and typed runtime value in the paused simulation" => provenance::rules(s,p);

@@ -3626,6 +3626,14 @@ fn finish_simulation_frame(
                 &mut state.match_state.match_audio.sound_events,
                 detailed_eva_text.then_some(&mut eva_text_messages),
             );
+            if tick_result.frame_committed {
+                state.match_state.match_presentation.battle_fx.sounds(
+                    sim,
+                    local_owner_name.as_deref(),
+                    state.match_state.sandbox_full_visibility,
+                    &mut state.match_state.match_audio.sound_events,
+                );
+            }
             // Frame order: the synchronously delivered prefix precedes the
             // frame-tail suffix. Both passes follow the same voice gates.
             hud_messages.extend(prefix_eva_text.drain(..));

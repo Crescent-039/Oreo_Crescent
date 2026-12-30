@@ -135,6 +135,8 @@ pub struct Effect {
     pub parameters: Vec<Parameter>,
     #[serde(default)]
     pub on_lost: Lost,
+    #[serde(default)]
+    pub sounds: Vec<SoundCue>,
     pub layers: Vec<Layer>,
 }
 
@@ -205,6 +207,29 @@ fn sector() -> [f32; 2] {
     [0., 360.]
 }
 
+/// An optional client-side one-shot, relative to the first effect cycle.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SoundCue {
+    pub sound: String,
+    #[serde(default)]
+    pub at: u32,
+    #[serde(default)]
+    pub cooldown: u32,
+    #[serde(default)]
+    pub anchor: Anchor,
+}
+
+#[derive(Clone, Copy, Default, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Sensitivity {
+    #[default]
+    None,
+    Flash,
+    Shake,
+    Distortion,
+}
+
 /// Resolve one marker on the anchor. A named GLB node wins over the
 /// flat FLH fallback. Local +Z is the forward vector of a GLB marker.
 #[derive(Clone, Copy, Default, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -244,6 +269,8 @@ pub struct Layer {
     pub material: String,
     #[serde(default)]
     pub socket: Option<Socket>,
+    #[serde(default)]
+    pub sensitivity: Sensitivity,
     /// Resource priority is on the effect. Order only affects paint order.
     #[serde(default)]
     pub order: i16,

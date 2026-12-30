@@ -1,5 +1,6 @@
 //! A match owns one set of client-only effects. The authoritative simulation
 //! never loads these files, receives their handles or advances their clocks.
+mod audio;
 mod bindings;
 mod frame;
 mod tracking;
@@ -229,6 +230,8 @@ pub(crate) struct BattleFx {
     now: u64,
     quality: u8,
     adaptive: bool,
+    audio: audio::Cues,
+    comfort: Option<[f32; 3]>,
     trace: bool,
     watch: bool,
     recheck: u64,
@@ -342,6 +345,15 @@ fn watched(
 }
 
 impl BattleFx {
+    fn gain(&self, sensitivity: oreo_fx::Sensitivity) -> f32 {
+        let levels = self.comfort.unwrap_or([1.; 3]);
+        match sensitivity {
+            oreo_fx::Sensitivity::None => 1.,
+            oreo_fx::Sensitivity::Flash => levels[0],
+            oreo_fx::Sensitivity::Shake => levels[1],
+            oreo_fx::Sensitivity::Distortion => levels[2],
+        }
+    }
     fn load(&mut self, assets: Option<&AssetManager>, online: bool) {
         if self.checked && (!self.watch || online || self.now < self.recheck) {
             return;
@@ -351,6 +363,17 @@ impl BattleFx {
             if cfg!(target_arch = "wasm32") {
                 return;
             }
+            self.audio.silent = std::env::var("OREO_FX_AUDIO").as_deref() == Ok("0");
+            self.comfort = Some(
+                ["OREO_FX_FLASH", "OREO_FX_SHAKE", "OREO_FX_DISTORTION"].map(|k| {
+                    std::env::var(k)
+                        .ok()
+                        .and_then(|v| v.parse::<f32>().ok())
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(1.)
+                        .clamp(0., 1.)
+                }),
+            );
             self.quality = match std::env::var("OREO_FX_QUALITY").as_deref() {
                 Ok("off") => return,
                 Ok("low") => 0,

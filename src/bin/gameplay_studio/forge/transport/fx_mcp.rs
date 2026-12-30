@@ -38,7 +38,7 @@ fn tools(play: bool) -> Vec<Tool> {
     add(
         "fx_validate",
         "fx.validate",
-        "spec? shaders? atlases?",
+        "spec? shaders? atlases? mode?",
         true,
         "Check the current package or compile an in-memory BattleFX manifest and shader sources. This is a static check.",
     );
@@ -59,14 +59,14 @@ fn tools(play: bool) -> Vec<Tool> {
     add(
         "fx_plan",
         "project.plan",
-        "base plugin spec shaders? expected? atlases?",
+        "base plugin spec shaders? expected? atlases? mode?",
         true,
         "Preview a single FX edit against a revision. Include expected SHA-256 values for any files replaced. Returns a candidate revision.",
     );
     add(
         "fx_apply",
         "project.apply",
-        "base candidate plugin spec shaders? expected? atlases?",
+        "base candidate plugin spec shaders? expected? atlases? mode?",
         false,
         "Save a planned FX edit only if the original revision and exact candidate still match. Returns transaction.undo.",
     );
@@ -126,6 +126,9 @@ fn tools(play: bool) -> Vec<Tool> {
 
 fn schema(key: &str) -> Value {
     match key {
+        "mode" => {
+            json!({"type":"string","enum":["replace","extend"],"description":"Default replace. Use extend for additive partial definitions. No existing asset may be changed."})
+        }
         "facing" => {
             json!({"type":"integer","minimum":0,"maximum":255,"description":"Native facing byte for FLH and directional atlas previews. GLB nodes require fx_trial."})
         }
@@ -200,6 +203,10 @@ const METRICS: &[&str] = &[
     "glbMarkers",
     "flatMarkers",
     "missingMarkers",
+    "unavailablePoses",
+    "audioCues",
+    "limitedCues",
+    "reducedLayers",
     "missingCoverage",
     "nativeReplacements",
     "coverage",
@@ -314,10 +321,20 @@ impl Session {
                 "battleFX":c["visual"]["geometry"]["battleFX"],"sha256":c["sha256"]})
             ).collect();
             let reviews = evaluate(&tests, &captures);
-            let ok = result["ok"] == true && reviews.iter().all(|c| c["passed"] == true);
-            return Ok(json!({"ok":ok,"gameplayOk":result["ok"],"checks":reviews,
+            let runtime_ok = !captures.is_empty()
+                && captures.iter().all(|c| {
+                    c["captured"] == true
+                        && c["battleFX"]["schema"] == oreo_fx::VERSION
+                        && c["battleFX"]["enabled"] == true
+                });
+            let ok =
+                result["ok"] == true && runtime_ok && reviews.iter().all(|c| c["passed"] == true);
+            return Ok(
+                json!({"ok":ok,"gameplayOk":result["ok"],"runtimeOk":runtime_ok,"checks":reviews,
+                "runtimeDiagnostic":(!runtime_ok).then_some("Check the player build, quality, probe, shader and asset diagnostics. BattleFX was not active on every requested frame."),
                 "revision":base,"trial":id,"captures":captures,
-                "assertions":result["assertions"],"actions":result["actions"]}));
+                "assertions":result["assertions"],"actions":result["actions"]}),
+            );
         }
         if matches!(t.name, "fx_frame" | "fx_compare") {
             ensure!(

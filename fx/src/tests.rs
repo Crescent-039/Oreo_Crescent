@@ -293,3 +293,21 @@ fn direction_clip_does_not_bleed_and_rejects_incompatible_sockets() {
         json!({"fps":30,"ticksPerSecond":15,"length":3});
     assert!(parse(&serde_json::to_vec(&d).unwrap()).is_err());
 }
+
+#[test]
+fn timeline_sounds_and_comfort_controls_are_bounded() {
+    let mut v = document();
+    v["effects"]["pulse"]["sounds"] = json!([{"at":1,"sound":"TeslaTankAttack","cooldown":6}]);
+    v["effects"]["pulse"]["layers"][0]["sensitivity"] = json!("distortion");
+    let b = read(&v).unwrap();
+    assert_eq!(b.manifest.effects["pulse"].sounds[0].anchor, Anchor::Origin);
+    for bad in [
+        json!([{"sound":"../track.wav"}]),
+        json!([{"sound":"test","at":54000}]),
+        json!([{"sound":"test","cooldown":3601}]),
+        json!(vec![json!({"sound":"test"}); 9]),
+    ] {
+        v["effects"]["pulse"]["sounds"] = bad;
+        assert!(read(&v).is_err());
+    }
+}

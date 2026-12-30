@@ -59,7 +59,9 @@ impl BattleFx {
         [x, y, w, h]: [u32; 4],
         fraction: f32,
         offset: impl Fn(u64) -> [f32; 2],
-        mut marker: impl FnMut(u64, &str) -> Option<([f32; 2], f32)>,
+        // Outer None is no accepted pose. Inner None means that the drawn
+        // model lacks a unique marker on its active parts.
+        mut marker: impl FnMut(u64, &str) -> Option<Option<([f32; 2], f32)>>,
     ) -> Plan {
         let mut plan = Plan::default();
         if self.casts.is_empty() || w == 0 || h == 0 || camera.zoom <= 0.0 {
@@ -116,6 +118,13 @@ impl BattleFx {
                 seed: c.seed,
             };
             for (layer, l) in e.layers.iter().enumerate() {
+                let gain = self.gain(l.sensitivity);
+                if gain < 1. {
+                    plan.reduced += 1;
+                }
+                if gain <= 0. {
+                    continue;
+                }
                 let key = if l.min_quality > self.quality {
                     plan.degraded += l.count as usize;
                     let Some(k) = &l.fallback else {
@@ -147,11 +156,18 @@ impl BattleFx {
                         (c.origin, &mut env.origin)
                     };
                     facing = pin.headings[usize::from(mount.pivot == oreo_fx::Pivot::Turret)];
-                    let angle = if let Some((point, angle)) = mount
+                    let resolved = mount
                         .node
                         .as_deref()
-                        .and_then(|name| marker(pin.object?.id, name))
-                    {
+                        .and_then(|name| marker(pin.object?.id, name));
+                    if mount.node.is_some() {
+                        match resolved {
+                            None => plan.no_pose += 1,
+                            Some(None) => plan.missing_markers += 1,
+                            _ => {}
+                        }
+                    }
+                    let angle = if let Some(Some((point, angle))) = resolved {
                         *end = [
                             point[0] - camera.camera_pos[0],
                             point[1] - camera.camera_pos[1],
@@ -159,7 +175,6 @@ impl BattleFx {
                         plan.markers += 1;
                         angle
                     } else if mount.required {
-                        plan.missing_markers += 1;
                         continue;
                     } else {
                         let (shift, angle) =
@@ -254,7 +269,7 @@ impl BattleFx {
                         order: l.order,
                         quad: Quad {
                             area: [cx, cy, rx, ry],
-                            rotation: [cs, sn, s.seed, s.opacity * c.alpha(self.now)],
+                            rotation: [cs, sn, s.seed, s.opacity * c.alpha(self.now) * gain],
                             ends: [
                                 segment.origin[0] * zoom,
                                 segment.origin[1] * zoom,
@@ -354,7 +369,7 @@ impl BattleFx {
                 let pose = visible.get(&id)?;
                 let key = (id, name.to_owned());
                 if let Some(result) = cache.get(&key) {
-                    return *result;
+                    return Some(*result);
                 }
                 if cache.len() >= 512 {
                     return None;
@@ -368,7 +383,7 @@ impl BattleFx {
                         ([pose.origin[0] + diff[0], pose.origin[1] + diff[1]], angle)
                     });
                 cache.insert(key, result);
-                result
+                Some(result)
             },
         );
     }
@@ -496,19 +511,21 @@ impl BattleFx {
         }
         let by_effect=groups.into_iter().map(|(name,[active,playing,drawn,stopping,history])|
             (name,json!({"active":active,"playing":playing,"drawn":drawn,"stopping":stopping,"historySamples":history}))).collect::<BTreeMap<_,_>>();
+        let effects=self.casts.iter().take(64).map(|c|json!({"id":c.serial,"name":c.name,
+                "event":c.event,"start":c.start,"duration":c.duration,"subject":c.subject(),
+                "stopping":c.stop.is_some(),"history":c.track.len(),"drawn":counts.get(&c.serial).copied().unwrap_or(0)})).collect::<Vec<_>>();
         json!({"schema":oreo_fx::VERSION,"revision":self.revision,"quality":self.quality,
             "enabled":self.book.is_some()&&!self.failed,"tick":self.now,"active":self.casts.len(),
             "drawn":p.draws.len(),"nativeReplacements":p.replaced.len(),"culled":p.culled,"dropped":p.dropped,"degraded":p.degraded,
             "rejected":self.rejected,"castDrops":self.dropped,"coverage":p.coverage,
             "missingCoverage":self.missing_coverage.get(),"passes":p.passes,"copies":p.copies,"batches":p.batches,
             "tracked":self.observations.active.len(),
-            "glbMarkers":p.markers,"flatMarkers":p.flat_markers,"missingMarkers":p.missing_markers,
+            "glbMarkers":p.markers,"flatMarkers":p.flat_markers,"missingMarkers":p.missing_markers,"unavailablePoses":p.no_pose,
+            "audioCues":self.audio.sent,"limitedCues":self.audio.limited,"reducedLayers":p.reduced,
             "historySamples":self.casts.iter().map(|c|c.track.len()).sum::<usize>(),
             "adaptive":self.adaptive,"byEffect":by_effect,"truncated":self.casts.len()>64,
             "limits":{"workOrInstances":p.capacity,"coverage":p.overdraw,"bounds":p.bounds,"noSubject":p.no_subject},
-            "effects":self.casts.iter().take(64).map(|c|json!({"id":c.serial,"name":c.name,
-                "event":c.event,"start":c.start,"duration":c.duration,"subject":c.subject(),
-                "stopping":c.stop.is_some(),"history":c.track.len(),"drawn":counts.get(&c.serial).copied().unwrap_or(0)})).collect::<Vec<_>>()})
+            "effects":effects})
     }
 }
 
