@@ -44,7 +44,9 @@ impl Landscape {
         if !self.paints_ground() || !self.style.tracks || self.marks.last_visit() == Some(frame) {
             return false;
         }
-        self.marks.advance_tracks(frame, &self.style);
+        // Contacts can precede rendering. Use the last submitted forecast
+        // instead of silently reverting to map weather at an axle visit.
+        self.marks.advance_tracks(frame, &self.style, self.sky.air);
         true
     }
 

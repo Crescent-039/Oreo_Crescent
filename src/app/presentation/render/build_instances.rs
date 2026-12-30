@@ -271,9 +271,12 @@ pub(super) fn build_world_instances(
     let terrain_buffer =
         std::mem::take(&mut match_state.match_presentation.cached_terrain_instances);
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    // Weather needs the water classification even when refraction and the
+    // standalone snow filter are off, both on open sea and mixed shore tiles.
     let mark_water = renderer.reshade.as_ref().is_some_and(|effects| {
         effects.water().is_some()
             || effects.snow_visible()
+            || effects.weather_active()
             || effects.custom_uses_water()
             || (visual.is_some() && !effects.custom_uses_elevation())
     });
@@ -281,7 +284,9 @@ pub(super) fn build_world_instances(
     let mark_water = false;
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let mark_mixed_water = renderer.reshade.as_ref().is_some_and(|effects| {
-        effects.snow_visible() || effects.custom_uses_water()
+        effects.snow_visible()
+            || effects.weather_active()
+            || effects.custom_uses_water()
             || effects.water().is_some_and(|water| water.mixed_water())
             // Carry material flags for the separate Studio pass only when
             // the displayed frame does not consume a production mask.
@@ -1047,7 +1052,7 @@ pub(super) fn build_world_instances(
                 match_state.sandbox_full_visibility,
                 &mut planned_objects,
                 renderer.gpu.queue(),
-                match_state.match_presentation.climate.field(),
+                &match_state.match_presentation.climate,
             );
         }
     }

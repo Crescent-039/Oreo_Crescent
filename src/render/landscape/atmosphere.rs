@@ -181,6 +181,7 @@ impl Passes {
 
 #[derive(Default)]
 pub(super) struct WeatherFrame {
+    pub(super) air: Option<super::super::climate::Sample>,
     pub(super) transit: super::transit::Transit,
     sources: HashSet<u64>,
     seen: HashSet<u64>,
@@ -237,10 +238,17 @@ impl WeatherFrame {
         let [summer, autumn, winter, spring] = year(season);
         let time = frame as f32 / 30.;
         let pct = |v: u8| f32::from(v) / 100.;
-        let extreme = matches!(
-            s.weather,
-            Weather::Storm | Weather::Blizzard | Weather::Sandstorm
-        );
+        // Select the source before deriving local fog and heat. Replacing just
+        // the final particle strengths would still leave a veil of old rain.
+        let extreme = match s.weather {
+            Weather::Storm => self.air.is_none_or(|a| a.sky[3] > 0.),
+            Weather::Blizzard => self.air.is_none_or(|a| a.fall[1] > 1.),
+            Weather::Sandstorm => self.air.is_none_or(|a| a.fall[3] > 0.),
+            _ => false,
+        };
+        let sand = self
+            .air
+            .map_or(s.weather == Weather::Sandstorm, |a| a.fall[3] > 0.);
         let gust = if extreme { 1.0 } else { pct(s.gusts) };
         let breeze = pct(s.wind);
         let front = weather_front(time);
@@ -250,7 +258,10 @@ impl WeatherFrame {
             gust * blend((front - 0.32) * 1.96)
                 * (0.30 * summer + autumn + 0.96 * winter + 0.64 * spring)
         };
-        let [rain, snowfall] = rain_snow(s, [summer, autumn, winter, spring], front);
+        let [rain, snowfall] = self.air.map_or_else(
+            || rain_snow(s, [summer, autumn, winter, spring], front),
+            |a| [a.fall[0].min(1.), a.fall[1].min(1.)],
+        );
         let (west, sun) = solar_arc(s, frame).sin_cos();
         let night = blend((0.31 - sun) / 1.09);
         let horizon = blend(1. - sun.abs() * 2.1);
@@ -306,19 +317,17 @@ impl WeatherFrame {
         let volume = pct(s.air_depth) * pct(s.strength);
         let mixing = (0.61 * breeze + 0.62 * squall).min(1.);
         let pool = cold_pool([west, sun], output[5], output[4], mixing);
-        let fog = if s.weather == Weather::Sandstorm {
+        let fog = if sand {
             0.
         } else {
             volume * (pool * (1. - 0.72 * (rain + snowfall)) + rain * 0.48 + snowfall * 0.36)
         };
-        let dust = if s.weather == Weather::Sandstorm {
+        let dust = if self.air.is_none() && sand {
             volume * (0.83 + 0.17 * front)
         } else {
             0.
         };
-        let heat = if matches!(s.biome, super::Biome::Volcanic | super::Biome::Badlands)
-            && s.weather != Weather::Sandstorm
-        {
+        let heat = if matches!(s.biome, super::Biome::Volcanic | super::Biome::Badlands) && !sand {
             volume
                 * blend((sun - 0.32) * 1.7)
                 * (1. - rain.max(snowfall)).max(0.)
@@ -327,7 +336,7 @@ impl WeatherFrame {
         } else {
             0.
         };
-        let flash = if s.weather == Weather::Storm {
+        let flash = if self.air.is_none() && s.weather == Weather::Storm {
             // One soft, local glow in the cloud bank, never a white frame.
             let cycle = 477 + u32::from(s.seed) % 137;
             let at = (frame % cycle + u32::from(s.seed) % cycle) % cycle;
@@ -482,6 +491,69 @@ mod tests {
             &[[0.; 2]; 8],
             None,
         )
+    }
+
+    #[test]
+    fn disabling_weather_never_restarts_the_terrain_particles_or_wet_haze() {
+        use crate::map::climate::{Kind, Plan};
+        use crate::render::climate::{Climate, Controls, Mode};
+        let frame = 83;
+        let mut plan = Plan::new(Kind::Storm);
+        plan.enabled = false;
+        for weather in [
+            Weather::Rain,
+            Weather::Snow,
+            Weather::Storm,
+            Weather::Blizzard,
+            Weather::Sandstorm,
+            Weather::Seasons,
+        ] {
+            let style = Surface {
+                weather,
+                season_offset: 2,
+                precipitation: 100,
+                air_depth: 85,
+                ..Default::default()
+            };
+            let air_at = |c: &Climate, rain| {
+                let mut s = style.clone();
+                s.precipitation = rain;
+                let mut sky = WeatherFrame::default();
+                sky.air = c.terrain_air();
+                let mut u = super::super::uniforms(
+                    &s,
+                    super::super::climate(&s, frame),
+                    &sky,
+                    frame,
+                    &[[0.; 2]; 8],
+                    None,
+                );
+                apply_climate(&mut u, &c.field().ground(), c.field().base);
+                u
+            };
+            let mut disabled = Climate::new(Some(plan.clone()));
+            assert_eq!(air_at(&disabled, 100)[17..19], [0.; 2]);
+            let mut c = Climate::default();
+            let fallback = air_at(&c, 100);
+            assert!(fallback[17].max(fallback[18]).max(fallback[HAZE + 1]) > 0.);
+            for (mode, detail) in [(Mode::Off, 1.), (Mode::Map, 0.), (Mode::Clear, 1.)] {
+                let controls = Controls {
+                    mode,
+                    ..Default::default()
+                };
+                c.update(frame, Some(&style), controls, detail, None);
+                let u = air_at(&c, 100);
+                assert_eq!(u, air_at(&c, 0));
+                assert_eq!(u[17..19], [0.; 2]);
+                assert_eq!(u[HAZE + 1..HAZE + 3], [0.; 2]);
+                assert_eq!(u[22..24], fallback[22..24]);
+            }
+            disabled.update(frame, Some(&style), Controls::default(), 1., None);
+            assert_eq!(air_at(&disabled, 100), air_at(&disabled, 0));
+            c.update(frame, Some(&style), Controls::default(), 1., None);
+            assert!(c.field().active());
+            assert!(c.field().base.fall.iter().any(|v| *v > 0.));
+        }
     }
 
     #[test]

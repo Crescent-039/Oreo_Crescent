@@ -94,12 +94,17 @@ pub(super) struct History {
 impl History {
     // Committed axle positions can arrive before the next draw. Settle
     // due deposits first, so rolling cannot revive an expired tread.
-    pub(super) fn advance_tracks(&mut self, frame: u32, style: &Surface) {
+    pub(super) fn advance_tracks(
+        &mut self,
+        frame: u32,
+        style: &Surface,
+        air: Option<crate::render::climate::Sample>,
+    ) {
         self.retention = style.retention;
         if self.due.first().is_some_and(|(at, _)| *at <= frame) {
             self.decay(
                 frame,
-                super::weathering_step(style, super::climate(style, frame)),
+                super::weathering_step(style, super::climate(style, frame), air),
             );
         }
         self.begin_axles(frame);

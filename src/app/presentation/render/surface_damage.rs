@@ -39,6 +39,20 @@ fn category(
     Explosive
 }
 
+// Resolve each occupied square independently. The origin can be in fog,
+// on a bridge or water, or even be a hole in a custom foundation.
+fn wreck_cells(
+    [x, y]: [u16; 2],
+    offsets: impl Iterator<Item = (i16, i16)>,
+    dry: impl Fn(u16, u16) -> bool,
+) -> impl Iterator<Item = (u16, u16)> {
+    offsets.filter_map(move |(dx, dy)| {
+        let a = x.checked_add_signed(dx)?;
+        let b = y.checked_add_signed(dy)?;
+        dry(a, b).then_some((a, b))
+    })
+}
+
 pub(crate) fn observe_impacts(
     land: &mut Landscape,
     host: &SimHost,
@@ -104,19 +118,10 @@ pub(crate) fn observe_impacts(
         } = event
         {
             // Holes in the foundation and the apron are not occupied cells.
-            if !dry(bx, by) {
-                continue;
-            }
             let Some(t) = names.object_type(kind, rules) else {
                 continue;
             };
-            for (dx, dy) in t.foundation.cell_offsets().take(left) {
-                let Some((a, b)) = bx.checked_add_signed(dx).zip(by.checked_add_signed(dy)) else {
-                    continue;
-                };
-                if !dry(a, b) {
-                    continue;
-                }
+            for (a, b) in wreck_cells([bx, by], t.foundation.cell_offsets().take(left), dry) {
                 land.blast(
                     Brush {
                         id,
@@ -186,5 +191,24 @@ pub(crate) fn observe_impacts(
             dry,
         );
         left -= 1;
+    }
+}
+
+#[cfg(all(test, tests_app_presentation_render))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_visible_dry_wreck_cells_receive_scars_even_with_an_unseen_anchor() {
+        let occupied = [(0, 0), (0, 1), (1, 0), (1, 1)];
+        let visible = wreck_cells([8, 11], occupied.into_iter(), |x, y| x == 9 && y == 12);
+        assert_eq!(visible.collect::<Vec<_>>(), [(9, 12)]);
+        assert_eq!(
+            wreck_cells([8, 11], occupied.into_iter(), |_, _| false).count(),
+            0
+        );
+        let edge = [(-1, 0), (0, 1), (1, 0)];
+        let dry = wreck_cells([0, u16::MAX], edge.into_iter(), |_, _| true);
+        assert_eq!(dry.collect::<Vec<_>>(), [(1, u16::MAX)]);
     }
 }

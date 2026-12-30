@@ -649,12 +649,14 @@ pub(crate) struct Climate {
     tick: u32,
     seed: u32,
     attempted: bool,
+    terrain_muted: bool,
     previous: Option<(u32, Controls, f32)>,
 }
 
 impl Climate {
     pub fn new(plan: Option<Plan>) -> Self {
         Self {
+            terrain_muted: plan.as_ref().is_some_and(|p| !p.enabled),
             plan,
             ..Self::default()
         }
@@ -664,6 +666,12 @@ impl Climate {
     }
     pub(crate) fn field(&self) -> &Field {
         &self.field
+    }
+
+    // Some(default) suppresses built-in precipitation when weather is explicitly
+    // off. None leaves maps without a weather renderer their terrain fallback.
+    pub(super) fn terrain_air(&self) -> Option<Sample> {
+        (self.terrain_muted || self.field.active()).then_some(self.field.base)
     }
 
     pub(crate) fn strike_phase(&self) -> (u32, u32) {
@@ -703,6 +711,9 @@ impl Climate {
         self.previous = scene.is_none().then_some(key);
         self.field = Field::default();
         let cue = scene.filter(|c| c.atmosphere());
+        self.terrain_muted = detail <= 0.
+            || c.mode == Mode::Off
+            || (c.mode == Mode::Map && self.plan.as_ref().is_some_and(|p| !p.enabled));
         if detail <= 0.
             || c.mode == Mode::Off
             || (cue.is_none() && c.mode == Mode::Map && !self.requested(surface))
@@ -763,7 +774,10 @@ impl Climate {
                 air,
             };
         }
-        if !legacy {
+        // The terrain palette has its own seasonal wetness and snow curves.
+        // Sand has no such curve. Reuse the same bounded deposition model as
+        // an explicit sand front, including the rate and pause controls.
+        if !legacy || surface.is_some_and(|s| s.weather == Weather::Sandstorm) {
             let mut ground = [Ground::start(surface); MAX_ZONES + 1];
             // A bounded two-minute history, independent of time spent looking at
             // any cell. Integrate shorter intervals at both ends of the window.
@@ -772,7 +786,11 @@ impl Climate {
                 let end = start.saturating_add(30 - start % 30).min(tick);
                 let dt = c.deposit_seconds(end - start);
                 let sample_at = start + (end - start) / 2;
-                let a = timetable(p, sample_at);
+                let a = if legacy {
+                    field.base
+                } else {
+                    timetable(p, sample_at)
+                };
                 ground[0].step(a, dt);
                 for (i, z) in p.zones.iter().enumerate() {
                     // Keep deposits after the front recedes, blending back to
@@ -1050,6 +1068,28 @@ mod tests {
         );
         assert!(!a.field.active());
     }
+    #[test]
+    fn terrain_sandstorm_deposits_follow_the_same_rate_as_an_explicit_sand_front() {
+        let s = Surface {
+            weather: Weather::Sandstorm,
+            ..Default::default()
+        };
+        let mut weather = Climate::default();
+        let mut explicit = world("Mode=Sand");
+        for deposits in [0., 35., 100., 200.] {
+            let c = Controls {
+                deposits,
+                ..Default::default()
+            };
+            weather.update(420, Some(&s), c, 1., None);
+            explicit.update(420, Some(&s), c, 1., None);
+            let sample = weather.field.base;
+            assert!(sample.fall[3] > 0.);
+            assert_eq!(sample.soil, explicit.field.base.soil);
+            assert_eq!(sample.soil[2] > 0., deposits > 0.);
+        }
+    }
+
     #[test]
     fn terrain_rate_changes_only_the_ground_and_keeps_the_season_boundaries() {
         for weather in [Weather::Rain, Weather::Snow, Weather::Seasons] {

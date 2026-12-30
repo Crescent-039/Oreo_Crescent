@@ -201,7 +201,7 @@ pub(super) fn update(
     unrestricted: bool,
     objects: &mut super::draw_plan_lowering::PlannedObjects,
     queue: &wgpu::Queue,
-    field: &crate::render::climate::Field,
+    forecast: &crate::render::climate::Climate,
 ) {
     // Admit preplaced buildings and seed the first positions before the
     // first tick, including paused previews and restored matches.
@@ -349,7 +349,7 @@ pub(super) fn update(
         queue,
         sim.session().binary_frame(),
         contacts,
-        field,
+        forecast,
         &homes,
         terrain,
         |id| sim.anim(id).is_some(),

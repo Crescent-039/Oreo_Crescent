@@ -1092,6 +1092,33 @@ mod tests {
     }
 
     #[test]
+    fn rain_washes_marks_equally_when_an_axle_visits_before_the_draw() {
+        use crate::render::{climate::Sample, landscape};
+        let stroke = |tracks, rain| {
+            let s = Surface {
+                tracks,
+                weathering: 80,
+                ..Default::default()
+            };
+            let air = Some(Sample {
+                fall: [rain, 0., 0., 0.],
+                ..Default::default()
+            });
+            let mut h = History::new([32; 2]);
+            h.touch(4, 4, [0, 200, 0, 0], [0; 4], 0, false);
+            if tracks {
+                h.advance_tracks(45, &s, air);
+            }
+            let wash = landscape::weathering_step(&s, landscape::climate(&s, 45), air);
+            h.capture(45, &s, wash, std::iter::empty());
+            pixel(&h, 4, 4)[1]
+        };
+        assert_eq!(stroke(true, 1.), stroke(false, 1.));
+        assert_eq!(stroke(true, 0.), stroke(false, 0.));
+        assert!(stroke(true, 1.) < stroke(true, 0.));
+    }
+
+    #[test]
     fn an_expired_tread_cannot_be_refreshed_before_a_skipped_draw() {
         fn stroke(skip: bool) -> u8 {
             let mut h = History::new([32; 2]);
@@ -1099,12 +1126,12 @@ mod tests {
                 retention: 1,
                 ..Default::default()
             };
-            h.advance_tracks(1, &s);
+            h.advance_tracks(1, &s, None);
             h.touch(4, 4, [200, 0, 0, 0], [0; 4], 2, true);
             if !skip {
                 h.capture(2, &s, 0, std::iter::empty());
             }
-            h.advance_tracks(3, &s);
+            h.advance_tracks(3, &s, None);
             h.touch(4, 4, [20, 0, 0, 0], [0; 4], 4, true);
             h.capture(3, &s, 0, std::iter::empty());
             pixel(&h, 4, 4)[0]

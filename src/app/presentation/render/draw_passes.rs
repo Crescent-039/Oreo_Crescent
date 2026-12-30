@@ -555,8 +555,16 @@ pub(super) fn dispatch_draw_passes(
         Some((ripple_bounds, mask, camera))
     });
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-    let weather_ground = renderer.reshade.as_ref().is_some_and(|fx| fx.ground_active())
-        && match_state.match_presentation.tile_atlas.as_ref().is_some_and(|a| a.landscape.is_none())
+    // A vegetation-only landscape leaves weather deposits on the native tiles.
+    let weather_ground = renderer
+        .reshade
+        .as_ref()
+        .is_some_and(|fx| fx.ground_active())
+        && match_state
+            .match_presentation
+            .tile_atlas
+            .as_ref()
+            .is_some_and(|a| a.painted_ground().is_none())
         && water.is_some();
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let ground_only = weather_ground || water

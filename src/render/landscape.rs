@@ -138,7 +138,11 @@ pub(super) fn climate(s: &Surface, frame: u32) -> WeatherState {
     }
 }
 
-fn weathering_step(s: &Surface, w: WeatherState) -> u32 {
+fn weathering_step(s: &Surface, w: WeatherState, air: Option<super::climate::Sample>) -> u32 {
+    if let Some(air) = air {
+        let [rain, snow, _, dust] = air.fall;
+        return ((rain + snow + dust) * 9. * f32::from(s.weathering) * 0.01).min(16.) as u32;
+    }
     if matches!(s.weather, Weather::Clear | Weather::Sandstorm) {
         0
     } else {
@@ -207,7 +211,6 @@ pub(crate) struct Landscape {
     constants: wgpu::Buffer,
     weather: WeatherState,
     ground: super::climate::Field,
-    live_air: super::climate::Sample,
     device: wgpu::Device,
     base_views: [wgpu::TextureView; 5],
     sky: atmosphere::WeatherFrame,
@@ -466,7 +469,6 @@ impl Landscape {
             constants,
             weather,
             ground: Default::default(),
-            live_air: Default::default(),
             device: device.clone(),
             base_views,
             atlas,
@@ -541,7 +543,7 @@ impl Landscape {
         queue: &wgpu::Queue,
         frame: u32,
         contacts: impl Iterator<Item = Contact>,
-        field: &super::climate::Field,
+        forecast: &super::climate::Climate,
         homes: &[[f32; 2]; 8],
         terrain: &crate::map::resolved_terrain::ResolvedTerrainGrid,
         animation_alive: impl Fn(u64) -> bool,
@@ -561,7 +563,8 @@ impl Landscape {
                     .push(crate::util::lepton::absolute_leptons_to_screen(x, y, z));
             }
         });
-        let ground = field.ground();
+        let air = forecast.terrain_air();
+        let ground = forecast.field().ground();
         let mut w = climate(&self.style, frame);
         if ground.active() {
             w.wet = (ground.base.soil[0] * 100.).round() as u8;
@@ -579,8 +582,8 @@ impl Landscape {
             if climate_changed {
                 self.revisions.mark(&self.marks, true);
             }
-            if climate_changed || self.live_air != field.base || self.applied_cap != self.motion_cap {
-                self.write_frame(queue, frame, homes, field);
+            if climate_changed || self.sky.air != air || self.applied_cap != self.motion_cap {
+                self.write_frame(queue, frame, homes, air);
             }
             return;
         }
@@ -600,13 +603,7 @@ impl Landscape {
             }
         });
         if self.style.tracks || self.style.scars {
-            let wash = if field.active() {
-                let [rain, snow, _, dust] = field.base.fall;
-                ((rain + snow + dust) * 9. * f32::from(self.style.weathering) * 0.01)
-                    .min(16.) as u32
-            } else {
-                weathering_step(&self.style, w)
-            };
+            let wash = weathering_step(&self.style, w, air);
             self.marks.capture_live(
                 frame,
                 &self.style,
@@ -635,7 +632,7 @@ impl Landscape {
         if resized || uploaded != 0 {
             self.uploads += u64::from(uploaded);
         }
-        self.write_frame(queue, frame, homes, field);
+        self.write_frame(queue, frame, homes, air);
         if frame % 30 == 0 && log::log_enabled!(log::Level::Debug) {
             log::debug!(
                 "Landscape frame {frame}: marks {:?}, pages {}, snow {}, wet {}, mark bytes {}, wake bytes {}, uploads {}, splashes {}, plumes {}, gusts {}",
@@ -658,9 +655,9 @@ impl Landscape {
         queue: &wgpu::Queue,
         frame: u32,
         homes: &[[f32; 2]; 8],
-        field: &super::climate::Field,
+        air: Option<super::climate::Sample>,
     ) {
-        self.live_air = field.base;
+        self.sky.air = air;
         // Animate above the terrain cache. Only changes to ground or
         // its quantized weather and season should invalidate TerrainPicture.
         let mut u = uniforms(
@@ -671,7 +668,7 @@ impl Landscape {
             homes,
             self.cover.as_ref(),
         );
-        atmosphere::apply_climate(&mut u, &self.ground, self.live_air);
+        atmosphere::apply_climate(&mut u, &self.ground, air.unwrap_or_default());
         // Commit the GPU and CPU reflection scales together, even on a
         // paused camera pan. Unused transit padding, no changed bind layout.
         self.applied_cap = self.motion_cap;
