@@ -2,7 +2,8 @@
 //! centre so a tiny fog or rain district never switches the whole mix.
 use crate::audio::sfx::WeatherMix;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
-use crate::render::climate::{Climate, Sample, strike};
+use crate::render::climate::{Climate, Sample};
+use crate::render::reshade::Effects;
 use crate::rules::terrain_rules::LandType;
 
 fn local(
@@ -36,7 +37,7 @@ fn local(
             xy = corrected;
         }
     }
-    (climate.field.sample(xy), coast)
+    (climate.field().sample(xy), coast)
 }
 
 fn listener(
@@ -68,38 +69,33 @@ fn listener(
             mix.coast += shore * f * (0.52 + s.wind() * 0.49);
         }
     }
-    let (cycle, age) = strike(climate.tick, climate.seed);
+    let (cycle, age) = climate.strike_phase();
     // About half a second after the light. Deduplication is mixer-owned.
     mix.strike = (9..=20).contains(&age).then_some(cycle);
     (center, mix)
 }
 
-pub(super) fn update(state: &mut crate::app::AppState, origin: [f32; 2], size: [f32; 2]) {
-    let climate = &state.match_state.match_presentation.climate;
-    let mut mix = None;
-    if climate.field.active()
-        && let Some(fx) = state.renderer.reshade.as_mut()
-    {
-        let terrain = state
-            .match_state
-            .sim_runtime
-            .presentation()
-            .and_then(|rt| rt.simulation.resolved_terrain());
-        let center = [origin[0] + size[0] * 0.5, origin[1] + size[1] * 0.5];
-        let (sample, ambient) = listener(
-            climate,
-            terrain,
-            center,
-            size,
-            fx.tuning().weather.volume * 0.01,
-        );
-        fx.set_weather_listener(sample);
-        mix = Some(ambient);
+pub(super) fn update(
+    climate: &Climate,
+    terrain: Option<&ResolvedTerrainGrid>,
+    fx: Option<&mut Effects>,
+    origin: [f32; 2],
+    size: [f32; 2],
+) -> Option<WeatherMix> {
+    let fx = fx?;
+    if !climate.field().active() {
+        return None;
     }
-    if let Some(sfx) = state.audio.sfx_player.as_mut() {
-        let directory = state.config.game_config().map(|c| c.paths.settings_dir());
-        sfx.set_weather(directory, mix);
-    }
+    let center = [origin[0] + size[0] * 0.5, origin[1] + size[1] * 0.5];
+    let (sample, ambient) = listener(
+        climate,
+        terrain,
+        center,
+        size,
+        fx.tuning().weather.volume * 0.01,
+    );
+    fx.set_weather_listener(sample);
+    Some(ambient)
 }
 
 #[cfg(all(test, tests_app_presentation_render))]
@@ -114,10 +110,10 @@ mod tests {
         .unwrap();
         let mut climate = Climate::new(p);
         climate.update(80, None, Default::default(), 1., None);
-        let before = climate.field;
+        let before = *climate.field();
         let (_, ice) = listener(&climate, None, [0., 330.], [300., 180.], 0.6);
         let (_, rain) = listener(&climate, None, [0., 1830.], [300., 180.], 0.6);
         assert!(ice.snow > 1.5 && ice.rain == 0. && rain.rain > 0.8 && rain.snow == 0.);
-        assert_eq!(before, climate.field);
+        assert_eq!(before, *climate.field());
     }
 }

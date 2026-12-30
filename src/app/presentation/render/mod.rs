@@ -408,8 +408,7 @@ pub(crate) fn render_game(
         let climate = &mut presentation.climate;
         let dir = state.config.game_config().map(|c| c.paths.settings_dir());
         let renderer = &mut state.renderer;
-        if renderer.reshade.is_none() && !climate.attempted && climate.requested(surface) {
-            climate.attempted = true;
+        if renderer.reshade.is_none() && climate.begin_effects_setup(surface) {
             renderer.reshade = crate::render::reshade::Effects::for_story(
                 &renderer.gpu, &renderer.batch_renderer, dir,
             );
@@ -544,7 +543,20 @@ pub(crate) fn render_game(
 
     let world_camera = state.renderer.batch_renderer.camera_uniform();
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-    soundscape::update(state, world_camera.camera_pos, [vsw, vsh]);
+    {
+        let mix = soundscape::update(
+            &state.match_state.match_presentation.climate,
+            state.match_state.sim_runtime.presentation()
+                .and_then(|rt| rt.simulation.resolved_terrain()),
+            state.renderer.reshade.as_mut(),
+            world_camera.camera_pos,
+            [vsw, vsh],
+        );
+        if let Some(sfx) = state.audio.sfx_player.as_mut() {
+            let directory = state.config.game_config().map(|c| c.paths.settings_dir());
+            sfx.set_weather(directory, mix);
+        }
+    }
 
     // Phase 1: Build game-world instances (terrain, overlays, entities).
     let phase1_started = render_started.map(|_| Instant::now());

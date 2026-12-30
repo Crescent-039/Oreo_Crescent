@@ -336,7 +336,7 @@ fn hash(mut v: u32) -> u32 {
 }
 // One strike per bounded interval, a finite single flash and delayed thunder.
 // No dependence on screen time or viewer position.
-pub(crate) fn strike(tick: u32, seed: u32) -> (u32, u32) {
+fn strike(tick: u32, seed: u32) -> (u32, u32) {
     let cycle = tick / 247;
     let start = (cycle * 247).saturating_add(23 + hash(cycle ^ seed) % 125);
     (cycle, tick.wrapping_sub(start))
@@ -622,10 +622,10 @@ fn from_terrain(s: &Surface, tick: u32) -> Option<Sample> {
 #[derive(Default)]
 pub(crate) struct Climate {
     plan: Option<Plan>,
-    pub field: Field,
-    pub tick: u32,
-    pub seed: u32,
-    pub attempted: bool,
+    field: Field,
+    tick: u32,
+    seed: u32,
+    attempted: bool,
     previous: Option<(u32, Controls, f32)>,
 }
 
@@ -639,7 +639,25 @@ impl Climate {
     pub fn plan(&self) -> Option<&Plan> {
         self.plan.as_ref()
     }
-    pub fn requested(&self, surface: Option<&Surface>) -> bool {
+    pub(crate) fn field(&self) -> &Field {
+        &self.field
+    }
+
+    pub(crate) fn strike_phase(&self) -> (u32, u32) {
+        strike(self.tick, self.seed)
+    }
+
+    /// A map can request weather after an initially empty frame. An unsuccessful
+    /// setup must never trigger a shader reload every subsequent frame.
+    pub(crate) fn begin_effects_setup(&mut self, surface: Option<&Surface>) -> bool {
+        if self.attempted || !self.requested(surface) {
+            return false;
+        }
+        self.attempted = true;
+        true
+    }
+
+    fn requested(&self, surface: Option<&Surface>) -> bool {
         self.plan.as_ref().map_or_else(
             || surface.is_some_and(|s| s.weather != Weather::Clear),
             |p| p.enabled,
@@ -777,6 +795,21 @@ mod tests {
     fn world(lines: &str) -> Climate {
         Climate::new(Plan::parse(&IniFile::from_str(&format!("[OreoWeather]\n{lines}\n"))).unwrap())
     }
+    #[test]
+    fn weather_setup_waits_for_a_request_and_only_runs_once_per_map() {
+        let rainy = Surface {
+            weather: Weather::Rain,
+            ..Default::default()
+        };
+        let mut climate = Climate::new(None);
+        assert!(!climate.begin_effects_setup(None));
+        assert!(climate.begin_effects_setup(Some(&rainy)));
+        assert!(!climate.begin_effects_setup(Some(&rainy)));
+        let mut next = world("Mode=Rain");
+        assert!(next.begin_effects_setup(None));
+        assert!(!next.begin_effects_setup(None));
+    }
+
     #[test]
     fn wind_turns_preserve_path_continuity_even_after_many_loops() {
         let mut weather = world("Mode=Rain\nWind=-70\nPeriod=1200\nStep1=600,Snow,95,-6,90,90");

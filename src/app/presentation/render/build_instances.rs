@@ -1030,7 +1030,7 @@ pub(super) fn build_world_instances(
                 match_state.sandbox_full_visibility,
                 &mut planned_objects,
                 renderer.gpu.queue(),
-                &match_state.match_presentation.climate.field,
+                match_state.match_presentation.climate.field(),
             );
         }
     }
@@ -1166,7 +1166,7 @@ pub(super) fn build_world_instances(
             .and_then(|name| sim.interner().get(&name));
         let unrestricted = match_state.sandbox_full_visibility;
         let fog = sim.effective_fog_of_war(viewer);
-        let field = &match_state.match_presentation.climate.field;
+        let field = match_state.match_presentation.climate.field();
         match_state.match_presentation.glb_shatters.draw(
             rt.simulation.session().binary_frame(),
             &mut renderer.unit_frame.models().borrow_mut(),

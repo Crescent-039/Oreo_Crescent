@@ -250,7 +250,7 @@ impl Effects {
         let t = self.tuning;
         climate.update(tick, surface, t.weather, self.quality.snow(1.), cue);
         self.atmosphere.active = false;
-        if !climate.field.active() {
+        if !climate.field().active() {
             return;
         }
         if !self.atmosphere.attempted {
@@ -262,7 +262,7 @@ impl Effects {
         let Some(pipes) = self.atmosphere.pipelines.as_mut() else {
             return;
         };
-        let mut field = climate.field.at_fraction(fraction);
+        let mut field = climate.field().at_fraction(fraction);
         if !cue.is_some_and(|c| c.light.snow.is_some()) {
             field.style = [
                 t.snow_size,
