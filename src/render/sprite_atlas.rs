@@ -716,7 +716,7 @@ struct EffectRegistry {
     /// Each registered canonical upper-case animation name's resident frame
     /// count, including shadow companions. Remaps expand through it.
     frames: HashMap<String, u16>,
-    /// Registered canonical upper-case animation names; they take the effect palette.
+    /// Canonical animation names available for remaps and contextual variants.
     type_ids: HashSet<String>,
     /// Browser build: the picture AnimTypes map load left to growth and no
     /// growth has looked for yet, by upper-case name, as the rules spell
@@ -1238,12 +1238,8 @@ impl SpriteAtlas {
     /// (`sprite_atlas_budget.rs`).
     #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
     pub fn warm_type(&self, type_id: &str) {
+        // Factories and buildings supply exact object ids.
         self.picture_budget.warm_type(type_id);
-        if type_id.bytes().any(|b| b.is_ascii_lowercase()) {
-            crate::util::native_string::with_ascii_uppercase(type_id, |upper| {
-                self.picture_budget.warm_type(upper);
-            });
-        }
     }
 
     /// VERA-only, experimental (`docs/en/zoom-one-pass.md`): whether this
@@ -2134,19 +2130,23 @@ pub(crate) fn atlas_covers_sprite_keys(
     let Some(atlas) = atlas else {
         return keys.is_empty();
     };
-    let resolved = |key: &ShpSpriteKey| atlas.has_resolved(key);
     keys.iter().all(|key| {
-        resolved(key)
-            && (!rules
-                .and_then(|rules| rules.object(&key.type_id))
-                .is_some_and(|object| {
-                    object.category == crate::rules::object_type::ObjectCategory::Building
-                })
+        atlas.has_resolved(key)
+            && (!needs_fogged_shadow(key, rules)
                 || atlas
                     .object_shp_frame_count(&key.type_id)
                     .and_then(|count| fogged_shadow_key(key, count))
-                    .is_none_or(|shadow| resolved(&shadow)))
+                    .is_none_or(|shadow| atlas.has_resolved(&shadow)))
     })
+}
+
+fn needs_fogged_shadow(key: &ShpSpriteKey, rules: Option<&RuleSet>) -> bool {
+    key.palette_context.image_kind() == ShpImageKind::Object
+        && rules
+            .and_then(|rules| rules.object(&key.type_id))
+            .is_some_and(|object| {
+                object.category == crate::rules::object_type::ObjectCategory::Building
+            })
 }
 
 fn fogged_shadow_key(body: &ShpSpriteKey, count: u16) -> Option<ShpSpriteKey> {
@@ -2312,47 +2312,6 @@ pub(crate) enum SpritePaletteChoice {
     AresCustom,
 }
 
-/// Pick the palette a sprite key's frames are baked against.
-///
-/// gamemd decides this per animation type, not per name list: the animation draw
-/// path reaches for the global ANIM.PAL conversion and swaps in the first colour
-/// scheme's converted unit palette when the type sets `AltPalette=yes`. So the art
-/// flag is consulted first and the world-effect name set only decides the types
-/// that leave the flag alone. 41 stock sections carry the flag — the Battle
-/// Bunker, the `CABUNK0x` bunkers, the Weather Storm clouds, the squid grapple and
-/// the parachute among them — and before this they were baked against `anim.pal`
-/// or the unit palette by whether their name happened to land in that set.
-///
-/// Types with no art entry keep the previous behaviour, so non-animation art
-/// (units, infantry, structures) is unaffected.
-pub(crate) fn sprite_palette_choice(
-    type_id: &str,
-    art: Option<&ArtRegistry>,
-    effect_type_ids: &HashSet<String>,
-    cell_drawer_type_ids: &HashSet<String>,
-) -> SpritePaletteChoice {
-    if cell_drawer_type_ids.contains(&type_id.to_ascii_uppercase()) {
-        return SpritePaletteChoice::CellIso;
-    }
-    let alt_palette = art
-        .and_then(|registry| registry.anim_runtime_config(type_id))
-        .map(art_data::anim_draw_palette)
-        == Some(art_data::AnimDrawPalette::Unit);
-    if alt_palette {
-        return SpritePaletteChoice::Unit;
-    }
-    if effect_type_ids.contains(type_id)
-        || (type_id.bytes().any(|b| b.is_ascii_lowercase())
-            && crate::util::native_string::with_ascii_uppercase(type_id, |upper| {
-                effect_type_ids.contains(upper)
-            }))
-    {
-        SpritePaletteChoice::Anim
-    } else {
-        SpritePaletteChoice::Unit
-    }
-}
-
 /// The Ares AnimType `CustomPalette=` files that loaded, by atlas type id
 /// (uppercase), as resolved names.
 ///
@@ -2455,7 +2414,6 @@ impl AresCustomPalettes {
 fn sprite_palette_for_key(
     key: &ShpSpriteKey,
     art: Option<&ArtRegistry>,
-    effect_type_ids: &HashSet<String>,
     cell_palette_type_ids: &HashSet<String>,
     extra_palette_type_ids: Option<&HashSet<String>>,
     ares_palettes: &AresCustomPalettes,
@@ -2495,7 +2453,8 @@ fn sprite_palette_for_key(
         ShpPaletteContext::GlobalAnim => {
             if art
                 .and_then(|a| a.anim_runtime_config(&key.type_id))
-                .is_some_and(|c| c.alt_palette)
+                .map(art_data::anim_draw_palette)
+                == Some(art_data::AnimDrawPalette::Unit)
             {
                 SpritePaletteChoice::Unit
             } else if ares_palettes.file(key).is_some() {
@@ -2512,12 +2471,14 @@ fn sprite_palette_for_key(
         ShpPaletteContext::ExtraScheme(_) => SpritePaletteChoice::Unit,
         ShpPaletteContext::Legacy => {
             let upper = key.type_id.to_ascii_uppercase();
-            if !cell_palette_type_ids.contains(&upper)
-                && extra_palette_type_ids.is_some_and(|ids| ids.contains(&upper))
-            {
+            // An object's spelling can also name an AnimType. That animation
+            // gets its own GlobalAnim key and must not recolour this body.
+            if cell_palette_type_ids.contains(&upper) {
+                SpritePaletteChoice::CellIso
+            } else if extra_palette_type_ids.is_some_and(|ids| ids.contains(&upper)) {
                 SpritePaletteChoice::ExtraBuilding
             } else {
-                sprite_palette_choice(&key.type_id, art, effect_type_ids, cell_palette_type_ids)
+                SpritePaletteChoice::Unit
             }
         }
     }

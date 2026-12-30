@@ -150,7 +150,11 @@ pub(crate) fn prepare_sprite_atlas(
     // Frozen DrawAll4D1890 uses a saved body frame and the physical image's
     // second half as its shadow, even when the live Building no longer exists.
     // Reuse the decoded-source owner for both registration and rendering.
-    needed.extend(additional_keys.iter().cloned());
+    needed.extend(
+        additional_keys
+            .iter()
+            .map(|key| upper_anim_sprite_key(key).unwrap_or_else(|| key.clone())),
+    );
     for key in additional_keys {
         // VERA-only, experimental (docs/en/picture-model-art.md): a picture key
         // counts its picture's frames; its SHP is never opened.
@@ -161,11 +165,7 @@ pub(crate) fn prepare_sprite_atlas(
                 && let Some(count) = routes.frame_count(&source)
             {
                 object_shp_frame_counts.insert(key.type_id.to_ascii_uppercase(), count);
-                if rules
-                    .and_then(|rules| rules.object(&key.type_id))
-                    .is_some_and(|object| {
-                        object.category == crate::rules::object_type::ObjectCategory::Building
-                    })
+                if needs_fogged_shadow(key, rules)
                     && let Some(shadow) = fogged_shadow_key(key, count)
                 {
                     needed.insert(shadow);
@@ -201,12 +201,7 @@ pub(crate) fn prepare_sprite_atlas(
             ),
             source.found_name.clone(),
         );
-        if key.palette_context.image_kind() == ShpImageKind::Object
-            && rules
-                .and_then(|rules| rules.object(&key.type_id))
-                .is_some_and(|object| {
-                    object.category == crate::rules::object_type::ObjectCategory::Building
-                })
+        if needs_fogged_shadow(key, rules)
             && let Some(shadow) = fogged_shadow_key(key, count)
         {
             needed.insert(shadow);
@@ -1032,7 +1027,6 @@ pub(crate) fn prepare_sprite_atlas(
             sprite_palette_for_key(
                 key,
                 art,
-                &effects.type_ids,
                 &cell_palette_type_ids,
                 extra_available.then_some(&extra_palette_type_ids),
                 &ares_palettes,

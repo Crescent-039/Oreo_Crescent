@@ -569,7 +569,6 @@ fn retail_statue_bakes_against_the_theater_lib_palette() {
         &key,
         Some(rules.art()),
         &HashSet::new(),
-        &HashSet::new(),
         Some(&HashSet::from(["CANEWY04".to_string()])),
         &AresCustomPalettes::default(),
     );
@@ -1054,6 +1053,17 @@ fn mixed_case_scheduler_effect_anim_prepares_canonical_keys_with_effect_palette(
     let colors = HouseColorMap::default();
     let entities = crate::sim::entity_store::EntityStore::new();
     let unit_palette = Palette::from_rgb(|i| [i, 0, 0]);
+    let body = ShpSpriteKey {
+        palette_context: ShpPaletteContext::Legacy,
+        type_id: "MixedFx".into(),
+        facing: 0,
+        frame: 0,
+        house_color: HouseColorIndex(0),
+    };
+    let anim = ShpSpriteKey {
+        palette_context: ShpPaletteContext::GlobalAnim,
+        ..body.clone()
+    };
     let PreparedSpriteAtlas::Raster(work, upload) = prepare_sprite_atlas(
         8192,
         &entities,
@@ -1067,7 +1077,7 @@ fn mixed_case_scheduler_effect_anim_prepares_canonical_keys_with_effect_palette(
         &[],
         &Default::default(),
         &Default::default(),
-        &Default::default(),
+        &HashSet::from([body.clone(), anim.clone()]),
         None,
         None,
         None,
@@ -1075,6 +1085,17 @@ fn mixed_case_scheduler_effect_anim_prepares_canonical_keys_with_effect_palette(
         panic!("mixed-case effect animation should prepare raster work");
     };
 
+    let body_key = work
+        .keys
+        .iter()
+        .find(|item| item.key == body)
+        .expect("object retained");
+    let c = work.render_palettes[body_key.palette].colors()[1];
+    assert_eq!([c.r, c.g, c.b], [1, 0, 0], "object keeps the unit palette");
+    assert!(
+        !work.keys.iter().any(|item| item.key == anim),
+        "no duplicate mixed-case animation"
+    );
     for canonical in ["MIXEDFX", "MIXEDWH"] {
         assert!(upload.registered_effects.type_ids.contains(canonical));
         assert_eq!(
@@ -1257,23 +1278,50 @@ fn mixed_case_anim_keys_resolve_against_uppercase_atlas_entries_and_coverage() {
         house_color: HouseColorIndex(0),
     }));
 
-    // Effect palette selection matches canonical uppercase registry entries case-insensitively.
-    let effects = HashSet::from(["MIXEDBURST01".to_owned()]);
-    let cell_drawers = HashSet::new();
-    assert_eq!(
-        sprite_palette_choice("MixedBurst01", None, &effects, &cell_drawers),
-        SpritePaletteChoice::Anim
-    );
+    // Palette choice follows the producer even if all names coincide.
+    let empty = HashSet::new();
+    let ares = AresCustomPalettes::default();
     let art_alt = ArtRegistry::from_ini(&crate::rules::ini_parser::IniFile::from_str(
         "[MixedBurst01]\nAltPalette=yes\n",
     ));
+    let cell = HashSet::from(["MIXEDBURST01".to_owned()]);
+    let object = ShpSpriteKey {
+        palette_context: ShpPaletteContext::Legacy,
+        ..mixed_key.clone()
+    };
     assert_eq!(
-        sprite_palette_choice("MixedBurst01", Some(&art_alt), &effects, &cell_drawers),
+        sprite_palette_for_key(&mixed_key, None, &empty, None, &ares),
+        SpritePaletteChoice::Anim
+    );
+    assert_eq!(
+        sprite_palette_for_key(&mixed_key, Some(&art_alt), &empty, None, &ares),
         SpritePaletteChoice::Unit
     );
-    let cell_drawers = HashSet::from(["MIXEDBURST01".to_owned()]);
     assert_eq!(
-        sprite_palette_choice("MixedBurst01", None, &effects, &cell_drawers),
+        sprite_palette_for_key(&object, None, &empty, None, &ares),
+        SpritePaletteChoice::Unit
+    );
+    assert_eq!(
+        sprite_palette_for_key(&object, None, &cell, Some(&cell), &ares),
         SpritePaletteChoice::CellIso
     );
+
+    let same_name_building = RuleSet::from_ini_with_fixed_art_for_test(
+        &crate::rules::ini_parser::IniFile::from_str(
+            "[BuildingTypes]\n0=MIXEDBURST01\n[MIXEDBURST01]\nStrength=100\n",
+        ),
+        &art_ini,
+    )
+    .expect("same-named building");
+    atlas.set_object_shp_frame_count_for_test("MIXEDBURST01", 4);
+    atlas.entries.insert(object.clone(), sample_entry(3));
+    let covers = |key| {
+        atlas_covers_sprite_keys(
+            Some(&atlas),
+            &HashSet::from([key]),
+            Some(&same_name_building),
+        )
+    };
+    assert!(covers(mixed_key), "an animation has no building shadow");
+    assert!(!covers(object), "the building still needs its shadow");
 }
