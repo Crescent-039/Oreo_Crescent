@@ -508,6 +508,41 @@ fn analyze_source(bytes: &[u8], data: Option<&Path>) -> Result<Value> {
     inspect(&map, stock.as_ref(), &Limits::default(), bytes)
 }
 
+// Keep the extensible surface schema out of the map descriptor's macro
+// expansion. The public object stays flat for Studio and SDK clients.
+fn describe_surface() -> Value {
+    let mut surface = json!({
+        "biome":["meadow","tundra","badlands","volcanic","coast"],"weather":["clear","rain","snow","storm","blizzard","seasons","sandstorm"],
+        "dayCycle":"0 or 240..216000 frames","current":"-100..100","seasonOffset":"0 summer, 1 autumn, 2 winter, 3 spring",
+        "percent":["strength","variation","gravel","snow","moisture","forest","understory","wind","gusts","clouds","reflections","life","wear","precipitation",
+            "relief","ecology","erosion","craters","weathering","shoreDetail","slopeContrast","sunShadows",
+            "airDepth","waterMotion","contactFx","detailBudget","dayOffset","cropRows","geology"],"seed":"u16, inherits map seed","scale":"20..400 percent",
+        "scenery":{"kinds":["rail","drain","hedge","quay","falls"],"shape":"up to 32 {kind,from:[rx,ry],to:[rx,ry]} lines. One cell axis, 1..256 steps, falls up to 14. No collisions."},
+        "keepGround":"Set true for procedural planting over the original terrain and water art. The map retains its base textures, roads, shores and ground decals.",
+        "trees":"Up to 4096 {id,at:[rx,ry],scale?} roots on distinct flat, unobstructed land cells. ID GWT01A..GWT16D (16 families x A..D), scale 50..150%, default 100. Visual only, even with forest=0.",
+        "slopeContrast":"0..100 signed grade, crest, toe and paired ramp shoulders",
+        "sunShadows":"0..100 projected sunlight on buildings and models. An enabled external sun filter takes priority.",
+        "airDepth":"0..100 aerial perspective, valley fog and weather scattering",
+        "waterMotion":"0..100 secondary flow around supports, silt, caustics and broken shore ice",
+        "contactFx":"0..100 local wheel, track, downwash and pressure responses. No gameplay state.",
+        "detailBudget":"0..100 fine samples and transient particles. Below 43 uses quarter-size reflections.",
+        "cropRows":"0..100 cultivation on flat green LAT only. 0 for uncultivated ground.",
+        "dayOffset":"0..100 starting solar phase. Noon 0, sunset 25, midnight 50, sunrise 75. Fixed time if dayCycle is zero.",
+        "relief":"0..100 material relief and lighting","ecology":"0..100 understory, banks and ground cover",
+        "erosion":"0..100 visual slope weathering, independent of landform.erosion passes",
+        "craters":"0..100 impact depth","retention":"-1 whole match, 0 per mark, 1..216000 simulation frames",
+        "weathering":"0..100 weather-driven puddles and wear","shoreDetail":"0..100 shallows and underwater refraction"
+    });
+    surface["rockStyle"] = json!(["granite", "sandstone", "glacier", "basalt"]);
+    surface["snowLine"] = "optional altitude 0..14".into();
+    surface["lavaFlow"] = "volcanic cliff intensity 0..100".into();
+    surface["period"] = "240..216000 frames".into();
+    surface["tracks"] = "bool".into();
+    surface["scars"] = "bool".into();
+    surface["layers"] = "base, soil, rock, snow. Each is a mod-local DDS name.".into();
+    surface
+}
+
 pub(super) fn describe() -> Value {
     json!({
         "version":1,
@@ -525,29 +560,7 @@ pub(super) fn describe() -> Value {
             "links":{"surface":["dirt","stone"],"through":"2..16 [rx,ry] along a dry route, may use existing bridges","width":"1, 3 (default), 5. Shoulders taper near slopes and reservations","budget":"32 links, 128 waypoints total"},
             "features":{"kind":["tributary","lake","island","ridge","ravine","trail"],"path":"1..64 [rx,ry] control points. Up to 64 features","radius":"tributary 3..24, lake/island 5..64, ridge/ravine 4..72, trail 1..5"},
             "cliffs":"0..8 plateaus with opposite ramps","cuts":"0 straight or 1..8 terrain cells of contour erosion","trees":"0..512","rocks":"0..256 TEMPERATE","spacing":"1..8"},
-        "surface":{"biome":["meadow","tundra","badlands","volcanic","coast"],"weather":["clear","rain","snow","storm","blizzard","seasons","sandstorm"],
-            "dayCycle":"0 or 240..216000 frames","current":"-100..100","seasonOffset":"0 summer, 1 autumn, 2 winter, 3 spring",
-            "percent":["strength","variation","gravel","snow","moisture","forest","understory","wind","gusts","clouds","reflections","life","wear","precipitation",
-                "relief","ecology","erosion","craters","weathering","shoreDetail","slopeContrast","sunShadows",
-                "airDepth","waterMotion","contactFx","detailBudget","dayOffset","cropRows","geology"],"seed":"u16, inherits map seed","scale":"20..400 percent",
-            "scenery":{"kinds":["rail","drain","hedge","quay","falls"],"shape":"up to 32 {kind,from:[rx,ry],to:[rx,ry]} lines. One cell axis, 1..256 steps, falls up to 14. No collisions."},
-            "keepGround":"Set true for procedural planting over the original terrain and water art. The map retains its base textures, roads, shores and ground decals.",
-            "trees":"Up to 4096 {id,at:[rx,ry],scale?} roots on distinct flat, unobstructed land cells. ID GWT01A..GWT16D (16 families x A..D), scale 50..150%, default 100. Visual only, even with forest=0.",
-            "slopeContrast":"0..100 signed grade, crest, toe and paired ramp shoulders",
-            "sunShadows":"0..100 projected sunlight on buildings and models. An enabled external sun filter takes priority.",
-            "airDepth":"0..100 aerial perspective, valley fog and weather scattering",
-            "waterMotion":"0..100 secondary flow around supports, silt, caustics and broken shore ice",
-            "contactFx":"0..100 local wheel, track, downwash and pressure responses. No gameplay state.",
-            "detailBudget":"0..100 fine samples and transient particles. Below 43 uses quarter-size reflections.",
-            "cropRows":"0..100 cultivation on flat green LAT only. 0 for uncultivated ground.",
-            "dayOffset":"0..100 starting solar phase. Noon 0, sunset 25, midnight 50, sunrise 75. Fixed time if dayCycle is zero.",
-            "relief":"0..100 material relief and lighting","ecology":"0..100 understory, banks and ground cover",
-            "erosion":"0..100 visual slope weathering, independent of landform.erosion passes",
-            "craters":"0..100 impact depth","retention":"-1 whole match, 0 per mark, 1..216000 simulation frames",
-            "weathering":"0..100 weather-driven puddles and wear","shoreDetail":"0..100 shallows and underwater refraction",
-            "rockStyle":["granite","sandstone","glacier","basalt"],
-            "snowLine":"optional altitude 0..14","lavaFlow":"volcanic cliff intensity 0..100",
-            "period":"240..216000 frames","tracks":"bool","scars":"bool","layers":"base, soil, rock, snow. Each is a mod-local DDS name."},
+        "surface":describe_surface(),
         "surfacePresets":serde_json::from_str::<Value>(SURFACE_PRESETS).unwrap_or(Value::Null),
         "surfaceEditing":"Merge one surfacePresets entry into spec.surface or the full map.analyze surface/pausedSurface before map.surface. balanced contains the defaults. Set surface to null to pause.",
         "terrain":{"limit":128,"requires":"--data","rect":["water","pave","green","sand","rough","hill","plateau","crag","massif"],

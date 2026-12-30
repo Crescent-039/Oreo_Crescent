@@ -5,6 +5,38 @@ fn flat() -> Value {
 }
 
 #[test]
+fn map_schema_keeps_terrain_controls_and_rock_options_together() {
+    let schema = describe();
+    let surface = &schema["surface"];
+    assert!(surface["trees"].is_string() && surface["keepGround"].is_string());
+    for key in ["geology", "slopeContrast", "precipitation", "sunShadows"] {
+        assert!(
+            surface["percent"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == key)
+        );
+    }
+    assert_eq!(
+        surface["rockStyle"],
+        json!(["granite", "sandstone", "glacier", "basalt"])
+    );
+    for key in [
+        "snowLine", "lavaFlow", "period", "tracks", "scars", "layers",
+    ] {
+        assert!(surface[key].is_string(), "{key}");
+    }
+    assert!(
+        schema["landform"]["shape"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "lagoon")
+    );
+}
+
+#[test]
 fn range_round_trips_through_the_engine_parser() -> Result<()> {
     let s = describe()["examples"]["range"].clone();
     let (bytes, report) = generate(&s)?;
