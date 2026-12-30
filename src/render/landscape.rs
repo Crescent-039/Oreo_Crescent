@@ -572,14 +572,14 @@ impl Landscape {
         if self.last == Some(frame) {
             // A paused camera or weather edit may change uniforms. Do not
             // observe contacts twice or age marks while refreshing the view.
+            if self.style.reflections > 0 {
+                contacts.for_each(drop);
+            }
             if climate_changed {
                 self.revisions.mark(&self.marks, true);
             }
             if climate_changed || self.live_air != field.base || self.applied_cap != self.motion_cap {
                 self.write_frame(queue, frame, homes, field);
-            }
-            if self.style.reflections > 0 {
-                contacts.for_each(drop);
             }
             return;
         }
