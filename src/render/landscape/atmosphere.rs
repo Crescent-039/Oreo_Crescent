@@ -362,7 +362,10 @@ mod tests {
         assert_eq!(u[28..30], [1., 0.]);
         assert_eq!(u[17], 1.);
         assert_eq!(u[TRANSIT..GROUND], stamps);
-        assert_eq!(bytemuck::bytes_of(&ground), bytemuck::cast_slice(&u[GROUND..]));
+        assert_eq!(
+            bytemuck::bytes_of(&ground),
+            bytemuck::cast_slice::<f32, u8>(&u[GROUND..])
+        );
         assert_eq!(GROUND % 4, 0);
         assert!(!Passes::for_frame(&u).precipitation);
         u[HAZE] = 0.2;
