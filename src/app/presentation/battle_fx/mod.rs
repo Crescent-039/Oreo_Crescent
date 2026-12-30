@@ -265,7 +265,7 @@ pub(crate) struct BattleFx {
 }
 
 fn read(assets: &AssetManager, bytes: &[u8]) -> Result<Book> {
-    oreo_fx::load(bytes, |file, max| {
+    oreo_fx::load_for_play(bytes, |file, max| {
         assets
             .read_mod_file_bounded(file, max)?
             .with_context(|| format!("missing {file} in selected mod"))
@@ -328,6 +328,7 @@ fn watched(
                 .texture
                 .iter()
                 .chain(&material.auxiliary)
+                .chain(material.detail.iter().flat_map(|d| &d.pages))
                 .map(|t| (t, oreo_fx::MAX_TEXTURE)),
         ) {
             if files.contains_key(name) {

@@ -289,7 +289,7 @@ impl BattleFx {
                                 oreo_fx::directed_frame(l, &env, &s, m.frames(), facing),
                             ],
                             identity: [index as f32, l.count as f32, owner as f32, flags as f32],
-                            extra: [s.angle, c.origin.xyz[2] as f32],
+                            extra: [s.angle, c.origin.xyz[2] as f32, 0., 0.],
                         },
                     });
                 }
@@ -389,6 +389,9 @@ impl BattleFx {
                 Some(result)
             },
         );
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.page(gpu, &mut self.plan, self.quality);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -527,6 +530,7 @@ impl BattleFx {
             "rejected":self.rejected,"castDrops":self.dropped,"coverage":p.coverage,
             "missingCoverage":self.missing_coverage.get(),"passes":p.passes,"copies":p.copies,"underlay":p.underlay,"batches":p.batches,
             "tracked":self.observations.active.len(),
+            "detail":self.renderer.as_ref().and_then(|r|r.page_stats()),
             "glbMarkers":p.markers,"flatMarkers":p.flat_markers,"missingMarkers":p.missing_markers,"unavailablePoses":p.no_pose,
             "audioCues":self.audio.sent,"limitedCues":self.audio.limited,"reducedLayers":p.reduced,
             "historySamples":self.casts.iter().map(|c|c.track.len()).sum::<usize>(),

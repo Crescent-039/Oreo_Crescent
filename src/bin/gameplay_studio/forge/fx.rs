@@ -375,10 +375,16 @@ pub(super) fn inspect(s: &Service, p: &Value) -> Result<Value> {
         .into_iter()
         .flat_map(|obj| obj.values())
     {
-        for kind in ["shader", "texture", "auxiliary"] {
-            let Some(name) = mat[kind].as_str() else {
-                continue;
-            };
+        let pages = mat["detail"]["pages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(|s| ("page", s)));
+        for (kind, name) in ["shader", "texture", "auxiliary"]
+            .into_iter()
+            .filter_map(|k| mat[k].as_str().map(|s| (k, s)))
+            .chain(pages)
+        {
             let ext = if kind == "shader" { ".fx.wgsl" } else { ".png" };
             if !oreo_fx::identifier(name) || !name.to_ascii_lowercase().ends_with(ext) {
                 continue;
@@ -472,6 +478,8 @@ pub(super) fn profile(s: &Service, p: &Value) -> Result<Value> {
         "disabledByQuality":omitted*copies,"phaseUpperBound":phases.len(),"sceneCopyUpperBound":reads.len()+usize::from(underlay),"needsUnderlay":underlay,
         "unitMask":coverage,"terrainMask":terrain,
         "packageTextureBytes":book.textures.values().map(|t|t.rgba.len()).sum::<usize>(),
+        "detailPages":book.pages.len(),"detailEncodedBytes":book.pages.values().map(oreo_fx::Page::bytes).sum::<usize>(),
+        "detailGpuUpperBoundBytes": if quality == 2 {book.pages.values().map(|p|p.width as usize * p.height as usize *4).max().unwrap_or(0)*oreo_fx::MAX_RESIDENT_PAGES} else {0},
         "basis":"Estimated active integer tick windows. Ignores transparency, pixel cost, occlusion and camera. Use a field trial for measured coverage."}),
     )
 }

@@ -46,6 +46,14 @@ struct Run {
     dialogue: controls::dialogue::Trail,
 }
 
+/// Only a local environment flag may expand the normal twelve shots.
+/// "1" means the entire short run. A later start skips long pre-rolls.
+#[cfg(not(target_arch = "wasm32"))]
+fn reel_start(value: &str, end: u32) -> Option<u32> {
+    let first = value.parse::<u32>().ok()?;
+    (first >= 1 && first <= end && end - first < 900).then_some(first)
+}
+
 impl Recorder {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn begin(&mut self, dir: PathBuf, seed: u32) -> Result<()> {
@@ -89,17 +97,17 @@ impl Recorder {
         let mut player = controls::Driver::parse(&data, end as u32)?;
         // Only an explicit local operator can expand a short, scripted
         // 720p preview. The public probe and its 12-shot limit stay intact.
-        if std::env::var("OREO_STUDIO_REEL").as_deref() == Ok("1")
-            && end <= 900
-            && prefix.is_some()
+        if let Ok(flag) = std::env::var("OREO_STUDIO_REEL")
+            && let Some(first) = reel_start(&flag, end as u32)
+            && (prefix.is_some() || package)
             && player.is_some()
             && data["player"]["size"] == serde_json::json!([1280, 720])
             && !visual
-            && !package
             && !captures.is_empty()
+            && captures.iter().all(|&k| k >= first)
             && data["blind"] != true
         {
-            captures.extend(1..=end as u32);
+            captures.extend(first..=end as u32);
         }
         if data["blind"] == true {
             ensure!(
@@ -360,6 +368,16 @@ mod tests {
         let mut record = Recorder::default();
         record.begin(dir.path().to_owned(), seed)?;
         Ok((dir, record))
+    }
+
+    #[test]
+    fn gameplay_studio_reels_keep_a_bounded_window() {
+        assert_eq!(reel_start("1", 900), Some(1));
+        assert_eq!(reel_start("1", 901), None);
+        assert_eq!(reel_start("281", 1180), Some(281));
+        for v in ["0", "-1", "18001", "full", "4294967295"] {
+            assert_eq!(reel_start(v, 18000), None);
+        }
     }
 
     #[test]

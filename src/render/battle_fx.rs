@@ -1,5 +1,6 @@
 //! Bounded instanced quads. One scene copy per occupied refraction pass,
 //! independent of particle count. No readback, compute or writable globals.
+mod detail;
 use super::{batch::CameraUniform, gpu::GpuContext, shroud_buffer::ShroudBuffer};
 use anyhow::{Result, ensure};
 use oreo_fx::{Blend, Book, MAX_INSTANCES, Stage};
@@ -17,7 +18,7 @@ pub(crate) struct Quad {
     pub q: [f32; 4],
     pub art: [f32; 4],
     pub identity: [f32; 4],
-    pub extra: [f32; 2],
+    pub extra: [f32; 4],
 }
 
 pub(crate) struct Draw {
@@ -130,6 +131,7 @@ pub(crate) struct Renderer {
     encoded: TextureFormat,
     layout: wgpu::BindGroupLayout,
     materials: Vec<Material>,
+    stream: Option<detail::Stream>,
     sampler: wgpu::Sampler,
     canvas: Option<Canvas>,
     underlay: Option<Canvas>,
@@ -328,7 +330,7 @@ impl Renderer {
                         module:&module,entry_point:Some("pr_vertex"),
                         buffers:&[Some(wgpu::VertexBufferLayout{
                             array_stride:size_of::<Quad>() as u64,step_mode:wgpu::VertexStepMode::Instance,
-                            attributes:&wgpu::vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4,3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x2],
+                            attributes:&wgpu::vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4,3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4],
                         })],compilation_options:Default::default(),
                     },
                     fragment:Some(wgpu::FragmentState{
@@ -377,6 +379,7 @@ impl Renderer {
             format,
             encoded,
             layout: scene_layout,
+            stream: detail::Stream::create(book, &art_layout, &art),
             materials,
             sampler,
             canvas: None,
@@ -398,6 +401,15 @@ impl Renderer {
     pub fn terrain(&mut self, gpu: &GpuContext) -> &mut super::reshade_water::WaterMask {
         self.water
             .get_or_insert_with(|| super::reshade_water::WaterMask::new(gpu))
+    }
+
+    pub fn page(&mut self, gpu: &GpuContext, plan: &mut Plan, quality: u8) {
+        if let Some(s) = &mut self.stream {
+            s.prepare(gpu, plan, quality);
+        }
+    }
+    pub fn page_stats(&self) -> Option<serde_json::Value> {
+        self.stream.as_ref().map(|s| s.stats())
     }
 
     pub fn upload(
@@ -559,12 +571,24 @@ impl Renderer {
                     index += 1;
                     continue;
                 }
+                let page = |i| self.stream.as_ref().and_then(|s| s.choice(i));
+                let selected = page(index);
                 let n = plan.draws[index..end]
                     .iter()
-                    .take_while(|d| d.material == key && (owners.is_some() || !needs_mask(d)))
+                    .enumerate()
+                    .take_while(|(offset, d)| {
+                        d.material == key
+                            && (owners.is_some() || !needs_mask(d))
+                            && page(index + offset) == selected
+                    })
                     .count();
                 pass.set_pipeline(&m.pipeline);
-                pass.set_bind_group(1, &m.art, &[]);
+                let art = self
+                    .stream
+                    .as_ref()
+                    .and_then(|s| s.binding(index))
+                    .unwrap_or(&m.art);
+                pass.set_bind_group(1, art, &[]);
                 pass.draw(0..6, index as u32..(index + n) as u32);
                 index += n;
             }

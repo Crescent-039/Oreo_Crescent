@@ -7,7 +7,7 @@ pub use motion::{Envelope, Particle, Sample, directed_frame, playhead, recorded_
 use serde::{Deserialize, Serialize};
 pub use shader::{Shader, compile};
 use std::collections::BTreeMap;
-pub use validate::{Book, Image, capabilities, load, parse, receipt};
+pub use validate::{Book, Image, Page, capabilities, load, load_for_play, parse, receipt};
 
 pub const MANIFEST: &str = "BattleFX.json";
 pub const VERSION: &str = "oreo.fx/1";
@@ -15,6 +15,11 @@ pub const MAX_DOCUMENT: usize = 256 * 1024;
 pub const MAX_SHADER: usize = 16 * 1024;
 pub const MAX_TEXTURE: usize = 16 << 20;
 pub const MAX_PIXELS: usize = 24 << 20;
+pub const MAX_PAGE_PIXELS: usize = 4 << 20;
+pub const MAX_DETAIL_PIXELS: usize = 96 << 20;
+pub const MAX_DETAIL_PAGES: usize = 96;
+pub const MAX_RESIDENT_PAGES: usize = 4;
+pub const MAX_PNG_BYTES: usize = 120 << 20;
 pub const MAX_HISTORY: u32 = 64;
 pub const MAX_LIVE: usize = 512;
 pub const MAX_INSTANCES: usize = 4096;
@@ -75,6 +80,9 @@ pub struct Material {
     /// Uses the same atlas grid as the color input.
     #[serde(default)]
     pub auxiliary: Option<String>,
+    /// Optional higher resolution image sequence for fx_smooth_image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<Detail>,
     #[serde(default = "tile")]
     pub atlas: [u32; 2],
     #[serde(default)]
@@ -84,6 +92,30 @@ impl Material {
     pub fn frames(&self) -> u32 {
         self.frames
             .unwrap_or_else(|| self.atlas[0].saturating_mul(self.atlas[1]))
+    }
+}
+
+/// Each page repeats its last frame in the next page's first tile.
+/// Rate is the number of intervals per original frame interval.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Detail {
+    pub pages: Vec<String>,
+    pub atlas: [u32; 2],
+    pub rate: u32,
+}
+impl Detail {
+    /// Input is normalized using the base atlas, including its final hold.
+    /// This is also the offline compiler's reference for page boundaries.
+    pub fn address(&self, normalized: f32, frames: u32) -> (usize, f32) {
+        let stride = self.atlas[0]
+            .saturating_mul(self.atlas[1])
+            .saturating_sub(1)
+            .max(1);
+        let at = (normalized * frames as f32).clamp(0., frames.saturating_sub(1) as f32)
+            * self.rate as f32;
+        let page = ((at as u32 / stride) as usize).min(self.pages.len().saturating_sub(1));
+        (page, at - page as f32 * stride as f32)
     }
 }
 

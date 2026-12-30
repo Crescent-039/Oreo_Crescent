@@ -27,6 +27,7 @@ struct Fx {
     p: vec4f, q: vec4f, zoom: f32, light: vec3f,
     quality: f32, atlas: vec2f, frames: f32, frame: f32,
     owner: u32, screen: vec2f, angle: f32, altitude: f32,
+    page: vec2f,
 };
 
 struct PrIn {
@@ -38,7 +39,7 @@ struct PrIn {
     @location(5) q: vec4f,
     @location(6) art: vec4f,
     @location(7) identity: vec4f,
-    @location(8) extra: vec2f,
+    @location(8) extra: vec4f,
 };
 struct PrPixel {
     @builtin(position) pos: vec4f,
@@ -51,7 +52,7 @@ struct PrPixel {
     @location(6) @interpolate(flat) q: vec4f,
     @location(7) @interpolate(flat) art: vec4f,
     @location(8) @interpolate(flat) identity: vec4f,
-    @location(9) @interpolate(flat) extra: vec2f,
+    @location(9) @interpolate(flat) extra: vec4f,
 };
 @vertex
 fn pr_vertex(@builtin(vertex_index) vertex: u32, inst: PrIn) -> PrPixel {
@@ -147,9 +148,24 @@ fn fx_image(f: Fx, uv: vec2f) -> vec4f {
 // Interpolate premultiplied pixels to avoid a dark edge on dissolving
 // frames. The material interface returns straight alpha.
 fn fx_smooth_image(f: Fx, uv: vec2f) -> vec4f {
-    let at = clamp(f.frame*f.frames,0.0,max(0.0,f.frames-1.0));
-    let a = fx_frame(f,uv,at);
-    let b = fx_frame(f,uv,at+1.0);
+    var a: vec4f;
+    var b: vec4f;
+    var at: f32;
+    if f.page.x > 0.0 {
+        // The CPU chooses one resident page per instance. The repeated
+        // sample at the join keeps both reads inside the same texture.
+        var g = f;
+        let packed = u32(f.page.x);
+        g.atlas = vec2f(f32(packed % 512u),f32(packed / 512u));
+        g.frames = g.atlas.x*g.atlas.y;
+        at = f.page.y;
+        a = fx_aux_frame(g,uv,at);
+        b = fx_aux_frame(g,uv,at+1.0);
+    } else {
+        at = clamp(f.frame*f.frames,0.0,max(0.0,f.frames-1.0));
+        a = fx_frame(f,uv,at);
+        b = fx_frame(f,uv,at+1.0);
+    }
     let t = fract(at);
     let alpha = mix(a.a,b.a,t);
     return vec4f(mix(a.rgb*a.a,b.rgb*b.a,t)/max(alpha,0.000001),alpha);

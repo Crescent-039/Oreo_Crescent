@@ -34,6 +34,90 @@ fn underlay_is_scoped_to_body_and_world() {
     }
 }
 
+fn paged() -> Value {
+    let mut d = document();
+    d["materials"]["smoke"] = json!({"shader":"smoke.fx.wgsl","texture":"base.png",
+       "frames":4,"atlas":[2,2],"detail":{"atlas":[2,2],"rate":2,"pages":["a.png","b.png"]}});
+    d
+}
+
+fn png_asset(w: u32, h: u32) -> std::sync::Arc<[u8]> {
+    let mut bytes = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut bytes, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().unwrap();
+        writer
+            .write_image_data(&vec![255; (w * h * 4) as usize])
+            .unwrap();
+    }
+    bytes.into()
+}
+
+#[test]
+fn paged_join_end_and_budget_are_explicit() {
+    let body = b"fn shade(f:Fx)->vec4f{return fx_smooth_image(f,f.uv);}";
+    let d = serde_json::to_vec(&paged()).unwrap();
+    let book = load(&d, |file, _| {
+        Ok(if file.ends_with(".png") {
+            png_asset(8, 8)
+        } else {
+            body.as_slice().into()
+        })
+    })
+    .unwrap();
+    assert_eq!(book.pages.len(), 2);
+    assert_eq!(book.textures.len(), 1);
+    assert_eq!(book.pages["a.png"].decode().unwrap().rgba.len(), 8 * 8 * 4);
+    let detail = book.manifest.materials["smoke"].detail.as_ref().unwrap();
+    assert_eq!(detail.address(-1., 4), (0, 0.));
+    assert_eq!(detail.address(0.3125, 4), (0, 2.5));
+    assert_eq!(detail.address(0.375, 4), (1, 0.));
+    assert_eq!(detail.address(0.4375, 4), (1, 0.5));
+    assert_eq!(detail.address(1., 4), (1, 3.));
+    assert_eq!(receipt(&book)["detailPixels"], 128);
+    assert!(
+        load(&d, |file, _| Ok(match file {
+            "b.png" => png_asset(10, 8),
+            _ if file.ends_with(".png") => png_asset(8, 8),
+            _ => body.as_slice().into(),
+        }))
+        .is_err()
+    );
+    assert!(
+        load(&d, |file, _| Ok(if file.ends_with(".png") {
+            png_asset(8, 8)
+        } else {
+            b"fn shade(f:Fx)->vec4f{return fx_aux(f,f.uv)+fx_smooth_image(f,f.uv);}"
+                .as_slice()
+                .into()
+        }))
+        .is_err()
+    );
+}
+
+#[test]
+fn paged_assets_are_checked_before_io() {
+    for (field, bad) in [
+        ("atlas", json!([1, 1])),
+        ("rate", json!(0)),
+        ("rate", json!(5)),
+        ("pages", json!(["a.png", "a.png"])),
+        ("pages", json!(["a.png", "A.png"])),
+        ("pages", json!(["base.png", "b.png"])),
+        ("pages", json!(["../p.png", "b.png"])),
+        ("pages", json!(["x.png"])),
+    ] {
+        let mut d = paged();
+        d["materials"]["smoke"]["detail"][field] = bad;
+        assert!(parse(&serde_json::to_vec(&d).unwrap()).is_err(), "{field}");
+    }
+    let mut d = paged();
+    d["materials"]["smoke"]["auxiliary"] = json!("aux1.png");
+    assert!(parse(&serde_json::to_vec(&d).unwrap()).is_err());
+}
+
 #[test]
 fn material_abi() {
     let b = read(&document()).unwrap();

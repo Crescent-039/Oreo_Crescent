@@ -15,14 +15,31 @@ pub struct Book {
     pub manifest: Manifest,
     pub shaders: BTreeMap<String, Shader>,
     pub textures: BTreeMap<String, Image>,
+    pub pages: BTreeMap<String, Page>,
     pub files: BTreeMap<String, usize>,
 }
 
-fn decode(data: &[u8], remaining: usize) -> Result<Image> {
+/// Compressed on the client. Only the renderer's worker expands a requested page.
+#[derive(Clone, Debug)]
+pub struct Page {
+    pub width: u32,
+    pub height: u32,
+    data: Arc<[u8]>,
+}
+impl Page {
+    pub fn decode(&self) -> Result<Image> {
+        decode(&self.data, MAX_PAGE_PIXELS)
+    }
+    pub fn bytes(&self) -> usize {
+        self.data.len()
+    }
+}
+
+fn reader(data: &[u8], remaining: usize) -> Result<png::Reader<std::io::Cursor<&[u8]>>> {
     let mut decoder =
         png::Decoder::new_with_limits(std::io::Cursor::new(data), png::Limits { bytes: 96 << 20 });
     decoder.set_transformations(png::Transformations::normalize_to_color8());
-    let mut reader = decoder.read_info()?;
+    let reader = decoder.read_info()?;
     let (width, height) = reader.info().size();
     ensure!(
         (1..=4096).contains(&width)
@@ -34,6 +51,12 @@ fn decode(data: &[u8], remaining: usize) -> Result<Image> {
         reader.info().animation_control.is_none(),
         "use a PNG atlas instead of APNG"
     );
+    Ok(reader)
+}
+
+fn decode(data: &[u8], remaining: usize) -> Result<Image> {
+    let mut reader = reader(data, remaining)?;
+    let (width, height) = reader.info().size();
     let mut raw = vec![
         0;
         reader
@@ -208,8 +231,8 @@ fn layer(l: &Layer, m: &Manifest, nparams: usize) -> Result<()> {
             ensure!(
                 std::iter::once(mat)
                     .chain(l.fallback.iter().map(|k| &m.materials[k]))
-                    .all(|m| m.frames() % n == 0),
-                "direction clips must divide each atlas evenly"
+                    .all(|m| m.frames() % n == 0 && m.detail.is_none()),
+                "direction clips require non-paged atlases and must divide each atlas evenly"
             );
             groups = n;
         } else {
@@ -310,6 +333,12 @@ fn check(m: &Manifest) -> Result<()> {
         "invalid number of materials, effects or bindings"
     );
     let mut names = BTreeMap::new();
+    let resident: BTreeSet<_> = m
+        .materials
+        .values()
+        .flat_map(|m| m.texture.iter().chain(&m.auxiliary))
+        .collect();
+    let mut pages = BTreeSet::new();
     for (id, mat) in &m.materials {
         ensure!(
             identifier(id) && mat.pass < MAX_PHASES,
@@ -326,6 +355,7 @@ fn check(m: &Manifest) -> Result<()> {
         for path in std::iter::once(&mat.shader)
             .chain(&mat.texture)
             .chain(&mat.auxiliary)
+            .chain(mat.detail.iter().flat_map(|d| &d.pages))
         {
             ensure!(
                 names
@@ -340,6 +370,32 @@ fn check(m: &Manifest) -> Result<()> {
                 && (mat.texture.is_some() || mat.atlas == [1, 1]),
             "invalid atlas for {id}"
         );
+        if let Some(d) = &mat.detail {
+            ensure!(
+                mat.texture.is_some()
+                    && mat.auxiliary.is_none()
+                    && mat.frames() >= 2
+                    && d.atlas.iter().all(|v| (1..=256).contains(v))
+                    && d.atlas != [1, 1]
+                    && (1..=4).contains(&d.rate),
+                "detail for {id} needs >=2 base frames, >=2 tiles, rate 1..4 and no auxiliary"
+            );
+            let expected = ((mat.frames() - 1) * d.rate).div_ceil(d.atlas[0] * d.atlas[1] - 1);
+            ensure!(
+                d.pages.len() == expected as usize && d.pages.len() <= MAX_DETAIL_PAGES,
+                "detail for {id} needs {expected} overlapping pages, limit {MAX_DETAIL_PAGES}"
+            );
+            let mut seen = BTreeSet::new();
+            for path in &d.pages {
+                asset(path, ".png")?;
+                ensure!(
+                    seen.insert(path) && !resident.contains(path),
+                    "duplicate or resident detail page {path}"
+                );
+                pages.insert(path);
+            }
+            ensure!(pages.len() <= MAX_DETAIL_PAGES, "too many detail pages");
+        }
     }
     for (id, e) in &m.effects {
         ensure!(
@@ -461,7 +517,26 @@ pub fn parse(data: &[u8]) -> Result<Manifest> {
 }
 
 pub fn load(data: &[u8], mut read: impl FnMut(&str, usize) -> Result<Arc<[u8]>>) -> Result<Book> {
+    load_internal(data, &mut read, true)
+}
+
+/// Header checks and quotas always run. Decode optional pages on demand in the
+/// game. Full offline validation and hot reload decode every page first.
+pub fn load_for_play(
+    data: &[u8],
+    mut read: impl FnMut(&str, usize) -> Result<Arc<[u8]>>,
+) -> Result<Book> {
+    load_internal(data, &mut read, false)
+}
+fn load_internal(
+    data: &[u8],
+    read: &mut impl FnMut(&str, usize) -> Result<Arc<[u8]>>,
+    full: bool,
+) -> Result<Book> {
     let m = parse(data)?;
+    let mut pages: BTreeMap<String, Page> = BTreeMap::new();
+    let mut detail_pixels = MAX_DETAIL_PIXELS;
+    let mut encoded = MAX_PNG_BYTES;
     let mut shaders = BTreeMap::new();
     let mut textures = BTreeMap::new();
     let mut files = BTreeMap::from([(MANIFEST.to_owned(), data.len())]);
@@ -485,8 +560,13 @@ pub fn load(data: &[u8], mut read: impl FnMut(&str, usize) -> Result<Arc<[u8]>>)
         );
         for path in mat.texture.iter().chain(&mat.auxiliary) {
             if !textures.contains_key(path) {
-                let bytes = read(path, MAX_TEXTURE).with_context(|| path.clone())?;
-                ensure!(bytes.len() <= MAX_TEXTURE, "oversized {path}");
+                let cap = encoded.min(MAX_TEXTURE);
+                let bytes = read(path, cap).with_context(|| path.clone())?;
+                ensure!(
+                    bytes.len() <= cap,
+                    "oversized {path} or PNG budget exceeded"
+                );
+                encoded -= bytes.len();
                 let image = decode(&bytes, remaining).with_context(|| path.clone())?;
                 remaining -= (image.width * image.height) as usize;
                 files.insert(path.clone(), bytes.len());
@@ -498,8 +578,52 @@ pub fn load(data: &[u8], mut read: impl FnMut(&str, usize) -> Result<Arc<[u8]>>)
                 "{path} is not divisible by its atlas grid"
             );
         }
+        if let Some(d) = &mat.detail {
+            let shader = &shaders[&mat.shader];
+            ensure!(
+                shader.smooth && !shader.auxiliary,
+                "detail material {key} must use fx_smooth_image and cannot use auxiliary samplers"
+            );
+            let mut dimensions = None;
+            for path in &d.pages {
+                if !pages.contains_key(path) {
+                    let cap = encoded.min(MAX_TEXTURE);
+                    let bytes = read(path, cap).with_context(|| path.clone())?;
+                    ensure!(
+                        bytes.len() <= cap,
+                        "oversized {path} or PNG budget exceeded"
+                    );
+                    let (width, height) = reader(&bytes, detail_pixels.min(MAX_PAGE_PIXELS))
+                        .with_context(|| path.clone())?
+                        .info()
+                        .size();
+                    detail_pixels -= (width * height) as usize;
+                    encoded -= bytes.len();
+                    files.insert(path.clone(), bytes.len());
+                    let page = Page {
+                        width,
+                        height,
+                        data: bytes,
+                    };
+                    if full {
+                        page.decode().with_context(|| path.clone())?;
+                    }
+                    pages.insert(path.clone(), page);
+                }
+                let p = &pages[path];
+                ensure!(
+                    p.width % d.atlas[0] == 0
+                        && p.height % d.atlas[1] == 0
+                        && dimensions
+                            .replace([p.width, p.height])
+                            .is_none_or(|size| size == [p.width, p.height]),
+                    "detail pages for {key} must have identical dimensions divisible by their grid: {path}"
+                );
+            }
+        }
     }
     Ok(Book {
+        pages,
         manifest: m,
         shaders,
         textures,
@@ -537,13 +661,14 @@ pub fn capabilities() -> Value {
             "examples":"examples/gameplay/BattleFX",
             "independentValidation":"Use a matching Oreo build, a field probe and visually check the styled scene. A passed compiler is not a GPU result."
         },
-        "direct":["battlefield-refraction","visible-ground-underlay","heat-shimmer","depth-fade","target-outline","ground-projection","sprite-replacement","screen-tint","animated-atlas","paired-channel-atlas","fixed-step-volume-projection","particle-arc","recorded-path","object-state","client-side-HUD-control","ordered-multipass","terrain-wave-front","unit-glb-node","flat-mount","facing-clips","audio-one-shots","sensitivity-controls"],
+        "direct":["paged-detail-atlas","visible-departure-state","battlefield-refraction","visible-ground-underlay","heat-shimmer","depth-fade","target-outline","ground-projection","sprite-replacement","screen-tint","animated-atlas","paired-channel-atlas","fixed-step-volume-projection","particle-arc","recorded-path","object-state","client-side-HUD-control","ordered-multipass","terrain-wave-front","unit-glb-node","flat-mount","facing-clips","audio-one-shots","sensitivity-controls"],
         "runtime":{"scope":"Desktop Oreo with BattleFX v1. GPU, visibility, enabled terrain and available assets are checked during play.",
             "quality":["low","medium","high","auto","off"],"adaptive":"auto follows the existing OREO_TERRAIN_TARGET_MS GPU budget on procedural maps when supported; otherwise high. OREO_TERRAIN_PROFILE=1 reports BattleFX phase time.","watch":"opt-in offline only","probes":"geometry.battleFX contains active, dropped, degraded, replacements, masks and vegetation counters."},
         "stages":["ground","body","world"],"blend":["alpha","add","multiply"],"masks":["none","ground","object","target"],
         "events":["start","launch","detonate","fire","weapon","wreck","preview","depart","arrive","strike","shield","transport","projectile","animation","object","signal"],
         "motion":["static","burst","orbit","fly","beam","trail"],
         "handles":["FX.spawn","FX.update","FX.stop","FX.signal"],
+        "detail":{"format":"material.detail = {atlas:[cols,rows], rate:1..4, pages:[flat PNG names]}. Base texture with >=2 frames required. Each page advances cols*rows-1 tiles, repeating the join. Required pages = ceil((frames-1)*rate/(cols*rows-1)). Only fx_smooth_image, no auxiliary or directional clips. High quality only. Never waits for a page to draw.","maxPages":MAX_DETAIL_PAGES,"maxPagePixels":MAX_PAGE_PIXELS,"maxTotalPixels":MAX_DETAIL_PIXELS,"residentPages":MAX_RESIDENT_PAGES,"allPngBytes":MAX_PNG_BYTES},
         "shade":"fn shade(f: Fx) -> vec4f", "art":"flat .fx.wgsl functions and PNG atlases. texture and optional auxiliary use the same grid. fx_integrate samples density from alpha, accumulated front-to-back at 8 steps.",
         "inputs":["fx_scene","fx_underlay","fx_visibility","fx_depth","fx_soft","fx_object","fx_target","fx_terrain",
             "fx_world","fx_image","fx_smooth_image","fx_aux","fx_aux_frame","fx_integrate","fx_frame","fx_volume","fx_hash","fx_noise","fx_ring"],
@@ -574,6 +699,10 @@ pub fn receipt(book: &Book) -> Value {
         .collect();
     json!({"ok":true,"schema":VERSION,"files":book.files,"materials":book.manifest.materials,
         "textureBytes":book.textures.values().map(|i|i.rgba.len()).sum::<usize>(),
+        "detailPages":book.pages.len(),
+        "detailEncodedBytes":book.pages.values().map(Page::bytes).sum::<usize>(),
+        "detailPixels":book.pages.values().map(|p|(p.width*p.height) as usize).sum::<usize>(),
+        "detailGpuLimitBytes":MAX_RESIDENT_PAGES * MAX_PAGE_PIXELS * 4,
         "effects":effects,"bindings":book.manifest.bindings,"shaders":shaders,
         "validation":"WGSL and assets; GPU playback requires a field trial"})
 }
