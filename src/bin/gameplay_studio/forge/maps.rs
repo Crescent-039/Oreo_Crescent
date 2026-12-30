@@ -7,7 +7,7 @@ use vera20k_core::{
     map::{
         entities::{EntityCategory, MapEntity},
         landscape::Surface,
-        map_export::{ExportPreview, multiplayer_map_text},
+        map_export::{ExportPreview, PreviewEncoding, multiplayer_map_text_with_preview},
         map_file::{MapCell, MapFile},
         overlay::{OverlayEntry, TerrainObject},
         playfield::{PlayfieldBounds, size_diamond_contains},
@@ -302,17 +302,29 @@ fn measure_with_stock(s: Recipe, stock: Option<&Catalog>) -> Result<(Vec<u8>, Va
 
     let base = survey::Grid::from_map(&map, stock)?;
     let starts = start_list(&map, s.players)?;
-    let (preview, header) = base.preview(&starts, false)?;
-    let text = multiplayer_map_text(
+    // Legacy recipes retain their exact exported bytes. New profiles
+    // also carry a climate-aware lobby preview inside the standalone map.
+    let shaped = s.landform.as_ref().is_some_and(terrain::Landform::shaped);
+    let style = s.surface.as_ref().filter(|v| v.geology.is_some() || shaped);
+    let (preview, header) = base.preview(&starts, false, style)?;
+    let encoding = if style.is_some() || shaped {
+        PreviewEncoding::Lobby
+    } else {
+        PreviewEncoding::Original
+    };
+    let text = multiplayer_map_text_with_preview(
         &map,
         &s.name,
         2,
         s.players.into(),
-        Some(ExportPreview {
-            width: preview.width,
-            height: preview.height,
-            rgba: &preview.rgba,
-        }),
+        Some((
+            ExportPreview {
+                width: preview.width,
+                height: preview.height,
+                rgba: &preview.rgba,
+            },
+            encoding,
+        )),
         Some(&header),
     );
     let mut bytes = layout::link_transfers(&map, text)?;
@@ -406,7 +418,8 @@ fn inspect(map: &MapFile, stock: Option<&Catalog>, limits: &Limits, bytes: &[u8]
         Vec::new()
     };
     let grid = survey::Grid::from_map(map, stock)?;
-    let mut report = grid.report(&starts, limits)?;
+    let style = Surface::parse(&map.ini).map_err(|e| anyhow!("surface: {e}"))?;
+    let mut report = grid.report(&starts, limits, style.as_ref())?;
     if !multiplayer
         && !map.ini.section_or_empty("Basic").is_present("MultiplayerOnly")
         && multiplayer_start_waypoints_for_capacity(&map.waypoints, skirmish_player_capacity(&map.ini))
@@ -432,7 +445,7 @@ fn inspect(map: &MapFile, stock: Option<&Catalog>, limits: &Limits, bytes: &[u8]
         report["approximateFootprints"] = json!(true);
     }
     report["theater"] = json!(map.header.theater);
-    if let Some(style) = Surface::parse(&map.ini).map_err(|e| anyhow!("surface: {e}"))? {
+    if let Some(style) = style {
         report["surface"] = json!(style);
     } else if let Ok(Some(paused)) = Surface::configured(&map.ini) {
         report["pausedSurface"] = json!(paused);
@@ -506,6 +519,7 @@ pub(super) fn describe() -> Value {
         "size":"[32..504,32..504] interior dimensions",
         "random":{"mapType":"0..4","size":"0..3","hills":"0..100","water":"0..100","vegetation":"0..100","resources":"0..3","fair":"bool, optional","limits":"2..8 players. Requires --data. Excludes size, terrain, roads, starts and homeOre."},
         "landform":{"requires":"--data, 2..8 players, size 64..504, excludes random",
+            "shape":["rolling","ridges","mesas","dunes","caldera","fjord","lagoon"],
             "height":"0..8","erosion":"0..24 passes","wavelength":"12..80 cells","baseRadius":"8..16",
             "river":{"size":"96..504 on both axes","width":"5..16","bend":"0..36","bridges":"1..3","approach":"6..96"},
             "links":{"surface":["dirt","stone"],"through":"2..16 [rx,ry] along a dry route, may use existing bridges","width":"1, 3 (default), 5. Shoulders taper near slopes and reservations","budget":"32 links, 128 waypoints total"},
@@ -515,7 +529,7 @@ pub(super) fn describe() -> Value {
             "dayCycle":"0 or 240..216000 frames","current":"-100..100","seasonOffset":"0 summer, 1 autumn, 2 winter, 3 spring",
             "percent":["strength","variation","gravel","snow","moisture","forest","understory","wind","gusts","clouds","reflections","life","wear","precipitation",
                 "relief","ecology","erosion","craters","weathering","shoreDetail","slopeContrast","sunShadows",
-                "airDepth","waterMotion","contactFx","detailBudget","dayOffset","cropRows"],"seed":"u16, inherits map seed","scale":"20..400 percent",
+                "airDepth","waterMotion","contactFx","detailBudget","dayOffset","cropRows","geology"],"seed":"u16, inherits map seed","scale":"20..400 percent",
             "scenery":{"kinds":["rail","drain","hedge","quay","falls"],"shape":"up to 32 {kind,from:[rx,ry],to:[rx,ry]} lines. One cell axis, 1..256 steps, falls up to 14. No collisions."},
             "keepGround":"Set true for procedural planting over the original terrain and water art. The map retains its base textures, roads, shores and ground decals.",
             "trees":"Up to 4096 {id,at:[rx,ry],scale?} roots on distinct flat, unobstructed land cells. ID GWT01A..GWT16D (16 families x A..D), scale 50..150%, default 100. Visual only, even with forest=0.",
@@ -531,6 +545,8 @@ pub(super) fn describe() -> Value {
             "erosion":"0..100 visual slope weathering, independent of landform.erosion passes",
             "craters":"0..100 impact depth","retention":"-1 whole match, 0 per mark, 1..216000 simulation frames",
             "weathering":"0..100 weather-driven puddles and wear","shoreDetail":"0..100 shallows and underwater refraction",
+            "rockStyle":["granite","sandstone","glacier","basalt"],
+            "snowLine":"optional altitude 0..14","lavaFlow":"volcanic cliff intensity 0..100",
             "period":"240..216000 frames","tracks":"bool","scars":"bool","layers":"base, soil, rock, snow. Each is a mod-local DDS name."},
         "surfacePresets":serde_json::from_str::<Value>(SURFACE_PRESETS).unwrap_or(Value::Null),
         "surfaceEditing":"Merge one surfacePresets entry into spec.surface or the full map.analyze surface/pausedSurface before map.surface. balanced contains the defaults. Set surface to null to pause.",

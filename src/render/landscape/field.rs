@@ -1,11 +1,24 @@
 //! Cell-centred terrain data. The shader samples the categorical channel
 //! with textureLoad and interpolates the continuous channels independently.
 pub(super) mod horizon;
+use crate::map::landscape::Surface;
 use crate::map::resolved_terrain::{ResolvedTerrainCell, ResolvedTerrainGrid};
 use crate::map::rmg::TileIds;
 use crate::map::theater::{TheaterData, TilesetBounds};
 use crate::render::tile_atlas::in_tileset;
 use crate::rules::terrain_rules::LandType;
+
+mod relief;
+mod vents;
+mod watershed;
+
+pub(super) fn geology_planes(style: &Surface) -> u32 {
+    if style.geology_strength() == 0 {
+        0
+    } else {
+        3 + u32::from(style.vent_strength() > 0)
+    }
+}
 
 // Values are shared with landscape.wgsl. No "special" terrain is repainted
 // simply because its gameplay land type happens to be Clear.
@@ -367,8 +380,9 @@ fn project(data: &mut [u8], cells: &[GroundSample], w: usize) -> Option<Vec<u8>>
     let below_zero = cells.iter().any(|c| c.height < 0);
     let mut faces = scarps::Scarps::new(cells, w);
     let h = cells.len() / w;
-    let original = data.to_vec();
     let plane = cells.len() * 4;
+    let lanes = data.len() / cells.len();
+    let original = data.to_vec();
     let shift = |c: GroundSample| -2 * i32::from(c.height) - centre_step(c.slope);
     for (i, &cell) in cells.iter().enumerate() {
         let x = i % w;
@@ -395,7 +409,9 @@ fn project(data: &mut [u8], cells: &[GroundSample], w: usize) -> Option<Vec<u8>>
             if stationary {
                 continue;
             }
-            for lane in [0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11] {
+            // The geology field uses the same projection as the other
+            // continuous controls. Never interpolate the categorical ID.
+            for lane in (0..lanes).filter(|&v| v != 3) {
                 let base = lane / 4 * plane + lane % 4;
                 let left = i32::from(original[base + i * 4]);
                 let right = i32::from(original[base + next * 4]);
@@ -456,7 +472,8 @@ pub(super) fn build(
     theater: &TheaterData,
     style: &super::Surface,
     outlines: &super::canopy::Outlines,
-) -> (Vec<u8>, Vec<Ledge>, Option<Vec<u8>>) {
+) -> (Vec<u8>, Vec<Ledge>, Option<Vec<u8>>, Vec<u8>) {
+    let geology = style.geology_strength() > 0;
     let ids = TileIds::resolve(theater);
     let water = WaterTiles {
         open: theater.water_surface_tiles(),
@@ -507,7 +524,8 @@ pub(super) fn build(
     let coast = coastline(&cells, w);
     let roads = distance(&cells, w, |k| k == ROAD || k == DIRT || k == PAVEMENT);
     let natural = distance(&cells, w, |k| k == PRESERVE);
-    let mut data = vec![0u8; w * h * 12];
+    let mut data = Vec::with_capacity(w * h * 4 * (3 + 2 * usize::from(geology)));
+    data.resize(w * h * 12, 0);
     let (surface, other) = data.split_at_mut(w * h * 4);
     let (margins, shape) = other.split_at_mut(w * h * 4);
     for (i, c) in cells.iter().enumerate() {
@@ -533,7 +551,14 @@ pub(super) fn build(
         trails::join_trails(&cells, w, shape, margins);
     }
     slopes::antialias(surface, shape, w);
+    if geology {
+        relief::append_relief(&mut data, &cells, w);
+        watershed::append(&mut data, &cells, w);
+    }
+    // The same projected sample owns soil, rock, hydrography and the cliff
+    // silhouette. Keep the unprojected habitat plane at its existing index.
     let scarps = project(&mut data, &cells, w);
+    let mut strata = data.split_off(w * h * 12);
     apply_scenery(&mut data, &mut cells, w, style);
     if style.wear > 0 {
         trails::mark_wheelways(&cells, &coast, w, &mut data[..w * h * 4]);
@@ -552,10 +577,19 @@ pub(super) fn build(
         let throats = cells.iter().filter(|c| c.pass == 255).count();
         log::debug!("Landscape accents: {fields} field cells, {throats} ramp lanes");
     }
+    // Cliff faces and vent paths are already in projected coordinates.
+    if geology {
+        relief::append_faces(&mut strata, &cells, w);
+    }
+    if style.vent_strength() > 0 {
+        vents::append(&mut strata, &cells, w, style.seed);
+    }
+    debug_assert_eq!(data.len(), w * h * 4 * planes(style) as usize);
+    debug_assert_eq!(strata.len(), w * h * 4 * geology_planes(style) as usize);
     log::info!(
         "Landscape map {w}x{h} [protected,ground,rock,road,shore,water,paved,dirt] {counts:?}"
     );
-    (data, falls, scarps)
+    (data, falls, scarps, strata)
 }
 
 #[cfg(all(test, tests_render_a_r))]

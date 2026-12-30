@@ -20,6 +20,28 @@ struct SurfaceParams {
     impulses:array<vec4f,12>,
     puffs:array<vec4f,224>,
     weather: OreoClimate, // ground cache only. Keep the rest of the uniform layout stable.
+    geology: vec4f, // amount, rock family, authored layers, snow line (-1 off)
+    strata: vec4f, // vent strength, first field layer, first detail layer, reserved
+};
+
+// Projected map coordinates stay continuous across TMPs. Contact marks,
+// map visibility and depth are always resolved by the host shader.
+struct GeoSample {
+    world: vec2f,
+    field_uv: vec2f,
+    kind: u32,
+    lod: f32,
+    legacy: vec3f,
+    art: vec3f,
+    terrain: vec4f,
+    edges: vec4f,
+    shape: vec4f,
+    bank: vec4f,
+    grass: vec4f,
+    soil: vec4f,
+    stone: vec4f,
+    frost: vec4f,
+    cover: vec4f, // local snowfall coverage, rain, path influence, native ground
 };
 @group(2) @binding(1) var geo_field: texture_2d_array<f32>;
 @group(2) @binding(2) var geo_material: texture_2d_array<f32>;
@@ -306,6 +328,11 @@ fn surface_color(input:VertexOutput, art:vec3f) -> vec3f {
         let margin=road_margin(albedo,art,paving,soil,stone,signed.y,rain,shoulder,survey.grains);
         albedo=mix(albedo,margin,select(1.,land,kind==1u || kind==2u));
     }
+    if geo.geology.x>0.0 && (kind==1u || kind==2u || kind==4u) {
+        let s=GeoSample(absolute,coord,kind,lod,albedo,art,terrain,edges,shape,bank,
+            grass,soil,stone,frost,vec4f(snow,rain,paths,background));
+        albedo=mix(albedo,geo_outcrop(s),geo.geology.x);
+    }
     if kind!=3u && kind!=6u && kind!=5u {
         // Fade on both sides of a protected strip before a hard class
         // transition. The closest retained native pixels still meet.
@@ -349,7 +376,15 @@ fn fs_landscape(input:VertexOutput) -> FragOutput {
         color=vec4f(surface_color(input,original.rgb),original.a);
     }
     var out: FragOutput;
-    out.color=vec4f(lit_terrain(input,color),color.a);
+    var point=input;
+    let ramp=(input.fx_flags>>24u)&31u;
+    if geo.geology.x>0.0 && ramp!=0u && (input.fx_flags&8192u)!=0u {
+        // The four light samples belong to physical corners, not the flat
+        // screen diamond. Only change the light lookup, never TMP depth.
+        let q=geo_footprint(input.diamond,ramp);
+        point.diamond=vec2f(30.+30.*(q.x-q.y),15.*(q.x+q.y));
+    }
+    out.color=vec4f(lit_terrain(point,color),color.a);
     out.depth=depth;
     if camera.pad1>0.5 {out.color=debug_depth_color(depth);}
     return out;

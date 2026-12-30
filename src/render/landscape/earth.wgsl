@@ -45,7 +45,8 @@ fn pit_fill(depth:f32,exposed:f32)->f32 {
 // Surface layers and contact coordinates are independent. Only a resolved
 // close-up needs the extra atlas. Never vary cached ground by viewport size.
 fn grain_lod() -> f32 {
-    if textureNumLayers(geo_material)<=6u {return 0.;}
+    let materials=select(textureNumLayers(geo_material),u32(geo.strata.z),geo.geology.x>0.);
+    if materials<=6u {return 0.;}
     return smoothstep(0.30,0.77,geo.look.w)*smoothstep(1.,1.82,camera.zoom);
 }
 

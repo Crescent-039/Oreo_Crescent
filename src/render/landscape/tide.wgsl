@@ -130,11 +130,26 @@ fn swash_line(b:vec4f)->f32 {
 fn fs_tide_mask(input:VertexOutput) -> WaterMaskOutput {
     let kind=u32(round(textureLoad(geo_field,vec2i(input.map_cell),0,0).a*255.0))&7u;
     var coverage=vec2f(-1.0);
+    var reserve=0.0;
     if tidal_kind(kind) {
         let b=shore_at(ocean_position(input));
         coverage=vec2f(select(0.0,1.0,b.x < -0.04-0.164*geo.finish.w),bank_depth(b));
+        // The mask may be reused while weather, wakes and waves advance.
+        // Use only the stationary shelf and authored style, never live snow.
+        let ice=u32(geo.climate.z)==1u;
+        let reef=u32(geo.climate.z)==4u;
+        let end=select(2.925,3.71,ice || reef);
+        let shelf=1.0-smoothstep(select(0.14,1.65,ice),end,-b.x);
+        reserve=geo.geology.x*geo.detail.x*shelf*select(0.78,0.98,ice);
     }
-    return terrain_mask(input,coverage);
+    var out=terrain_mask(input,coverage);
+    // Covered terrain uses alpha > 0.5. Keep coverage, height, water
+    // classification and refraction eligibility exactly as before. Only
+    // visible liquid uses the high alpha range for an optional second pass.
+    if out.terrain.r>0.8 {
+        out.terrain.a=1.0-reserve*0.375;
+    }
+    return out;
 }
 
 // Reject invisible quads before rasterization. The same per-pixel TMP
@@ -145,6 +160,26 @@ fn vs_tide(@builtin(vertex_index) idx:u32, instance:Instance) -> VertexOutput {
     let cell=vec2i(v.map_cell);
     let kind=u32(round(textureLoad(geo_field,cell,0,0).a*255.0))&7u;
     let mixed=(v.fx_flags & 7936u)!=0u;
+    if geo.strata.x>0.0 && (kind==1u || kind==2u) {
+        // Test the support, including the bilinear footprint. Looking
+        // only at the centre cuts triangular holes in a cooling fan.
+        let z=i32((v.fx_flags>>16u)&255u)-128;
+        let point=cell-vec2i(z/2);
+        let end=vec2i(textureDimensions(geo_field))-1;
+        if kind==2u ||
+            textureLoad(geo_field,clamp(point+vec2i(-1,-1),vec2i(0),end),i32(geo.strata.y)+3,0).a>0.0 ||
+            textureLoad(geo_field,clamp(point+vec2i(1,1),vec2i(0),end),i32(geo.strata.y)+3,0).a>0.0 ||
+            textureLoad(geo_field,clamp(point+vec2i(1,-1),vec2i(0),end),i32(geo.strata.y)+3,0).a>0.0 ||
+            textureLoad(geo_field,clamp(point+vec2i(-1,1),vec2i(0),end),i32(geo.strata.y)+3,0).a>0.0 {return v;}
+        // A flat tile's interpolated catchment can span the surrounding
+        // 3x3 footprint. Keep its whole diamond if even a corner is hot.
+        for (var y=-1; y<=1; y++) {
+            for (var x=-1; x<=1; x++) {
+                let xy=clamp(point+vec2i(x,y),vec2i(0),end);
+                if textureLoad(geo_field,xy,i32(geo.strata.y)+1,0).a>0.50 {return v;}
+            }
+        }
+    }
     if !mixed && (!tidal_kind(kind) || (kind==1u && textureLoad(geo_field,cell,1,0).r>0.82)) {
         v.position=vec4f(2.0,2.0,0.0,1.0);
     }
@@ -260,6 +295,7 @@ fn moving_water(p:vec2f, b:vec4f, line:f32, cell:vec2f, sight:bool, soft_bank:bo
     let foam=wash*crest*crest*bubbles*broken*(0.48+open*1.32+geo.air.x*1.34+0.61*abs(geo.sea.x));
     let white=mix(vec3f(0.79,0.89,0.78),vec3f(0.40,0.68,1.0),open);
     col=mix(col,white,saturate(foam));
+    if geo.geology.x>0.0 {col=geo_tide_detail(col,p,b,deep,grad);}
     if detail>0. && soft_bank && line> -1.71 {
         // The retreating edge leaves a broken lace of foam over dark
         // wet sand. Its short streaks separate from the incoming front.
@@ -314,6 +350,24 @@ fn fs_tide(input:VertexOutput) -> FragOutput {
     let sight=tactical_a_raw_at(input.position.xy);
     if source.a<0.999 || sight<=5u {discard;}
     let kind=u32(round(textureLoad(geo_field,vec2i(input.map_cell),0,0).a*255.0))&7u;
+    if geo.strata.x>0.0 && (kind==1u || kind==2u) && !connected_water(input) {
+        let dims=vec2f(textureDimensions(geo_field));
+        let uv=clamp(pos,vec2f(0.5),dims-0.5)/dims;
+        let margins=(textureSampleLevel(geo_field,geo_sampler,uv,1,0.)*255.-128.)/32.;
+        let buffer=smoothstep(0.47,1.83,min(margins.x,min(margins.y,margins.w)));
+        if sight>=127u && buffer>0.0 {
+            let fire=geo_vent(pos,uv,margins.x);
+            if fire.a>0.001 {
+                let trail=input.map_cell+geo_footprint(input.diamond,(input.fx_flags>>24u)&31u);
+                let marks=geo_ink(trail*geo.climate.w);
+                let cover=1.0-saturate(marks.r+marks.g+marks.b+marks.a);
+                let light=lit_terrain(input,vec4f(fire.rgb,1.));
+                let alpha=fire.a*geo.detail.x*geo.geology.x*geo.strata.x*cover*buffer;
+                return FragOutput(vec4f(light,alpha),tile_depth(input));
+            }
+        }
+        if margins.x>1.9 {discard;}
+    }
     let hard_bank=!tidal_kind(kind);
     if hard_bank && !connected_water(input) {discard;}
     var b=shore_at(pos);

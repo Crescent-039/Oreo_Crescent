@@ -14,7 +14,7 @@ fn grains_respond_to_zoom_and_lighting_without_moving_native_depth() {
     let size = [168, 96];
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let batch = BatchRenderer::new_with_device(device, queue, format);
-    let pipes = pipeline::create(device, &batch, &[]);
+    let pipes = pipeline::create(device, &batch, &[], false);
     let texture = |side, layers, levels| {
         device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Material fixture"),
