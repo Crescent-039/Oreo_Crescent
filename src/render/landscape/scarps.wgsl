@@ -12,7 +12,8 @@ struct RockProfile {
 fn has_horizon()->bool {
     // Optional scarps are appended after the ordinary planes. Layer five
     // may contain the scarp itself when solar shadows are switched off.
-    return textureNumLayers(geo_field)>=6u && geo.motion.w!=5.;
+    let controls=select(textureNumLayers(geo_field),u32(geo.strata.y),geo.geology.x>0.);
+    return controls>=6u && geo.motion.w!=5.;
 }
 
 // Physical profile 1 on a ROCK. It is not connected to any real drop.

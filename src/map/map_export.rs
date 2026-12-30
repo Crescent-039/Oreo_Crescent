@@ -33,6 +33,12 @@ pub struct ExportPreview<'a> {
     pub rgba: &'a [u8],
 }
 
+/// Only the framing of the preview can differ, never the playable cells.
+pub enum PreviewEncoding {
+    Original,
+    Lobby,
+}
+
 /// The `.map` text of `map` as a standard multiplayer map named `name` for
 /// `min_players..=max_players`, with `preview` as its Choose Map thumbnail
 /// and `starts` as the `[Header]` the numbered start markers are drawn from.
@@ -42,6 +48,25 @@ pub fn multiplayer_map_text(
     min_players: u32,
     max_players: u32,
     preview: Option<ExportPreview<'_>>,
+    starts: Option<&crate::map::preview::PreviewSourceBounds>,
+) -> String {
+    multiplayer_map_text_with_preview(
+        map,
+        name,
+        min_players,
+        max_players,
+        preview.map(|p| (p, PreviewEncoding::Original)),
+        starts,
+    )
+}
+
+/// As [`multiplayer_map_text`], with an opt-in CnCNet-compatible `[PreviewPack]`.
+pub fn multiplayer_map_text_with_preview(
+    map: &MapFile,
+    name: &str,
+    min_players: u32,
+    max_players: u32,
+    preview: Option<(ExportPreview<'_>, PreviewEncoding)>,
     starts: Option<&crate::map::preview::PreviewSourceBounds>,
 ) -> String {
     let mut out = String::new();
@@ -64,7 +89,7 @@ fn write_map_text(
     name: &str,
     min_players: u32,
     max_players: u32,
-    preview: Option<ExportPreview<'_>>,
+    preview: Option<(ExportPreview<'_>, PreviewEncoding)>,
     starts: Option<&crate::map::preview::PreviewSourceBounds>,
 ) -> std::fmt::Result {
     let name: String = name
@@ -121,7 +146,7 @@ fn write_map_text(
 
     // The thumbnail `DecodePreviewPackToSurface @ 0x00641B00` reads: the
     // `Size` rect's last two fields, and 24-bit RGB rows through LZO blocks.
-    if let Some(preview) = preview
+    if let Some((preview, encoding)) = preview
         && preview.width > 0
         && preview.rgba.len() == preview.width as usize * preview.height as usize * 4
     {
@@ -135,11 +160,11 @@ fn write_map_text(
             .chunks_exact(4)
             .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
             .collect();
-        push_pack(
-            out,
-            "PreviewPack",
-            &crate::util::lzo::compress_chunks(&rgb, PACK_BLOCK),
-        )?;
+        let bytes = match encoding {
+            PreviewEncoding::Original => crate::util::lzo::compress_chunks(&rgb, PACK_BLOCK),
+            PreviewEncoding::Lobby => crate::util::lzo::compress_lobby_preview(&rgb),
+        };
+        push_pack(out, "PreviewPack", &bytes)?;
     }
 
     let mut waypoints: Vec<_> = map.waypoints.iter().collect();

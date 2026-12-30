@@ -597,7 +597,9 @@ pub(super) fn dispatch_draw_passes(
     // terrain halo. Only visible pools need reflections and impact spray.
     let falls = river.is_some_and(|(surface, _, _)| surface.falls_visible(camera));
     let water_in_view = tidal.is_some();
-    let ground_only = ground_only || water_in_view || falls;
+    // A dry volcanic map can animate vents without allocating river mirrors.
+    let moving_tiles = river.filter(|(surface, _, _)| water_in_view || surface.animates_vents());
+    let ground_only = ground_only || moving_tiles.is_some() || falls;
     let ground = GroundFrame {
         terrain: data.terrain,
         smudge: data.smudge,
@@ -745,13 +747,13 @@ pub(super) fn dispatch_draw_passes(
         pass = begin_main_load_pass(encoder, view, &world_depth);
         pass.set_scissor_rect(tac_x, tac_y, tac_w, tac_h);
     }
-    if let Some((surface, atlas, _)) = river.filter(|_| water_in_view || falls) {
+    if let Some((surface, atlas, _)) = river.filter(|_| moving_tiles.is_some() || falls) {
         timing.in_pass(&mut pass, GpuPhase::Water);
         surface.draw_water(
             &mut pass,
             &renderer.batch_renderer,
             atlas,
-            tidal.map(|(_, _, tiles)| tiles),
+            moving_tiles.map(|(_, _, tiles)| tiles),
             falls,
         );
         timing.in_pass(&mut pass, GpuPhase::Ground);

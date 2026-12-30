@@ -14,7 +14,7 @@ fn grains_respond_to_zoom_and_lighting_without_moving_native_depth() {
     let size = [168, 96];
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let batch = BatchRenderer::new_with_device(device, queue, format);
-    let pipes = pipeline::create(device, &batch, &[]);
+    let pipes = pipeline::create(device, &batch, &[], true);
     let texture = |side, layers, levels| {
         device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Material fixture"),
@@ -55,7 +55,7 @@ fn grains_respond_to_zoom_and_lighting_without_moving_native_depth() {
     .map(|pixel| [pixel; 64]);
     write(&field, bytemuck::cast_slice(&data));
     let map = field.create_view(&Default::default());
-    let grains = texture(SIZE, 7, super::LEVELS);
+    let grains = texture(SIZE, 8, super::LEVELS);
     for plane in 0..6 {
         upload_mips(queue, &grains, plane, vec![128; (SIZE * SIZE * 4) as usize]);
     }
@@ -65,6 +65,7 @@ fn grains_respond_to_zoom_and_lighting_without_moving_native_depth() {
         ..Default::default()
     };
     upload_mips(queue, &grains, 6, relief::bake(&style));
+    upload_mips(queue, &grains, 7, vec![128; (SIZE * SIZE * 4) as usize]);
     let atlas = grains.create_view(&Default::default());
     let page = texture(1, 1, 1);
     write(&page, &[80, 109, 64, 255]);
@@ -99,7 +100,7 @@ fn grains_respond_to_zoom_and_lighting_without_moving_native_depth() {
     let cv = color.create_view(&Default::default());
     let rv = receiver.create_view(&Default::default());
     let dv = depth.create_view(&Default::default());
-    let render_full = |zoom, budget, azimuth, prior, wear, cliff| {
+    let draw_tile = |zoom, budget, azimuth, prior, wear, cliff, deposits: Option<[f32; 3]>| {
         let mut view = camera(size);
         view.camera_pos = [28., 163.];
         view.zoom = zoom;
@@ -115,6 +116,20 @@ fn grains_respond_to_zoom_and_lighting_without_moving_native_depth() {
         values[atmosphere::LOOK + 3] = budget;
         values[atmosphere::TRANSIT + 3] = cliff;
         values[atmosphere::SUN + 3] = 0.9;
+        if let Some([global, snow, dust]) = deposits {
+            let mut field = crate::render::climate::Field::default();
+            field.clock = [0., 1., 0., 1.];
+            field.base.soil[1] = global;
+            let zone = &mut field.zones[0];
+            zone.bounds = [6.5, 4.5, 15., 1.];
+            zone.coverage = [1.; 4];
+            zone.air.soil = [0., snow, dust, 0.];
+            values[4] = global;
+            values[atmosphere::GROUND..atmosphere::GEOLOGY]
+                .copy_from_slice(bytemuck::cast_slice(std::slice::from_ref(&field)));
+            values[atmosphere::GEOLOGY..atmosphere::STRATA].copy_from_slice(&[1., 0., 0., -1.]);
+            values[atmosphere::STRATA..].copy_from_slice(&[0., 3., 4., 0.]);
+        }
         queue.write_buffer(&params, 0, bytemuck::cast_slice(&values));
         let mut encoder = device.create_command_encoder(&Default::default());
         for target in [&cv, &rv] {
@@ -141,6 +156,9 @@ fn grains_respond_to_zoom_and_lighting_without_moving_native_depth() {
         }
         let reads = [&color, &receiver, &depth].map(|t| gpu.read(&mut encoder, t));
         gpu.finish(encoder, &reads, size)
+    };
+    let render_full = |zoom, budget, azimuth, prior, wear, cliff| {
+        draw_tile(zoom, budget, azimuth, prior, wear, cliff, None)
     };
     let render =
         |zoom, budget, azimuth, prior, wear| render_full(zoom, budget, azimuth, prior, wear, 0.);
@@ -419,4 +437,23 @@ fn grains_respond_to_zoom_and_lighting_without_moving_native_depth() {
     assert!(border[0] == bare[0], "plaza reset the free-end blend");
     assert!(border[1] == bare[1], "plaza reset the receiver blend");
     assert!(plaza[2] == border[2] && border[2] == grass[2]);
+
+    // Full geology used to paint a dry meadow over a snowy or dusty
+    // district. Test the production colour and depth with no visible flakes.
+    let mut plain = data;
+    plain[3].fill([128, 128, 128, 0]);
+    plain[4].fill([0, 0, 128, 0]);
+    write(&field, bytemuck::cast_slice(&plain));
+    let district = |soil| draw_tile(2.5, 0., 1.4, visible, 0., 0., Some(soil));
+    let dry = district([0., 0., 0.]);
+    let snow = district([0., 1., 0.]);
+    let sand = district([0., 0., 1.]);
+    let clearing = district([1., 0., 0.]);
+    assert!(changed(&dry[0], &snow[0]) > 140, "missing local snowpack");
+    assert!(changed(&dry[0], &sand[0]) > 140, "missing local deposits");
+    assert!(
+        clearing[0] == dry[0],
+        "global snow leaked into a clear district"
+    );
+    assert!(dry[2] == snow[2] && dry[2] == sand[2] && dry[2] == clearing[2]);
 }

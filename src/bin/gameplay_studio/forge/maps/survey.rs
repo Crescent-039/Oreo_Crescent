@@ -5,6 +5,7 @@ use base64::Engine as _;
 use image::{ImageEncoder, codecs::png::PngEncoder};
 use rmg::preview::PreviewImage;
 use std::collections::VecDeque;
+mod relief_key;
 
 #[derive(Clone, Copy)]
 struct Cell {
@@ -65,30 +66,8 @@ pub(super) fn edge_matches(
     if slope_a == 0 && slope_b == 0 {
         return za == zb;
     }
-    // Cell corners ordered NW NE SE SW, units in one height level.
-    const HEIGHTS: [[u8; 4]; 19] = [
-        [0, 0, 0, 0],
-        [0, 1, 1, 0],
-        [0, 0, 1, 1],
-        [1, 0, 0, 1],
-        [1, 1, 0, 0],
-        [0, 0, 1, 0],
-        [0, 0, 0, 1],
-        [1, 0, 0, 0],
-        [0, 1, 0, 0],
-        [0, 1, 1, 1],
-        [1, 0, 1, 1],
-        [1, 1, 0, 1],
-        [1, 1, 1, 0],
-        [0, 1, 2, 1],
-        [1, 0, 1, 2],
-        [2, 1, 0, 1],
-        [1, 2, 1, 0],
-        [0, 1, 0, 1],
-        [1, 0, 1, 0],
-    ];
-    let (Some(from), Some(to)) = (HEIGHTS.get(slope_a as usize), HEIGHTS.get(slope_b as usize))
-    else {
+    use vera20k_core::map::corner_heights::ramp_rises;
+    let (Some(from), Some(to)) = (ramp_rises(slope_a), ramp_rises(slope_b)) else {
         return false;
     };
     let (f, t) = if k + 1 == j {
@@ -100,7 +79,7 @@ pub(super) fn edge_matches(
     } else {
         ([0, 1], [3, 2])
     };
-    (0..2).all(|i| u16::from(za) + u16::from(from[f[i]]) == u16::from(zb) + u16::from(to[t[i]]))
+    (0..2).all(|i| i32::from(za) + from[f[i]] == i32::from(zb) + to[t[i]])
 }
 
 impl Grid {
@@ -610,7 +589,12 @@ impl Grid {
         choices.into_iter().max().map(|(_, _, p)| p)
     }
 
-    pub(super) fn report(&self, starts: &[Point], limits: &Limits) -> Result<Value> {
+    pub(super) fn report(
+        &self,
+        starts: &[Point],
+        limits: &Limits,
+        style: Option<&Surface>,
+    ) -> Result<Value> {
         let mut issues = Vec::new();
         let mut slots = Vec::new();
         let mut pairs = Vec::new();
@@ -786,7 +770,7 @@ impl Grid {
             }
             level = level.max(c.z);
         }
-        let (preview, header) = self.preview(starts, true)?;
+        let (preview, header) = self.preview(starts, true, style)?;
         let points = header
             .start_points
             .iter()
@@ -867,6 +851,7 @@ impl Grid {
         &self,
         starts: &[Point],
         markers: bool,
+        style: Option<&Surface>,
     ) -> Result<(PreviewImage, PreviewSourceBounds)> {
         let width = (2 * self.width) as u32;
         let height = (2 * self.height) as u32;
@@ -884,12 +869,17 @@ impl Grid {
                 rgba[index..index + 3].copy_from_slice(&rgb);
             }
         };
+        let palette = style.filter(|s| s.strength > 0 && s.geology_strength() != 0);
         for (i, &c) in self.cells.iter().enumerate() {
             if !c.inside {
                 continue;
             }
             let p = project(self.xy(i));
-            let rgb = self.color(c);
+            let rgb = if let Some(s) = palette {
+                self.shaded_color(i, c, s)
+            } else {
+                self.color(c)
+            };
             pixel(p.x - 1, p.y, rgb);
             pixel(p.x, p.y, rgb);
         }

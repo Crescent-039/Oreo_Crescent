@@ -12,6 +12,7 @@ pub mod bridge_deck;
 pub mod carve;
 pub mod carve_driver;
 pub(super) mod cliff_materialization;
+pub use cliff_materialization::materialize as materialize_cliffs;
 pub(super) mod cliff_variants;
 pub mod connector;
 pub mod green_spread;
