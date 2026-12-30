@@ -189,6 +189,26 @@ fn metadata_free_slot_keeps_alpha_and_compatibility_replay() {
 }
 
 #[test]
+fn indexed_normal_light_slot_keeps_neutral_packed_translucency() {
+    let (mut sim, rules, building, anim, atlas) = material_fixture("ORDINARY", "");
+    force_slot_translucency(&mut sim, anim);
+    let inherited = DrawState {
+        remap_row: 7,
+        ..DrawState::default()
+    };
+    let palette = PaletteLight::color_scheme([560, 800, 1200], 630);
+    let order = NativeDisplayOrder::from_world(&sim, None);
+    let planned = emit_with_material(&sim, &rules, building, &atlas, &order, palette, inherited);
+    assert_slot_replay(
+        planned,
+        anim,
+        1.0,
+        DrawState::from_native_selector(7, 4),
+        PaletteLight::color_scheme([1000; 3], 1000),
+    );
+}
+
+#[test]
 fn rgba_slot_with_palette_metadata_keeps_compatibility_replay() {
     let (mut sim, rules, building, anim, indexed_atlas) = material_fixture("ORDINARY", "");
     force_slot_translucency(&mut sim, anim);

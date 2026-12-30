@@ -419,8 +419,11 @@ fn retained_squid_light_follows_event_order_and_keeps_live_palette_colours() {
     );
     assert_eq!(
         normal[0].pieces[0].instance.palette_light,
-        crate::render::palette_light::PaletteLight::color_scheme([1750, 1500, 1250], 1000)
+        crate::render::palette_light::PaletteLight::color_scheme([1000; 3], 1000),
+        "UseNormalLight bypasses both the retained intensity and the live colour cast"
     );
+    assert_eq!(normal[0].pieces[0].instance.tint, [1.; 3]);
+    assert_eq!(normal[0].pieces[0].instance.draw_state.native_selector_bits(), 4);
     high.apply_events(
         sim.resolved_terrain().unwrap(),
         &[LightingEvent::Global {
