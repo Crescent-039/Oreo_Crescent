@@ -62,7 +62,7 @@ struct Frame {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct FilterUniforms {
-    custom: bool,
+    filter_frame: bool,
     speed: f32,
     extra_arg: f32,
     color: ColorAdjustment,
@@ -347,8 +347,8 @@ impl CustomFilter {
 }
 
 fn frame_layout(device: &wgpu::Device, custom: bool) -> wgpu::BindGroupLayout {
-    // Only external filters receive the climate buffer. All other pipelines
-    // keep their original layout including the native water and light passes.
+    // External filters and projected map sunlight share the filter layout.
+    // Water, bloom and the dedicated weather passes use the base layout.
     let entries = [
             wgpu::BindGroupLayoutEntry {
                 binding: 0,
@@ -937,10 +937,10 @@ impl Effects {
         }
         quad.params[2..].copy_from_slice(&times);
         let uniforms = FilterUniforms {
-            custom: true,
             speed,
             extra_arg: parameters.get(6).map_or(0.0, |parameter| parameter.value),
             color: filter.options.color_adjustment(),
+            ..Default::default()
         };
         let groups = (water.unwrap_or_else(|| self.water_mask.dry()), batch.camera_bind_group());
         self.encode(
@@ -1109,7 +1109,12 @@ impl Effects {
         let device = gpu.device();
         let snapshot = custom_groups.and_then(|groups| groups.3);
         let scratch = snapshot.cloned().unwrap_or_else(|| self.scratch(device, target));
-        let uniforms = custom_groups.map_or_else(FilterUniforms::default, |groups| groups.2);
+        // The pipeline selects the frame layout even when no custom preset
+        // is active. Map sunlight also needs binding 3 (a neutral field without weather).
+        let uniforms = FilterUniforms {
+            filter_frame: matches!(stage, Stage::Custom | Stage::Sunlight),
+            ..custom_groups.map_or_else(FilterUniforms::default, |groups| groups.2)
+        };
         let group = self.frame_group(device, &scratch, viewport, camera, seconds, false, uniforms);
         let laser_quads;
         let quads = if matches!(stage, Stage::Laser) {
@@ -1226,8 +1231,8 @@ impl Effects {
         ];
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ReShade"),
-            layout: if uniforms.custom { &self.filter_frame } else { &self.layout },
-            entries: &entries[..if uniforms.custom { 4 } else { 3 }],
+            layout: if uniforms.filter_frame { &self.filter_frame } else { &self.layout },
+            entries: &entries[..if uniforms.filter_frame { 4 } else { 3 }],
         })
     }
 }
@@ -1367,6 +1372,61 @@ pub(crate) fn custom_quad(viewport: [u32; 4]) -> Quad {
 #[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::{CustomFilter, RenderPreset, block_on, filter_path, pipeline_parts, shader_source, wgsl_files};
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    #[ignore = "requires a wgpu adapter and the packaged building depth textures"]
+    fn map_sunlight_submits_its_first_frame_without_a_filter_preset() {
+        use super::{BatchRenderer, Effects, GpuContext};
+        let gpu = GpuContext::new_offscreen((80, 64), wgpu::Backends::PRIMARY).unwrap();
+        let device = gpu.device();
+        let batch = BatchRenderer::new(&gpu);
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut fx = Effects::for_story(&gpu, &batch, Some(root)).unwrap();
+        let sun = [0.6, -0.4, 0.8, 1.0];
+        fx.prepare_sun(&gpu, Some(sun));
+        assert_eq!(fx.map_sun(), Some(sun));
+        let make = |format, usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Map sunlight regression"),
+                size: wgpu::Extent3d {
+                    width: 80,
+                    height: 64,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
+                view_formats: &[],
+            })
+        };
+        let scene = make(gpu.surface_format(), wgpu::TextureUsages::COPY_SRC);
+        let depth = make(
+            wgpu::TextureFormat::Depth32Float,
+            wgpu::TextureUsages::empty(),
+        );
+        let water = fx.water_mask.dry().clone();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        // Creating the shader alone cannot catch an incompatible group on draw.
+        fx.encode_battlefield(
+            &gpu,
+            &mut encoder,
+            &scene,
+            [0, 0, 80, 64],
+            Some(&water),
+            0.,
+            None,
+            &[],
+            &batch,
+            &depth.create_view(&Default::default()),
+            &[],
+            None,
+        );
+        gpu.queue().submit([encoder.finish()]);
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    }
 
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[test]
