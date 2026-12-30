@@ -122,9 +122,12 @@ fn alternate_voxel_models_keep_the_first_drawers_raster_style() {
         assert_eq!((second.entry, second.source), (first.entry, first.source));
         // The selected model's native cache is shared by actual types. Its
         // existing image keeps the first miss's style even for another drawer.
+        let shared = draw(&mut images, VoxelDrawer::of(Some(&rules), selected));
+        assert_eq!(shared, second, "{selected}: the shared entry is also a hit");
+        assert_eq!(images.hit(&image).unwrap().depth_tested, depth_tested);
         assert_eq!(
-            draw(&mut images, VoxelDrawer::of(Some(&rules), selected)),
-            first
+            pose_cache.borrow().texels(shared.entry),
+            expected.palette_indices
         );
     }
 }
