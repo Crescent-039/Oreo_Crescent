@@ -119,19 +119,21 @@ impl Apply<'_, '_> {
             return;
         };
         let relative = offset(shot.position(), pos);
+        let expires = self.sim.session.binary_frame().saturating_add(e.args[4] as u32);
         self.sim.ext_modules.kratos_mut().intercepts.insert(
             id,
             Pursuit {
                 order: c,
                 relative,
                 round,
-                expires: c.frame.saturating_add(e.args[4] as u32),
+                expires,
             },
         );
     }
 
     pub(super) fn guide_intercepts(&mut self) {
         let locks = std::mem::take(&mut self.sim.ext_modules.kratos_mut().intercepts);
+        let frame = self.sim.session.binary_frame();
         for (id, mut lock) in locks {
             let c = lock.order;
             let round = lock.round;
@@ -142,8 +144,7 @@ impl Apply<'_, '_> {
                 continue;
             }
             let Some(target) = self.sim.projectiles.get(id).filter(|_| {
-                !self.sim.object_is_pending_delete(id)
-                    && self.sim.session.binary_frame() < lock.expires
+                !self.sim.object_is_pending_delete(id) && frame <= lock.expires
             }) else {
                 self.remove(c, round, true);
                 continue;
@@ -165,6 +166,9 @@ impl Apply<'_, '_> {
             if contact(previous, current, e.args[3]) {
                 self.remove(c, round, true);
                 self.resolve_intercept(c, e, id);
+            } else if frame == lock.expires {
+                // Even FlightLimit=1 includes the first segment after launch.
+                self.remove(c, round, true);
             } else {
                 let (rx, ry) = cell(q);
                 self.sim

@@ -7,7 +7,7 @@ const H: u32 = 64;
 const LIMIT: usize = 128;
 
 pub(super) struct Atlas {
-    layers: BTreeMap<u16, u32>,
+    layers: BTreeMap<u64, u32>,
     pub group: wgpu::BindGroup,
 }
 
@@ -34,7 +34,7 @@ fn decode(path: &Path) -> Option<Vec<u8>> {
     )
 }
 
-fn files_in(files: &ShaderFiles) -> BTreeMap<u16, PathBuf> {
+fn files_in(files: &ShaderFiles) -> BTreeMap<u64, PathBuf> {
     let mut paths = BTreeMap::new();
     for root in &files.roots {
         let Ok(entries) = std::fs::read_dir(root.join("Core/Lasers")) else {
@@ -129,19 +129,14 @@ impl Atlas {
         });
         (Self { layers, group }, layout)
     }
-    pub fn resolve(&self, q: &mut Quad, zoom: f32) {
-        let [_, _, ids, attr] = q.params;
-        let ids = ids.to_bits();
-        let attr = attr.to_bits();
+    pub fn resolve(&self, q: &mut Quad, m: LaserMaterial, zoom: f32) {
         let lookup = |k| self.layers.get(&k).copied().unwrap_or(0);
-        let image = lookup(ids as u16);
-        let distortion = lookup((ids >> 16) as u16);
-        q.params[2] = 0.;
-        q.params[3] = 0.;
+        let image = lookup(m.image);
+        let distortion = lookup(m.distortion);
         if image | distortion == 0 {
             return;
         }
-        let width = attr & 1023;
+        let width = m.width;
         if width != 0 {
             let r = width as f32 * 0.5 * zoom;
             let delta = r - q.params[0];
@@ -151,24 +146,10 @@ impl Atlas {
             q.bounds[2] += 2. * delta;
             q.bounds[3] += 2. * delta;
         }
-        q.params[2] = (image | (distortion << 8) | ((attr >> 29) << 16)) as f32;
-        q.params[3] = (((attr >> 10) & 524287) as f32 - 262144.) / 1000.;
+        let flags = u32::from(m.tile) | (u32::from(m.fade) << 1) | (u32::from(m.nearest) << 2);
+        q.params[2] = (image | (distortion << 8) | (flags << 16)) as f32;
+        q.params[3] = m.speed_milli as f32 / 1000.;
     }
-}
-
-// The two spare CPU lanes are opaque until resolve, before upload.
-pub(super) fn assign(q: &mut Quad, m: LaserMaterial) {
-    if m.image | m.distortion == 0 {
-        return;
-    }
-    q.params[2] = f32::from_bits(u32::from(m.image) | (u32::from(m.distortion) << 16));
-    q.params[3] = f32::from_bits(
-        u32::from(m.width)
-            | (((m.speed_milli + 262144) as u32) << 10)
-            | (u32::from(m.tile) << 29)
-            | (u32::from(m.fade) << 30)
-            | (u32::from(m.nearest) << 31),
-    );
 }
 
 #[cfg(all(test, tests_render_a_r))]
@@ -202,7 +183,7 @@ mod tests {
         )
         .unwrap();
         image::RgbaImage::from_pixel(8, 2, image::Rgba([255, 0, 0, 255]))
-            .save(folder.join("test.png"))
+            .save(folder.join("beam283.png"))
             .unwrap();
         let gpu = GpuContext::new_offscreen((80, 64), wgpu::Backends::PRIMARY).unwrap();
         let device = gpu.device();
@@ -216,29 +197,30 @@ mod tests {
             bounds: [4., 26., 72., 12.],
             params: [6., 1., 0., 0.],
         };
+        // These filenames collided with the former 16-bit material key.
         let mut missing = q;
-        assign(
+        atlas.resolve(
             &mut missing,
             LaserMaterial {
-                image: LaserMaterial::key("missing"),
+                image: LaserMaterial::key("beam389.png"),
                 width: 80,
                 ..Default::default()
             },
+            1.,
         );
-        atlas.resolve(&mut missing, 1.);
         assert_eq!(missing.params, q.params);
-        assign(
+        atlas.resolve(
             &mut q,
             LaserMaterial {
-                image: LaserMaterial::key("Test.PNG"),
+                image: LaserMaterial::key("Beam283.PNG"),
                 width: 40,
                 speed_milli: -12000,
                 tile: true,
                 ..Default::default()
             },
+            1.,
         );
-        let mut bound = q;
-        atlas.resolve(&mut bound, 1.);
+        let bound = q;
         assert_eq!(bound.params[0], 20.);
         assert_eq!(bound.params[3], -12.);
         assert!(bound.params[2] > 65536.);

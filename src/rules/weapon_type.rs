@@ -26,8 +26,8 @@ use crate::rules::phobos_shields::AffectedHouse;
 /// the renderer. The simulation never opens an asset or stores its path.
 #[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
 pub struct LaserMaterial {
-    pub image: u16,
-    pub distortion: u16,
+    pub image: u64,
+    pub distortion: u64,
     pub width: u16,
     pub speed_milli: i32,
     pub tile: bool,
@@ -36,14 +36,14 @@ pub struct LaserMaterial {
 }
 
 impl LaserMaterial {
-    pub fn key(name: &str) -> u16 {
+    pub fn key(name: &str) -> u64 {
         if name.is_empty() {
             return 0;
         }
-        let h = name.bytes().fold(2166136261u32, |h, b| {
-            (h ^ u32::from(b.to_ascii_lowercase())).wrapping_mul(16777619)
+        let h = name.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ u64::from(b.to_ascii_lowercase())).wrapping_mul(0x100000001b3)
         });
-        ((h as u16) ^ ((h >> 16) as u16)).max(1)
+        h.max(1)
     }
     fn read(section: &IniSection) -> Self {
         let key = |name| section.read_name(name, 256).map_or(0, Self::key);

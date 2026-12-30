@@ -1166,14 +1166,14 @@ pub(crate) fn render_game(
     }
     let mask_for = |to| crate::render::impact::nearest(&masks, to);
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-    let reshade_lasers = if state
+    let reshade_lasers = if let Some(effects) = state
         .renderer
         .reshade
         .as_ref()
-        .is_some_and(|effects| effects.enabled(crate::render::reshade::Stage::Laser))
+        .filter(|effects| effects.enabled(crate::render::reshade::Stage::Laser))
     {
         laser_draws()
-            .filter_map(|draw| crate::render::reshade::visible_laser_quad(draw, world_camera, mask_for(draw.to)))
+            .filter_map(|draw| crate::render::reshade::visible_laser_quad(effects, draw, world_camera, mask_for(draw.to)))
             .take(64)
             .collect::<Vec<_>>()
     } else {

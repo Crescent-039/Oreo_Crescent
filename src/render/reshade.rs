@@ -1140,9 +1140,6 @@ impl Effects {
         let quads = if matches!(stage, Stage::Laser) {
             laser_quads = quads.iter().map(|quad| {
                 let mut quad = *quad;
-                if let Some(atlas) = &self.laser_atlas {
-                    atlas.resolve(&mut quad, camera.zoom);
-                }
                 quad.params[1] *= self.tuning.laser;
                 quad
             }).collect::<Vec<_>>();
@@ -1336,12 +1333,15 @@ pub(super) fn pixel_corner(position: f32, camera: f32, zoom: f32) -> f32 {
 }
 
 pub(crate) fn visible_laser_quad(
+    effects: &Effects,
     draw: LaserDraw,
     camera: CameraUniform,
     mask: Option<&super::impact::ImpactMask>,
 ) -> Option<Quad> {
     let mut quad = laser_quad(draw, camera)?;
-    laser_material::assign(&mut quad, draw.material);
+    if let Some(atlas) = &effects.laser_atlas {
+        atlas.resolve(&mut quad, draw.material, camera.zoom);
+    }
     if let Some(mask) = mask {
         quad.params[1] *= mask.trim(&mut quad.args, camera.zoom);
     }

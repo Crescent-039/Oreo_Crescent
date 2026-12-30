@@ -677,9 +677,8 @@ FireSuperWeapon.ToTarget=no\n",
     );
 }
 
-#[test]
-fn kratos_native_pursuit_requires_contact() {
-    let Some(mut t) = patched(
+fn one_frame_counter() -> Option<(Scene, u64, u64)> {
+    let mut t = patched(
         "[KBindings]
 AttachEffectTypes=Defence
 [Defence]
@@ -688,6 +687,8 @@ AntiMissile.Range=8
 AntiMissile.ScanAll=yes
 AntiMissile.InterceptWeapon=CounterRound
 AntiMissile.ContactRadius=32
+AntiMissile.FlightLimit=1
+AntiMissile.Rate=12
 [CounterRound]
 Damage=0
 Range=10
@@ -698,9 +699,7 @@ Warhead=AP
 ",
         // Retail processing reaches weapons via a registered techno slot.
         &[("[HTNK]", "DeathWeapon=CounterRound")],
-    ) else {
-        return;
-    };
+    )?;
     let weapon = t.rules().weapon("CounterRound").expect("registered counter");
     assert_eq!(weapon.damage, 0);
     assert!(t.rules().projectile("AAHeatSeeker").is_some());
@@ -713,6 +712,23 @@ Warhead=AP
     assert!(t.bullets().contains(&lock.round));
     assert!(t.bullets().contains(&id));
     let round = lock.round;
+    let frame = t.sim().session.binary_frame();
+    t.world.runtime.simulation.session.set_binary_frame_for_test(frame + 1);
+    Some((t, id, round))
+}
+
+#[test]
+fn kratos_native_counter_expires_after_last_missed_segment() {
+    let Some((mut t, id, round)) = one_frame_counter() else { return };
+    t.phase();
+    assert!(t.bullets().contains(&id));
+    assert!(!t.bullets().contains(&round));
+    assert!(t.sim().ext_modules.kratos().intercepts.is_empty());
+}
+
+#[test]
+fn kratos_native_pursuit_requires_contact() {
+    let Some((mut t, id, round)) = one_frame_counter() else { return };
     let data = crate::sim::snapshot::GameSnapshot::save(t.sim(), 0, 0, "intercept", 0);
     let restored = crate::sim::snapshot::GameSnapshot::load(&data)
         .unwrap()
