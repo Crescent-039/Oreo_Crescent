@@ -77,6 +77,9 @@ pub(crate) const FX_TERRAIN_WATER_EDGES_SHIFT: u32 = 9;
 pub(crate) const FX_TERRAIN_WATER_EDGES: u32 = 15 << FX_TERRAIN_WATER_EDGES_SHIFT;
 /// TMP has a varying RGB field in its four auxiliary instance lanes.
 pub(crate) const FX_TERRAIN_LIGHT: u32 = 1 << 13;
+/// A mobile body with a Chronosphere material. Its upper 16 bits are
+/// instance data (12-bit phase and a 4-bit noise seed), never TMP elevation.
+pub(crate) const FX_CHRONO_PHASE: u32 = 1 << 14;
 /// The TMP cell's signed elevation, biased by 128 for the terrain mask.
 pub(crate) const FX_TERRAIN_ELEVATION_SHIFT: u32 = 16;
 
@@ -165,7 +168,8 @@ pub struct DrawDecision {
 /// `remap_row` is the palette-ramp selection. `fx_params.x` is the final alpha
 /// multiplier selected by the native translucency bits; `fx_params.y` preserves
 /// those selector bits for diagnostics; `fx_params.z` is the flat shadow Z
-/// adjustment for a wide building body (otherwise unused);
+/// adjustment for a wide building body or the shared X anchor of a mobile
+/// body with `FX_CHRONO_PHASE` (otherwise unused);
 /// for voxel unit bodies (`Z_GRADIENT_VOXEL_VIEW_CLIP_FLAG`, split or not)
 /// and raw SHP frames (`Z_GRADIENT_RAW_FRAME_FLAG`), `fx_params.w` carries
 /// the tactical scissor height in world pixels (zero means full viewport);
@@ -289,6 +293,18 @@ impl DrawState {
         observer: ObserverDrawContext,
     ) -> DrawDecision {
         Self::entity_decision(entity, current_frame, remap_row, observer, true)
+    }
+
+    /// Replace just the native 50% teleport overlay when the presentation
+    /// owns a continuous phase. Re-evaluate the other selectors, since a
+    /// cloak/disguise can set exactly the same bit as the warp.
+    pub(crate) fn for_chrono_phase(
+        entity: &impl crate::render::snapshot::SnapshotObject,
+        current_frame: u32,
+        remap_row: u32,
+        observer: ObserverDrawContext,
+    ) -> DrawDecision {
+        Self::entity_decision(entity, current_frame, remap_row, observer, false)
     }
 
     /// A building's material for its slot anims: [`Self::for_entity`]
@@ -632,6 +648,17 @@ mod tests {
         .state;
         assert_eq!(state.fx_flags, FX_WARP);
         assert_eq!(state.fx_params[0], 0.5);
+        let phase = DrawState::for_chrono_phase(
+            &ObjectRecord::of_test(&entity),
+            45,
+            3,
+            ObserverDrawContext::default(),
+        );
+        assert!(phase.visible);
+        assert_eq!(phase.state.fx_flags, 0);
+        assert_eq!(phase.state.remap_row, 3);
+        assert_eq!(phase.state.fx_params[0], 1.0);
+        assert_eq!(phase.state.native_selector_bits(), 0);
     }
 
 }

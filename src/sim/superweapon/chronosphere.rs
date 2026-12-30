@@ -193,6 +193,14 @@ fn create_chrono_anim(
     [x, y, z]: [i32; 3],
 ) {
     Simulation::release_super_anim(&mut *substrate, &mut *super_weapons, owner, sw_type);
+    if rules.general.chrono_fold {
+        sounds.emit(SimSoundEvent::ChronoFold {
+            owner,
+            source: [x, y, z.wrapping_sub(CHRONO_ANIM_Z_LIFT)],
+            destination: None,
+        });
+        return;
+    }
     let coords = [x, y, z.wrapping_add(CHRONO_ANIM_Z_LIFT)];
     let anim = super::spawn_super_anim(
         object_placement_scope_depth,
@@ -351,54 +359,62 @@ pub(super) fn launch_warp(
     let [dx, dy, dz] = deck_coords(sim.map.resolved_terrain.as_ref(), target);
     let [sx, sy, sz] = deck_coords(sim.map.resolved_terrain.as_ref(), source);
     Simulation::release_super_anim(&mut sim.substrate, &mut sim.super_weapons, owner, sw_type);
-    super::spawn_super_anim(
-        sim.object_placement_scope_depth(),
-        &mut sim.substrate,
-        &mut sim.interner,
-        &mut sim.terrain_objects,
-        &sim.ore_growth_config,
-        &mut sim.ore_growth_state,
-        &sim.session,
-        &mut sim.scenario_rng,
-        &mut sim.native_unique_ids,
-        &mut sim.lifecycle_test_events,
-        &mut sim.sound_events,
-        &mut sim.projectiles,
-        &mut sim.waves,
-        &mut sim.map.resolved_terrain,
-        &sim.map.shared_cell_dummy,
-        &mut sim.map.overlay_grid,
-        &mut sim.map.smudge_grid,
-        &mut sim.dirty_cells,
-        &mut sim.alpha_shapes,
-        rules,
-        &rules.general.chrono_blast_dest_anim,
-        [dx, dy, dz.wrapping_add(CHRONO_ANIM_Z_LIFT)],
-    );
-    super::spawn_super_anim(
-        sim.object_placement_scope_depth(),
-        &mut sim.substrate,
-        &mut sim.interner,
-        &mut sim.terrain_objects,
-        &sim.ore_growth_config,
-        &mut sim.ore_growth_state,
-        &sim.session,
-        &mut sim.scenario_rng,
-        &mut sim.native_unique_ids,
-        &mut sim.lifecycle_test_events,
-        &mut sim.sound_events,
-        &mut sim.projectiles,
-        &mut sim.waves,
-        &mut sim.map.resolved_terrain,
-        &sim.map.shared_cell_dummy,
-        &mut sim.map.overlay_grid,
-        &mut sim.map.smudge_grid,
-        &mut sim.dirty_cells,
-        &mut sim.alpha_shapes,
-        rules,
-        &rules.general.chrono_blast_anim,
-        [sx, sy, sz.wrapping_add(CHRONO_ANIM_Z_LIFT)],
-    );
+    if rules.general.chrono_fold {
+        sim.sound_events.emit(SimSoundEvent::ChronoFold {
+            owner,
+            source: [sx, sy, sz],
+            destination: Some([dx, dy, dz]),
+        });
+    } else {
+        super::spawn_super_anim(
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &mut sim.terrain_objects,
+            &sim.ore_growth_config,
+            &mut sim.ore_growth_state,
+            &sim.session,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &mut sim.projectiles,
+            &mut sim.waves,
+            &mut sim.map.resolved_terrain,
+            &sim.map.shared_cell_dummy,
+            &mut sim.map.overlay_grid,
+            &mut sim.map.smudge_grid,
+            &mut sim.dirty_cells,
+            &mut sim.alpha_shapes,
+            rules,
+            &rules.general.chrono_blast_dest_anim,
+            [dx, dy, dz.wrapping_add(CHRONO_ANIM_Z_LIFT)],
+        );
+        super::spawn_super_anim(
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &mut sim.terrain_objects,
+            &sim.ore_growth_config,
+            &mut sim.ore_growth_state,
+            &sim.session,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &mut sim.projectiles,
+            &mut sim.waves,
+            &mut sim.map.resolved_terrain,
+            &sim.map.shared_cell_dummy,
+            &mut sim.map.overlay_grid,
+            &mut sim.map.smudge_grid,
+            &mut sim.dirty_cells,
+            &mut sim.alpha_shapes,
+            rules,
+            &rules.general.chrono_blast_anim,
+            [sx, sy, sz.wrapping_add(CHRONO_ANIM_Z_LIFT)],
+        );
+    }
     let blocks = native_cells_3x3(source.0, source.1).zip(native_cells_3x3(target.0, target.1));
     for ((x, y), destination_cell) in blocks {
         let Some(((rx, ry), layer)) = selected_cell_list(
@@ -771,10 +787,13 @@ fn arm_chrono_warp(
     else {
         return;
     };
-    runtime.arm_chrono(crate::sim::movement::teleport_movement::ChronoWarp::new(
-        destination,
-        frame,
-    ));
+    runtime.arm_chrono(
+        crate::sim::movement::teleport_movement::ChronoWarp::from_sphere(
+            destination,
+            frame,
+            rules.general.chrono_fold,
+        ),
+    );
     crate::sim::radio::broadcast_object_message(
         &mut sim.substrate,
         &sim.interner,
@@ -847,6 +866,15 @@ pub(super) fn ares_launch_source(
     }
     if let Some(instance) = super_weapons.instance_mut(&owner, &sw_type) {
         instance.chrono_cell = cell;
+    }
+    if rules.general.chrono_fold {
+        Simulation::release_super_anim(substrate, super_weapons, owner, sw_type);
+        sounds.emit(SimSoundEvent::ChronoFold {
+            owner,
+            source: deck_coords(resolved_terrain.as_ref(), cell),
+            destination: None,
+        });
+        return;
     }
     let presentation = &sw.presentation;
     let animation = match &presentation.animation {
@@ -1002,48 +1030,56 @@ pub(super) fn ares_launch_warp(
         }
     }
     Simulation::release_super_anim(&mut sim.substrate, &mut sim.super_weapons, owner, sw_type);
-    let height = source_sw.presentation.height;
-    let blasts = [
-        (
-            chrono.blast_src.as_ref(),
-            &rules.general.chrono_blast_anim,
-            source,
-        ),
-        (
-            chrono.blast_dest.as_ref(),
-            &rules.general.chrono_blast_dest_anim,
-            target,
-        ),
-    ];
-    for (custom, fallback, cell) in blasts {
-        let Some(animation) = custom.map_or(Some(fallback.as_str()), Option::as_deref) else {
-            continue;
-        };
-        let [x, y, z] = deck_coords(sim.map.resolved_terrain.as_ref(), cell);
-        super::spawn_super_anim(
-            sim.object_placement_scope_depth(),
-            &mut sim.substrate,
-            &mut sim.interner,
-            &mut sim.terrain_objects,
-            &sim.ore_growth_config,
-            &mut sim.ore_growth_state,
-            &sim.session,
-            &mut sim.scenario_rng,
-            &mut sim.native_unique_ids,
-            &mut sim.lifecycle_test_events,
-            &mut sim.sound_events,
-            &mut sim.projectiles,
-            &mut sim.waves,
-            &mut sim.map.resolved_terrain,
-            &sim.map.shared_cell_dummy,
-            &mut sim.map.overlay_grid,
-            &mut sim.map.smudge_grid,
-            &mut sim.dirty_cells,
-            &mut sim.alpha_shapes,
-            rules,
-            animation,
-            [x, y, z.wrapping_add(height)],
-        );
+    if rules.general.chrono_fold {
+        sim.sound_events.emit(SimSoundEvent::ChronoFold {
+            owner,
+            source: deck_coords(sim.map.resolved_terrain.as_ref(), source),
+            destination: Some(deck_coords(sim.map.resolved_terrain.as_ref(), target)),
+        });
+    } else {
+        let height = source_sw.presentation.height;
+        let blasts = [
+            (
+                chrono.blast_src.as_ref(),
+                &rules.general.chrono_blast_anim,
+                source,
+            ),
+            (
+                chrono.blast_dest.as_ref(),
+                &rules.general.chrono_blast_dest_anim,
+                target,
+            ),
+        ];
+        for (custom, fallback, cell) in blasts {
+            let Some(animation) = custom.map_or(Some(fallback.as_str()), Option::as_deref) else {
+                continue;
+            };
+            let [x, y, z] = deck_coords(sim.map.resolved_terrain.as_ref(), cell);
+            super::spawn_super_anim(
+                sim.object_placement_scope_depth(),
+                &mut sim.substrate,
+                &mut sim.interner,
+                &mut sim.terrain_objects,
+                &sim.ore_growth_config,
+                &mut sim.ore_growth_state,
+                &sim.session,
+                &mut sim.scenario_rng,
+                &mut sim.native_unique_ids,
+                &mut sim.lifecycle_test_events,
+                &mut sim.sound_events,
+                &mut sim.projectiles,
+                &mut sim.waves,
+                &mut sim.map.resolved_terrain,
+                &sim.map.shared_cell_dummy,
+                &mut sim.map.overlay_grid,
+                &mut sim.map.smudge_grid,
+                &mut sim.dirty_cells,
+                &mut sim.alpha_shapes,
+                rules,
+                animation,
+                [x, y, z.wrapping_add(height)],
+            );
+        }
     }
     let warp = AresChronoWarp {
         owner,
@@ -1840,10 +1876,13 @@ fn ares_arm_chrono_warp(
     else {
         return;
     };
-    runtime.arm_chrono(crate::sim::movement::teleport_movement::ChronoWarp::new(
-        destination,
-        frame,
-    ));
+    runtime.arm_chrono(
+        crate::sim::movement::teleport_movement::ChronoWarp::from_sphere(
+            destination,
+            frame,
+            rules.general.chrono_fold,
+        ),
+    );
     crate::sim::radio::broadcast_object_message(
         &mut sim.substrate,
         &sim.interner,
