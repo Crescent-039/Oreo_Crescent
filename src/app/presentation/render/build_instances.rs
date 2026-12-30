@@ -397,8 +397,10 @@ pub(super) fn build_world_instances(
     };
     let mut planned_objects = super::draw_plan_lowering::PlannedObjects::default();
     planned_objects.collect_shatter_poses = breakup;
-    planned_objects.collect_glb_poses = config.game_config().is_none_or(|c| c.graphics.glb_breakup);
-    planned_objects.collect_visual_owners = visual.is_some();
+    let breakup_glb = config.game_config().is_none_or(|c| c.graphics.glb_breakup);
+    planned_objects.collect_glb_poses = breakup_glb || match_state.match_presentation.battle_fx.tracks_models();
+    planned_objects.collect_visual_owners =
+        visual.is_some() || match_state.match_presentation.battle_fx.tracks_owners();
     let mut bodies = Vec::new();
     instances::build_overlay_instances(
         config,
@@ -1011,6 +1013,20 @@ pub(super) fn build_world_instances(
             });
         }
     }
+    {
+        let p = &mut match_state.match_presentation;
+        let tactical = renderer.frame_to_composition(&frontend.screen, tactical_rect);
+        p.battle_fx.plan_world(renderer, tactical, &p.unit_motion, &planned_objects.glb_poses);
+    }
+    // Keep animation objects, sound, damage, triggers and expiry in
+    // simulation. Only skip a matched standalone drawing on this client.
+    let replaced = match_state.match_presentation.battle_fx.replacements();
+    if !replaced.is_empty() && let Some(frame) = match_state.sim_runtime.frame() {
+        planned_objects.retain(|parent| {
+            let id = parent.parent.id;
+            !replaced.contains(&id) || frame.object(id).is_some() || frame.anim_coord(id).is_none()
+        });
+    }
     // Native +99 is set before a Building's body opportunity, independently
     // of successful pixels. Empty body frames still have a retained parent.
     let building_body_opportunities = planned_objects
@@ -1182,7 +1198,7 @@ pub(super) fn build_world_instances(
         );
     }
     let mut wreck_motes = Vec::new();
-    if planned_objects.collect_glb_poses
+    if breakup_glb
         && let Some(rt) = match_state.sim_runtime.presentation()
         && let Some(frame) = match_state.sim_runtime.frame()
         && rt.resources.rules.declares_models()

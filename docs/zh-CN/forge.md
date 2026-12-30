@@ -7,6 +7,7 @@ Oreo Forge 是独立工坊里的一组本地开发接口。一个进程绑定一
 | 要做的事 | 从这里开始 |
 | --- | --- |
 | 找到版本、运行测试、查看截图与交接记录 | [工作台](forge-workbench.md) |
+| 制作战场特效、超武演出、WGSL 材质与目标挂件 | [BattleFX 与 MCP](forge-battle-fx.md) |
 | 验证玩家是否能从实际按钮或快捷键释放技能 | [玩家输入与状态验收](forge-acceptance.md) |
 | 在战争迷雾下建造、指挥与打完整局 | [玩家视角模拟](forge-player.md) |
 | 按稳定标识改参数、查引用与受影响测试 | [内容索引](forge-catalog.md) |

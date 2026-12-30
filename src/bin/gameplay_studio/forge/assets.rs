@@ -8,6 +8,7 @@ use recipe::{Book, Recipe, ext};
 mod cache;
 mod formats;
 mod recipe;
+pub(super) mod sheets;
 #[cfg(test)]
 mod tests;
 mod verify;

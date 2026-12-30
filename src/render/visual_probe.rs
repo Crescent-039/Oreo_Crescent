@@ -164,74 +164,193 @@ pub(crate) fn ownership(
     pieces: &[Piece<'_>],
     foliage: Option<&Foliage>,
 ) -> [wgpu::Texture; 3] {
-    let mut slots = vec![wgpu::BindGroupLayoutEntry {
-        binding: 0,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
-            has_dynamic_offset: true,
-            min_binding_size: wgpu::BufferSize::new(16),
-        },
-        count: None,
-    }];
-    if foliage.is_some() {
-        slots.push(Foliage::surface_layout());
-    }
-    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("Studio owner key"),
-        entries: &slots,
-    });
-    let n = pieces.iter().map(|p| p.owner).max().unwrap_or(0);
-    let stride = device.limits().min_uniform_buffer_offset_alignment.max(16);
-    let variants = 1 + u32::from(foliage.is_some());
-    let mut keys = vec![0u32; ((n + 1) * variants * (stride / 4)) as usize];
-    for id in 1..=n {
-        for flag in 0..variants {
-            let i = ((id * variants + flag) * (stride / 4)) as usize;
-            keys[i] = id;
-            keys[i + 1] = flag;
-        }
-    }
-    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("Studio owner keys"),
-        contents: bytemuck::cast_slice(&keys),
-        usage: wgpu::BufferUsages::UNIFORM,
-    });
-    let mut entries = vec![wgpu::BindGroupEntry {
-        binding: 0,
-        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-            buffer: &buffer,
-            offset: 0,
-            size: wgpu::BufferSize::new(16),
-        }),
-    }];
-    if let Some(canopy) = foliage {
-        entries.push(wgpu::BindGroupEntry {
-            binding: 1,
-            resource: wgpu::BindingResource::TextureView(&canopy.surface),
-        });
-    }
-    let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("Studio sprite owner index"),
-        layout: &layout,
-        entries: &entries,
-    });
-    let sets = [false, true].map(|voxel| {
-        pieces
-            .iter()
-            .any(|p| p.voxel == voxel)
-            .then(|| ids(device, batch, &layout, voxel, foliage.is_some()))
-    });
-    let [x, y, w, h] = viewport;
-    // Repeating the non-shadow pass for bodies alone lets the caller
-    // distinguish the animation in front from the unit it covers. The
-    // display's depth test stays in effect in all three passes.
-    [(false, false), (false, true), (true, false)].map(|(shadow, body_only)| {
+    let mut mask = Coverage::default();
+    let backend = mask.prepare(device, batch, pieces, foliage.is_some());
+    // Repeating the non-shadow pass for bodies alone distinguishes the
+    // animation in front from the unit it covers.
+    [(false, false), (false, true), (true, false)].map(|kind| {
         let out = target(device, depth.texture().size(), wgpu::TextureFormat::R32Uint);
         let view = out.create_view(&Default::default());
+        backend.render(
+            device, encoder, batch, depth, viewport, pieces, foliage, &view, kind,
+        );
+        out
+    })
+}
+
+struct Backend {
+    device: wgpu::Device,
+    layout: wgpu::BindGroupLayout,
+    buffer: wgpu::Buffer,
+    sets: [Option<[wgpu::RenderPipeline; 3]>; 2],
+    stride: u32,
+    variants: u32,
+    capacity: u32,
+}
+
+#[derive(Default)]
+pub(crate) struct Coverage {
+    backend: Option<Backend>,
+    view: Option<wgpu::TextureView>,
+}
+impl Coverage {
+    fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        batch: &BatchRenderer,
+        pieces: &[Piece<'_>],
+        forest: bool,
+    ) -> &Backend {
+        let n = pieces.iter().map(|p| p.owner).max().unwrap_or(0);
+        if self.backend.as_ref().is_none_or(|a| {
+            &a.device != device || a.variants != 1 + u32::from(forest) || a.capacity < n
+        }) {
+            self.backend = Some(Backend::new(device, forest, n.max(32).next_power_of_two()));
+            self.view = None;
+        }
+        let b = self.backend.as_mut().unwrap();
+        for voxel in [false, true] {
+            if pieces.iter().any(|p| p.voxel == voxel) {
+                b.sets[usize::from(voxel)]
+                    .get_or_insert_with(|| ids(device, batch, &b.layout, voxel, forest));
+            }
+        }
+        b
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        batch: &BatchRenderer,
+        depth: &wgpu::TextureView,
+        viewport: [u32; 4],
+        pieces: &[Piece<'_>],
+        foliage: Option<&Foliage>,
+    ) -> wgpu::TextureView {
+        self.prepare(device, batch, pieces, foliage.is_some());
+        let size = depth.texture().size();
+        if self
+            .view
+            .as_ref()
+            .is_none_or(|v| v.texture().size() != size)
+        {
+            self.view = Some(
+                device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some("BattleFX visible coverage"),
+                        size,
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::R32Uint,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    })
+                    .create_view(&Default::default()),
+            );
+        }
+        let view = self.view.as_ref().unwrap();
+        self.backend.as_ref().unwrap().render(
+            device,
+            encoder,
+            batch,
+            depth,
+            viewport,
+            pieces,
+            foliage,
+            view,
+            (false, false),
+        );
+        view.clone()
+    }
+}
+
+impl Backend {
+    fn new(device: &wgpu::Device, forest: bool, n: u32) -> Self {
+        let mut slots = vec![wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: wgpu::BufferSize::new(16),
+            },
+            count: None,
+        }];
+        if forest {
+            slots.push(Foliage::surface_layout());
+        }
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Studio owner key"),
+            entries: &slots,
+        });
+
+        let stride = device.limits().min_uniform_buffer_offset_alignment.max(16);
+        let variants = 1 + u32::from(forest);
+        let mut keys = vec![0u32; ((n + 1) * variants * (stride / 4)) as usize];
+        for id in 1..=n {
+            for flag in 0..variants {
+                let i = ((id * variants + flag) * (stride / 4)) as usize;
+                keys[i] = id;
+                keys[i + 1] = flag;
+            }
+        }
+        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Studio owner keys"),
+            contents: bytemuck::cast_slice(&keys),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+
+        Self {
+            device: device.clone(),
+            layout,
+            buffer,
+            sets: [None, None],
+            stride,
+            variants,
+            capacity: n,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        batch: &BatchRenderer,
+        depth: &wgpu::TextureView,
+        viewport: [u32; 4],
+        pieces: &[Piece<'_>],
+        foliage: Option<&Foliage>,
+        view: &wgpu::TextureView,
+        (shadow, body_only): (bool, bool),
+    ) {
+        let [x, y, w, h] = viewport;
+        let mut entries = vec![wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer: &self.buffer,
+                offset: 0,
+                size: wgpu::BufferSize::new(16),
+            }),
+        }];
+        if let Some(canopy) = foliage {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&canopy.surface),
+            });
+        }
+        let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Studio sprite owner index"),
+            layout: &self.layout,
+            entries: &entries,
+        });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Studio diagnostic sprite coverage"),
-            color_attachments: &[color(&view)],
+            label: Some("Display sprite coverage"),
+            color_attachments: &[color(view)],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: depth,
                 depth_ops: None,
@@ -249,16 +368,14 @@ pub(crate) fn ownership(
                 RenderZPolicy::ReadOnly => 1,
                 _ => 2,
             };
-            pass.set_pipeline(&sets[usize::from(p.voxel)].as_ref().unwrap()[pipeline]);
+            pass.set_pipeline(&self.sets[usize::from(p.voxel)].as_ref().unwrap()[pipeline]);
             pass.set_bind_group(0, batch.camera_bind_group(), &[]);
             pass.set_bind_group(1, p.source, &[]);
             pass.set_bind_group(2, p.material, &[]);
-            let key = p.owner * variants + u32::from(foliage.is_some() && p.woodland);
-            pass.set_bind_group(3, &binding, &[key * stride]);
+            let key = p.owner * self.variants + u32::from(foliage.is_some() && p.woodland);
+            pass.set_bind_group(3, &binding, &[key * self.stride]);
             pass.set_vertex_buffer(0, p.instances.slice(..));
             pass.draw(0..6, p.index..p.index + 1);
         }
-        drop(pass);
-        out
-    })
+    }
 }

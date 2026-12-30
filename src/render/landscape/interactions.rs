@@ -24,6 +24,7 @@ impl Landscape {
         &mut self,
         b: Brush,
         frame: u32,
+        wave_frames: u16,
         terrain: &crate::map::resolved_terrain::ResolvedTerrainGrid,
         dry: impl Fn(u16, u16) -> bool,
     ) {
@@ -34,9 +35,14 @@ impl Landscape {
         if b.style.force > 0.
             && let Some(cover) = &mut self.cover
         {
-            cover.blast(b.xy, b.style.radius, b.style.force, |x, y| {
-                dry(x, y) && super::marks::Relief(terrain).reached(b.xy, x, y)
-            });
+            cover.blast(
+                b.xy,
+                b.style.radius,
+                b.style.force,
+                frame,
+                wave_frames,
+                |x, y| dry(x, y) && super::marks::Relief(terrain).reached(b.xy, x, y),
+            );
         }
     }
 

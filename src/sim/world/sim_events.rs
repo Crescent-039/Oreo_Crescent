@@ -543,6 +543,21 @@ pub enum SimSoundEvent {
         /// cue carry the target cell's centre at Z 0, which nothing reads.
         world: crate::sim::anim_class::AnimWorldCoord,
     },
+    /// Read-only visual receipts, in the same unsaved presentation stream as
+    /// launch and audio cues. A rejected target never produces an attachment.
+    ShieldApplied {
+        sw_type: InternedId,
+        center: [i32; 3],
+        subject: u64,
+    },
+    TransportArrival {
+        subject: u64,
+    },
+    /// Strike when the built-in front is disabled. Keeps the opt-in
+    /// StormFrontStrike stream and its timing unchanged.
+    BattleContact {
+        at: [i32; 3],
+    },
     /// Optional Chronosphere presentation. Deck coordinates already include
     /// bridge elevation and the simulation's playfield correction. The first
     /// click reserves the field, the second commits both endpoints together.

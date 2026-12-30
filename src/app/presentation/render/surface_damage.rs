@@ -129,6 +129,7 @@ pub(crate) fn observe_impacts(
                         style: ImpactStyle::wreck(true),
                     },
                     frame,
+                    0,
                     terrain,
                     dry,
                 );
@@ -155,7 +156,7 @@ pub(crate) fn observe_impacts(
         if !touches_ground(z, floor) {
             continue;
         }
-        let style = match event {
+        let (style, wave_frames) = match event {
             SurfaceImpact::Detonation {
                 weapon,
                 warhead,
@@ -176,9 +177,9 @@ pub(crate) fn observe_impacts(
                 ) else {
                     continue;
                 };
-                style
+                (style, wh.terrain_impact.wave_frames)
             }
-            SurfaceImpact::Wreck { .. } => ImpactStyle::wreck(false),
+            SurfaceImpact::Wreck { .. } => (ImpactStyle::wreck(false), 0),
         };
         land.blast(
             Brush {
@@ -187,6 +188,7 @@ pub(crate) fn observe_impacts(
                 style,
             },
             frame,
+            wave_frames,
             terrain,
             dry,
         );

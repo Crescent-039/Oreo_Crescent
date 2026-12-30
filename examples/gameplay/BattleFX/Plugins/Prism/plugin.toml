@@ -1,0 +1,9 @@
+[plugin]
+id = "prism.lab"
+api = "1.0"
+version = "1.0.0"
+critical = true
+
+[runtime]
+simulation = "logic.lua"
+data = "game.json"

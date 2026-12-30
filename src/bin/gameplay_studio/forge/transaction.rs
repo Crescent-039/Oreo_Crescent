@@ -312,6 +312,8 @@ pub(super) fn proposal(
         let result = if v["op"] == "map" {
             let resolved = resolve_terrain(ws, data)?;
             b.add_map(v, resolved.as_deref())
+        } else if v["op"] == "fx" {
+            fx::edit(ws, &mut b, v)
         } else if v["op"] == "assetBuild" {
             assets::apply(ws, &mut b, v)
         } else {

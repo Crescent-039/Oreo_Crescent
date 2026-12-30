@@ -39,7 +39,7 @@ fn canvas(size: [u32; 2], frames: u32) -> Result<()> {
     Ok(())
 }
 
-fn stream<'a>(format: &str, bytes: &'a [u8]) -> Result<FrameStream<'a>> {
+pub(super) fn stream<'a>(format: &str, bytes: &'a [u8]) -> Result<FrameStream<'a>> {
     match format {
         "png" => ensure!(
             bytes.starts_with(b"\x89PNG\r\n\x1a\n")

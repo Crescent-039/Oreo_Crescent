@@ -916,6 +916,8 @@ pub(super) fn ground_strike(
     if general.storm_front {
         sim.sound_events
             .emit(SimSoundEvent::StormFrontStrike { origin, at: strike });
+    } else {
+        sim.sound_events.emit(SimSoundEvent::BattleContact { at: strike });
     }
     let bolts = lightning
         .bolts

@@ -25,6 +25,8 @@ pub struct TerrainImpact {
     pub scorch: Option<f32>,
     pub debris: Option<f32>,
     pub vegetation_damage: Option<f32>,
+    /// Ticks from blast centre to the outer vegetation impulse. Zero is immediate.
+    pub wave_frames: u16,
     /// -1 lasts for this match, 0 takes the impact preset, otherwise committed frames.
     pub lifetime: Option<i32>,
 }
@@ -70,6 +72,11 @@ impl TerrainImpact {
             scorch: number("TerrainImpact.Scorch", 0., 1.),
             debris: number("TerrainImpact.Debris", 0., 1.),
             vegetation_damage: number("TerrainImpact.VegetationDamage", 0., 1.),
+            wave_frames: s
+                .raw_value("TerrainImpact.WaveFrames")
+                .and_then(|v| v.trim().parse::<u16>().ok())
+                .filter(|n| *n <= 600)
+                .unwrap_or(0),
             lifetime: s
                 .raw_value("TerrainImpact.Lifetime")
                 .and_then(|v| v.trim().parse().ok())
@@ -85,7 +92,7 @@ mod tests {
     #[test]
     fn explicit_zero_disabled_and_malformed_impacts_are_distinct() {
         let ini = IniFile::from_str(
-            "[X]\nTerrainImpact=yes\nTerrainImpact.Type=lAsEr\nTerrainImpact.Radius=0.18\nTerrainImpact.Depth=0\nTerrainImpact.Scorch=0.3\nTerrainImpact.Debris=0.65\nTerrainImpact.RimHeight=0.03\nTerrainImpact.Lifetime=-1\nTerrainImpact.VegetationDamage=0.4\n[Y]\nTerrainImpact=no\nTerrainImpact.Radius=nan\nTerrainImpact.Depth=-0.1\nTerrainImpact.Type=fake\nTerrainImpact.Lifetime=-2\n",
+            "[X]\nTerrainImpact=yes\nTerrainImpact.Type=lAsEr\nTerrainImpact.Radius=0.18\nTerrainImpact.Depth=0\nTerrainImpact.Scorch=0.3\nTerrainImpact.Debris=0.65\nTerrainImpact.RimHeight=0.03\nTerrainImpact.Lifetime=-1\nTerrainImpact.VegetationDamage=0.4\nTerrainImpact.WaveFrames=24\n[Y]\nTerrainImpact=no\nTerrainImpact.Radius=nan\nTerrainImpact.Depth=-0.1\nTerrainImpact.Type=fake\nTerrainImpact.Lifetime=-2\nTerrainImpact.WaveFrames=601\n",
         );
         let x = super::super::warhead_type::WarheadType::from_ini_section(
             "X",
@@ -103,6 +110,7 @@ mod tests {
                 scorch: Some(0.3),
                 debris: Some(0.65),
                 vegetation_damage: Some(0.4),
+                wave_frames: 24,
                 lifetime: Some(-1)
             }
         );

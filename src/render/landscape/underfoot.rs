@@ -2,7 +2,7 @@
 //! moving sprite or to the simulation's cell occupation. Cleared roots win
 //! even if the tree has already fallen. Only the active falls need a tick.
 use crate::util::lookup_hash::{LookupMap, LookupSet};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 
 type Pixel = [u8; 4];
@@ -35,6 +35,10 @@ pub(crate) struct GroundCover {
     height: usize,
     cells: Vec<Pixel>,
     falling: Vec<usize>,
+    // At most one arrival for a given root and tick. A peak of 255
+    // means a fall. Smaller impulses rebound and never become saved damage.
+    fronts: BTreeMap<(u32, usize), (Pixel, u8)>,
+    bends: BTreeMap<usize, (u32, Pixel, u8)>,
     // Deadlines in active match time. Only the queue head needs inspection
     // while the fallen trees are motionless. No countdown texture updates.
     removals: VecDeque<(u64, usize)>,
@@ -66,6 +70,8 @@ impl GroundCover {
             height,
             cells,
             falling: Vec::new(),
+            fronts: BTreeMap::new(),
+            bends: BTreeMap::new(),
             removals: VecDeque::new(),
             active_ms: 0,
             last_clock: None,
@@ -108,7 +114,8 @@ impl GroundCover {
 
     pub(super) fn snapshot(&self) -> Vec<[u32; 2]> {
         let fixed = self.cells.iter().enumerate().filter_map(|(i, &p)| {
-            (p == CLEARED || (p != EMPTY && p[3] == 0)).then_some([i as u32, u32::from_le_bytes(p)])
+            (p == CLEARED || (p != EMPTY && p[3] == 0 && !self.bends.contains_key(&i)))
+                .then_some([i as u32, u32::from_le_bytes(p)])
         });
         let down = self.removals.iter().filter_map(|&(due, i)| {
             let mut p = self.cells[i];
@@ -141,14 +148,15 @@ impl GroundCover {
     }
 
     pub(super) fn toppling(&self) -> bool {
-        !self.falling.is_empty()
+        !self.falling.is_empty() || !self.bends.is_empty()
     }
 
     pub(super) fn transferring_print(&self) -> bool {
-        self.falling.iter().any(|&i| {
-            let [_, _, progress, tag] = self.cells[i];
-            tag == 0 && progress > 0 && f32::from(progress) < 255. * PRINT_FADE
-        })
+        !self.bends.is_empty()
+            || self.falling.iter().any(|&i| {
+                let [_, _, progress, tag] = self.cells[i];
+                tag == 0 && progress > 0 && f32::from(progress) < 255. * PRINT_FADE
+            })
     }
 
     pub(super) fn clock_uniform(&self) -> [f32; 4] {
@@ -219,6 +227,8 @@ impl GroundCover {
                 self.buildings.clear();
                 self.unseen_walls.clear();
                 self.falling.clear();
+                self.fronts.clear();
+                self.bends.clear();
                 self.removals.clear();
                 self.last_clock = None;
                 self.active_ms = 0;
@@ -247,6 +257,29 @@ impl GroundCover {
                     }
                 });
                 self.falling = active;
+                if !self.bends.is_empty() {
+                    let mut bends = std::mem::take(&mut self.bends);
+                    bends.retain(|&i, &mut (start, mut vector, peak)| {
+                        if self.cells[i] == CLEARED {
+                            return false;
+                        }
+                        let dt = frame.saturating_sub(start);
+                        if dt >= 19 {
+                            self.write(i, EMPTY);
+                            return false;
+                        }
+                        // Fast compression, then a slower elastic return.
+                        let u = if dt <= 5 {
+                            dt as f32 / 5.0
+                        } else {
+                            (19 - dt) as f32 / 14.0
+                        };
+                        vector[2] = (f32::from(peak) * u * u * (3.0 - 2.0 * u)).round() as u8;
+                        self.write(i, vector);
+                        true
+                    });
+                    self.bends = bends;
+                }
                 self.vehicles.retain(|_, (tick, _)| *tick == last);
                 self.buildings.retain(|_, (tick, _, _)| *tick == last);
             }
@@ -301,7 +334,10 @@ impl GroundCover {
             let [x, y] = cell;
             if x >= 0 && y >= 0 && x < self.width as i32 && y < self.height as i32 {
                 let i = y as usize * self.width + x as usize;
-                if self.cells[i] == EMPTY && crosses(x as u16, y as u16) {
+                if (self.cells[i] == EMPTY || self.bends.contains_key(&i))
+                    && crosses(x as u16, y as u16)
+                {
+                    self.bends.remove(&i);
                     self.write(i, *pixel.get_or_insert_with(|| direction(diff)));
                     self.falling.push(i);
                 }
@@ -359,6 +395,7 @@ impl GroundCover {
             return;
         }
         let i = y as usize * self.width + x as usize;
+        self.bends.remove(&i);
         if !matches!(self.cells[i], CLEARED | BARREN) {
             self.write(i, CLEARED);
         }
@@ -371,6 +408,8 @@ impl GroundCover {
         xy: [i32; 2],
         radius: f32,
         force: f32,
+        frame: u32,
+        travel: u16,
         dry: impl Fn(u16, u16) -> bool,
     ) {
         let reach = radius * (0.65 + 1.12 * force) * 256.;
@@ -379,14 +418,15 @@ impl GroundCover {
         for y in (cy - span).max(0)..=(cy + span).min(self.height as i32 - 1) {
             for x in (cx - span).max(0)..=(cx + span).min(self.width as i32 - 1) {
                 let i = y as usize * self.width + x as usize;
-                if self.cells[i] != EMPTY {
+                if self.cells[i] != EMPTY && !self.bends.contains_key(&i) {
                     continue;
                 }
                 let d = [x * 256 + 128 - xy[0], y * 256 + 128 - xy[1]];
                 let distance = (d[0] as f32).hypot(d[1] as f32);
                 let strength = force * (1. - distance / reach.max(1.)).max(0.);
                 let resist = 0.29 + (((i as u32).wrapping_mul(2654435761) >> 24) as f32) * 0.00093;
-                if strength < resist || !dry(x as u16, y as u16) {
+                if strength < (if travel == 0 { resist } else { 0.045 }) || !dry(x as u16, y as u16)
+                {
                     continue;
                 }
                 let away = if d == [0; 2] {
@@ -394,10 +434,56 @@ impl GroundCover {
                 } else {
                     d
                 };
-                self.write(i, direction(away));
-                self.falling.push(i);
+                let vector = direction(away);
+                if travel == 0 {
+                    self.bends.remove(&i);
+                    self.write(i, vector);
+                    self.falling.push(i);
+                } else if self.fronts.len() < 32768 {
+                    let delay = (distance / reach.max(1.) * f32::from(travel)).round() as u32;
+                    let peak = if strength >= resist {
+                        255
+                    } else {
+                        (strength / resist * 74.).ceil() as u8
+                    };
+                    let event = self
+                        .fronts
+                        .entry((frame.saturating_add(delay), i))
+                        .or_insert((vector, peak));
+                    if peak > event.1 {
+                        *event = (vector, peak);
+                    }
+                }
             }
         }
+    }
+
+    /// Resolve again on contact, as a foundation, a vehicle, visibility
+    /// or a stronger impulse may have changed since the originating hit.
+    pub(crate) fn advance_front(&mut self, frame: u32, visible: impl Fn(u16, u16) -> bool) {
+        while let Some((&(due, i), _)) = self.fronts.first_key_value() {
+            if due > frame {
+                break;
+            }
+            let (_, (vector, peak)) = self.fronts.pop_first().unwrap();
+            if !visible((i % self.width) as u16, (i / self.width) as u16)
+                || (self.cells[i] != EMPTY && !self.bends.contains_key(&i))
+            {
+                continue;
+            }
+            if peak == 255 {
+                self.bends.remove(&i);
+                self.write(i, vector);
+                self.falling.push(i);
+            } else if self.bends.len() < 8192 && self.bends.get(&i).is_none_or(|v| peak >= v.2) {
+                self.bends.insert(i, (frame, vector, peak));
+                self.write(i, vector);
+            }
+        }
+    }
+
+    pub(crate) fn front_counts(&self) -> [usize; 3] {
+        [self.fronts.len(), self.falling.len(), self.bends.len()]
     }
 
     pub(crate) fn queue_wall(&mut self, x: u16, y: u16) {
@@ -436,6 +522,34 @@ mod tests {
 
     fn patch() -> GroundCover {
         GroundCover::new([6, 6], &[0, 4, 128, 128].repeat(36), &[])
+    }
+    #[test]
+    fn pressure_front_delays_falls_and_returns_weak_roots() {
+        let mut c = patch();
+        c.begin(1);
+        c.blast([384, 384], 2., 1., 2, 35, |_, y| y == 1);
+        c.begin(2);
+        c.advance_front(2, |_, _| true);
+        assert_ne!(c.cells[7], EMPTY);
+        assert_eq!(c.cells[8], EMPTY);
+        c.begin(12);
+        c.advance_front(12, |x, _| x != 0);
+        assert_eq!(c.cells[6], EMPTY);
+        assert_eq!(c.cells[8], direction([256, 0]));
+        c.clear_root(3, 1);
+        c.begin(32);
+        c.advance_front(32, |_, _| true);
+        assert_eq!(c.cells[9], CLEARED);
+        assert!(c.bends.contains_key(&10));
+        c.begin(37);
+        assert!(c.cells[10][2] > 0 && c.cells[10][2] < 80);
+        assert!(!c.snapshot().iter().any(|[i, _]| *i == 10));
+        c.begin(52);
+        assert_eq!(c.cells[10], EMPTY);
+        assert!(c.bends.is_empty());
+        c.blast([384, 384], 2., 1., 54, 20, |_, _| true);
+        c.begin(0);
+        assert!(c.fronts.is_empty());
     }
     fn move_to(c: &mut GroundCover, frame: u32, pos: [i32; 2]) {
         assert!(c.begin(frame));
@@ -482,7 +596,7 @@ mod tests {
         let mut c = patch();
         c.begin(1);
         c.build(7, [3, 2], 8, [(0, 0)].into_iter());
-        c.blast([640, 640], 2.1, 1., |x, _| x != 1);
+        c.blast([640, 640], 2.1, 1., 0, 0, |x, _| x != 1);
         assert_eq!(c.cells[13], EMPTY);
         assert_eq!(c.cells[15], CLEARED);
         assert_ne!(c.cells[14], EMPTY);

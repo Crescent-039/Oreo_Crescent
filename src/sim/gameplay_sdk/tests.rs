@@ -665,3 +665,46 @@ fn gameplay_sdk_network_match_loads_only_agreed_bytes_while_editor_can_reload() 
     assert_ne!(load(&assets).unwrap().unwrap(), old);
     assert_eq!(assets.network_module(load).unwrap().unwrap(), old);
 }
+
+#[test]
+fn gameplay_sdk_fx_deltas_are_local_and_delivered_once() {
+    use super::presentation::Hud;
+    let script = r#"
+local beam
+UI.onChange("frame",function(v,previous,ctx)
+    if v==1 then beam=FX.spawn("Ribbon",{follow=ctx.selection,radius=6,params={heat=0.75}})
+    elseif v==2 then FX.update(beam,{strength=0.5})
+    else FX.stop(beam,8) end
+end)
+UI.create{id="tap",kind="button",w=80,h=24,click=function()
+    FX.signal("impact",{position={128,256,0}})
+end}
+"#;
+    let mut hud = Hud::load(&Plugin {
+        id: "test.fx".into(),
+        version: "1.0.0".into(),
+        settings: Value::Null,
+        data: Value::Null,
+        layout: Value::Null,
+        simulation: None,
+        presentation: Some(script.into()),
+        dependencies: Vec::new(),
+        budget: 120000,
+        critical: true,
+    })
+    .unwrap();
+    for (i, op) in ["spawn", "update", "stop"].into_iter().enumerate() {
+        hud.refresh(i as u64 * 20, i as u32, 1, 33, |_, _| i as i64 + 1)
+            .unwrap();
+        let delta = hud.take_fx();
+        assert_eq!(delta.len(), 1);
+        assert_eq!(delta[0]["op"], op);
+        assert_eq!(delta[0]["handle"], 1);
+        if i == 0 {
+            assert_eq!(delta[0]["follow"], 33);
+        }
+        assert!(hud.take_fx().is_empty());
+    }
+    assert!(hud.interact("tap", [0; 5]).unwrap().is_none());
+    assert_eq!(hud.take_fx()[0]["op"], "signal");
+}

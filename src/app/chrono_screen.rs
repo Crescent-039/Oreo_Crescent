@@ -219,6 +219,7 @@ pub(crate) fn retire(
     audio: &mut crate::app::audio_runtime::AppAudioRuntime,
     wall_ms: u64,
 ) {
+    match_state.match_presentation.battle_fx = Default::default();
     match_state.match_presentation.chrono_fold = Default::default();
     match_state.match_presentation.storm_front = Default::default();
     match_state.match_presentation.chrono_screen = Default::default();
