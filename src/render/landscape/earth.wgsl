@@ -35,9 +35,9 @@ fn material_warp(absolute:vec2f) -> vec2f {
     return vec2f(textureSampleLevel(geo_material,geo_sampler,absolute/49.+seed,0,0.).a,
                  textureSampleLevel(geo_material,geo_sampler,absolute/39.-seed,1,0.).a)-0.5;
 }
-fn pit_fill(depth:f32,exposed:f32)->f32 {
-    let level=smoothstep(0.43,0.95,geo.climate.y)*geo.scars.y*(1.-exposed)
-            *(1.-smoothstep(0.49,0.89,geo.climate.x));
+fn pit_fill(depth:f32,exposed:f32,climate:vec2f)->f32 {
+    let level=smoothstep(0.43,0.95,climate.y)*geo.scars.y*(1.-exposed)
+            *(1.-smoothstep(0.49,0.89,climate.x));
     return smoothstep(0.06,0.41,depth)*smoothstep(0.19,0.78,level+depth*0.61-0.32)
             *smoothstep(0.03,0.45,level)*geo.scars.x;
 }
@@ -73,12 +73,12 @@ fn grain_offset(height:f32) -> f32 {
 // XY slope, Z vertical world pixels, W loss of skylight and direct sun.
 // The low-cost path takes one filtered sample. A single bounded correction
 // follows the view ray on close-ups. Only recessed pixels need a sun probe.
-fn ground_grains(d:vec2f, layers:vec4f, ink:vec4f, film:vec4f, water:f32, sunlit:bool) -> vec4f {
+fn ground_grains(d:vec2f, layers:vec4f, ink:vec4f, film:vec4f, water:f32, sunlit:bool, climate:vec2f) -> vec4f {
     let torn=geo.scars.x*saturate(ink.b*2.8+0.74*film.r+ink.a);
-    let frost=geo.climate.x*(1.-film.a);
+    let frost=climate.x*(1.-film.a);
     let packed=saturate(0.57*ink.r+0.94*film.b+water);
     let amplitude=layers.w*geo.finish.x*mix(layers.z,0.97,torn)
-        *(1.-packed)*(1.-0.74*frost)*(1.-0.19*geo.climate.y);
+        *(1.-packed)*(1.-0.74*frost)*(1.-0.19*climate.y);
     if amplitude<=0. {return vec4f(0.);}
     let freq=clamp(geo.detail.y,0.67,1.64);
     let pitch=freq*0.0523;
@@ -182,13 +182,12 @@ fn deposit(p:vec2f, kind:u32, ramp:u32, absolute:vec2f, d:vec2f,
         }
     }
     if close>0. {layers=ground_layers(terrain.b,edges,close,rock.weight,paving);}
-    return survey_ground(p,kind,grade,d,layers,false,rock.weight,paving);
+    return survey_ground(p,kind,grade,d,layers,false,rock.weight,paving,geo_soil_at(p).yx);
 }
 
 fn survey_ground(p:vec2f, kind:u32, grade:vec3f, base_uv:vec2f,
-                 layers:vec4f, sunlit:bool, cliff:f32, paving:f32) -> Survey {
+                 layers:vec4f, sunlit:bool, cliff:f32, paving:f32, climate:vec2f) -> Survey {
     var pos=p*geo.climate.w;
-    let climate=geo.climate.xy;
     let snow=climate.x;
     let sharp=geo.finish.x;
     let crater=crater_depth(paving);
@@ -208,7 +207,7 @@ fn survey_ground(p:vec2f, kind:u32, grade:vec3f, base_uv:vec2f,
             // Negative depressions fill from the bottom. A new blast melts
             // through old snow and evaporates rain at the centre.
             // A vertical cliff cannot hold a pool.
-            water=pit_fill(ink.a,finish.a);
+            water=pit_fill(ink.a,finish.a,climate);
             height=mix(height,-0.52,water);
             if sunlit && sharp>0. {occlusion=lip_shadow(pos,height,crater,crater*ink.a)*(1.-water);}
             if sharp>0. && (ink.r+ink.b+ink.a)>0.001 {
@@ -233,7 +232,7 @@ fn survey_ground(p:vec2f, kind:u32, grade:vec3f, base_uv:vec2f,
         let bare=select(trench,1.,kind==7u || kind==4u);
         let rut=max(bare,layers.x*layers.w);
         let rock=mix(layers.y*layers.w,1.,max(cliff,paving));
-        if layers.w>0. {grains=ground_grains(base_uv,layers,ink,finish,water,sunlit);}
+        if layers.w>0. {grains=ground_grains(base_uv,layers,ink,finish,water,sunlit,climate);}
         let d=base_uv+grain_offset(grains.z);
         var detail=vec2f(128./255.);
         if rock<1. {
@@ -261,7 +260,7 @@ fn survey_ground(p:vec2f, kind:u32, grade:vec3f, base_uv:vec2f,
 
 // Broken clods have a bright upper face, an irregular chip and a short
 // contact shadow. Their locations survive a zoom change and a camera scroll.
-fn chips(col:vec3f, pos:vec2f, weight:f32, stone:vec3f, hard:f32)->vec3f {
+fn chips(col:vec3f, pos:vec2f, weight:f32, stone:vec3f, hard:f32, rain:f32)->vec3f {
     let fine=smoothstep(0.34,0.92,camera.zoom);
     if weight<0.012 || fine<=0. {return col;}
     let g=mat2x2f(vec2f(4.1,1.9),vec2f(-1.9,4.1))*pos+geo.drift.xy*9.6;
@@ -283,7 +282,7 @@ fn chips(col:vec3f, pos:vec2f, weight:f32, stone:vec3f, hard:f32)->vec3f {
     let cover=inset*fine*smoothstep(0.012,0.11,weight)*(1.-smoothstep(weight*0.75,weight*0.75+0.21,random.x));
     let clay=mix(stone,vec3f(0.46,0.308,0.175),mix(0.57,0.03,hard));
     let facet=1.-2.*smoothstep(-aa,aa,dot(local,sun)+0.23*q.x);
-    let fresh=clay*(0.65+0.57*random.z+0.26*facet*geo.sun.z)*(1.-0.18*geo.climate.y);
+    let fresh=clay*(0.65+0.57*random.z+0.26*facet*geo.sun.z)*(1.-0.18*rain);
     return mix(col*(1.-shade*cover*(0.18+0.37*geo.sun.z)),fresh,cover*block);
 }
 
@@ -344,7 +343,7 @@ fn weathered_ground(base:vec3f,s:Survey,soil:vec3f,stone:vec3f,snow_col:vec3f,ki
     col*=1.-saturate(pit*0.058+t.g*0.044+hollow);
     col*=1.+contrast*shadow*saturate(pit*2.7+rim)*0.68;
     col=broken_lip(col,base,p,s,kind,snow,humidity,soil,stone,grain,grit,rough);
-    col=chips(col,p,chips_mask,stone,mineral);
+    col=chips(col,p,chips_mask,stone,mineral,rain);
     // Dense, flat wreckage leaves angular blocks rather than a ring of
     // excavated soil. Scatter the larger blocks at a second spatial scale.
     let rubble=smoothstep(0.56,0.84,film.r)*(1.-smoothstep(0.005,0.08,t.a+t.b+film.b))
@@ -363,7 +362,7 @@ fn weathered_ground(base:vec3f,s:Survey,soil:vec3f,stone:vec3f,snow_col:vec3f,ki
         col=mix(col,slab,joint*rubble*(0.14+0.57*dusty));
         col*=1.+rubble*(0.55*contrast*bevel-0.58*(1.-joint));
         let broken=mix(vec3f(0.55,0.48,0.36),vec3f(0.39,0.39,0.42),grit);
-        col=chips(col,p*0.47+vec2f(1.27,-4.31),rubble,broken,1.);
+        col=chips(col,p*0.47+vec2f(1.27,-4.31),rubble,broken,1.,rain);
     }
     // New impact or tread cuts into snow. Fresh snowfall gradually fills a
     // cold crater before it can obscure the much steeper illuminated rim.

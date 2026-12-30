@@ -188,6 +188,19 @@ fn vs_tide(@builtin(vertex_index) idx:u32, instance:Instance) -> VertexOutput {
 
 // Opposing, anisotropic swells and short ripples. p is isometric map
 // space; project before stretching so the prevailing wind is horizontal.
+// Keep the projected foot of a hard quay identical in water and reflection.
+fn surface_bank(pos:vec2f,hard_bank:bool)->vec4f {
+    var b=shore_at(pos);
+    if hard_bank {
+        // The visible foot of a quay is submerged, including concave
+        // corners several mixed tiles away from the channel. Do not clamp
+        // an entire wall to the same foam phase.
+        let foot=0.52+0.51*(b.y-0.5)+0.34*(b.z-0.5)+0.22*(b.w-0.5);
+        b.x=min(b.x,-max(0.15,foot+0.36*max(b.x,0.0)));
+    }
+    return b;
+}
+
 fn moving_water(p:vec2f, b:vec4f, line:f32, cell:vec2f, sight:bool, soft_bank:bool) -> vec3f {
     let xy=vec2f(p.x-p.y,p.x+p.y);
     let t=geo.drift.z;
@@ -203,7 +216,8 @@ fn moving_water(p:vec2f, b:vec4f, line:f32, cell:vec2f, sight:bool, soft_bank:bo
     let flow=surface_velocity(river,deep);
     let wake_energy=river.z*motion_quality();
     let silt=river_silt(deep,b);
-    let ice=winter_edge(b,deep,length(flow),wake_energy,soft_bank);
+    let snowpack=geo_soil_at(cell).y;
+    let ice=winter_edge(b,deep,length(flow),wake_energy,soft_bank,snowpack);
     if geo.sea.x!=0. {current=river_swirl(p,t,flow);}
     let grad=((swell.rg-0.5)*0.62+(gust.rg-0.5)*0.47+(crosswind.rg-0.5)*0.31
         +(current.rg-0.5)*0.72*abs(geo.sea.x))*wind_speed;
@@ -295,7 +309,10 @@ fn moving_water(p:vec2f, b:vec4f, line:f32, cell:vec2f, sight:bool, soft_bank:bo
     let foam=wash*crest*crest*bubbles*broken*(0.48+open*1.32+geo.air.x*1.34+0.61*abs(geo.sea.x));
     let white=mix(vec3f(0.79,0.89,0.78),vec3f(0.40,0.68,1.0),open);
     col=mix(col,white,saturate(foam));
-    if geo.geology.x>0.0 {col=geo_tide_detail(col,p,b,deep,grad);}
+    if geo.geology.x>0.0 {
+        col=geo_tide_detail(col,p,b,deep,grad);
+        col=geo_ice_layer(col,p,b,snowpack).rgb;
+    }
     if detail>0. && soft_bank && line> -1.71 {
         // The retreating edge leaves a broken lace of foam over dark
         // wet sand. Its short streaks separate from the incoming front.
@@ -356,9 +373,9 @@ fn fs_tide(input:VertexOutput) -> FragOutput {
         let margins=(textureSampleLevel(geo_field,geo_sampler,uv,1,0.)*255.-128.)/32.;
         let buffer=smoothstep(0.47,1.83,min(margins.x,min(margins.y,margins.w)));
         if sight>=127u && buffer>0.0 {
-            let fire=geo_vent(pos,uv,margins.x);
+            let trail=input.map_cell+geo_footprint(input.diamond,(input.fx_flags>>24u)&31u);
+            let fire=geo_vent(pos,uv,margins.x,geo_soil_at(trail).y);
             if fire.a>0.001 {
-                let trail=input.map_cell+geo_footprint(input.diamond,(input.fx_flags>>24u)&31u);
                 let marks=geo_ink(trail*geo.climate.w);
                 let cover=1.0-saturate(marks.r+marks.g+marks.b+marks.a);
                 let light=lit_terrain(input,vec4f(fire.rgb,1.));
@@ -370,14 +387,7 @@ fn fs_tide(input:VertexOutput) -> FragOutput {
     }
     let hard_bank=!tidal_kind(kind);
     if hard_bank && !connected_water(input) {discard;}
-    var b=shore_at(pos);
-    if hard_bank {
-        // The visible foot of a quay is submerged, including concave
-        // corners several mixed tiles away from the channel. Do not clamp
-        // an entire wall to the same foam phase.
-        let foot=0.52+0.51*(b.y-0.5)+0.34*(b.z-0.5)+0.22*(b.w-0.5);
-        b.x=min(b.x,-max(0.15,foot+0.36*max(b.x,0.0)));
-    }
+    let b=surface_bank(pos,hard_bank);
     let line=select(swash_line(b),b.x,hard_bank);
     let exposed=line>=0.095;
     if exposed && (hard_bank || geo.finish.w<=0. || line>=0.57) {discard;}
@@ -391,7 +401,7 @@ fn fs_tide(input:VertexOutput) -> FragOutput {
         let sparkle=sea_tex(pos*0.163+vec2f(0.021,-0.066)*geo.drift.z,0.78);
         let flake=smoothstep(0.51,0.81,sparkle.r*0.45+sparkle.b*0.33+0.39*b.w);
         let film=mix(vec3f(0.112,0.197,0.163),vec3f(0.57,0.731,0.751),flake*geo.sun.z);
-        let alpha=geo.detail.x*geo.finish.w*wet*(0.18+0.18*flake)*(1.-geo.climate.x*0.74);
+        let alpha=geo.detail.x*geo.finish.w*wet*(0.18+0.18*flake)*(1.-geo_soil_at(cell).y*0.74);
         return FragOutput(vec4f(lit_terrain(input,vec4f(film*light,1.)),alpha),tile_depth(input));
     }
     let rgb=moving_water(pos,b,line,cell,sight>=127u,!hard_bank)*light;

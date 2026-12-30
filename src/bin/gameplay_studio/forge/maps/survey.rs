@@ -66,30 +66,8 @@ pub(super) fn edge_matches(
     if slope_a == 0 && slope_b == 0 {
         return za == zb;
     }
-    // Cell corners ordered NW NE SE SW, units in one height level.
-    const HEIGHTS: [[u8; 4]; 19] = [
-        [0, 0, 0, 0],
-        [0, 1, 1, 0],
-        [0, 0, 1, 1],
-        [1, 0, 0, 1],
-        [1, 1, 0, 0],
-        [0, 0, 1, 0],
-        [0, 0, 0, 1],
-        [1, 0, 0, 0],
-        [0, 1, 0, 0],
-        [0, 1, 1, 1],
-        [1, 0, 1, 1],
-        [1, 1, 0, 1],
-        [1, 1, 1, 0],
-        [0, 1, 2, 1],
-        [1, 0, 1, 2],
-        [2, 1, 0, 1],
-        [1, 2, 1, 0],
-        [0, 1, 0, 1],
-        [1, 0, 1, 0],
-    ];
-    let (Some(from), Some(to)) = (HEIGHTS.get(slope_a as usize), HEIGHTS.get(slope_b as usize))
-    else {
+    use vera20k_core::map::corner_heights::ramp_rises;
+    let (Some(from), Some(to)) = (ramp_rises(slope_a), ramp_rises(slope_b)) else {
         return false;
     };
     let (f, t) = if k + 1 == j {
@@ -101,7 +79,7 @@ pub(super) fn edge_matches(
     } else {
         ([0, 1], [3, 2])
     };
-    (0..2).all(|i| u16::from(za) + u16::from(from[f[i]]) == u16::from(zb) + u16::from(to[t[i]]))
+    (0..2).all(|i| i32::from(za) + from[f[i]] == i32::from(zb) + to[t[i]])
 }
 
 impl Grid {

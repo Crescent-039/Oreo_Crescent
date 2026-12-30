@@ -2,8 +2,12 @@
 //! game cells until projection. This data describes light and material only.
 use super::{GroundSample, PRESERVE, ROCK, SEA};
 
+pub(super) fn half_levels(c: GroundSample) -> i32 {
+    2 * i32::from(c.height) + super::centre_step(c.slope)
+}
+
 pub(super) fn elevation(c: GroundSample) -> f32 {
-    f32::from(c.height) + super::centre_step(c.slope) as f32 * 0.5
+    half_levels(c) as f32 * 0.5
 }
 
 pub(super) fn sample(cells: &[GroundSample], w: usize, i: usize, dx: i32, dy: i32) -> GroundSample {

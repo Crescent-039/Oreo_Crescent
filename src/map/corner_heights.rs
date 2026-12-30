@@ -45,6 +45,14 @@ const RAMP: [[i32; 4]; 19] = [
     [15, 0, 15, 0],
 ];
 
+/// Corner rises in whole map levels, ordered NW, NE, SE, SW. Tile
+/// surveys and rendered edge lighting must agree with the morph table.
+#[inline]
+pub fn ramp_rises(slope: u8) -> Option<[i32; 4]> {
+    RAMP.get(usize::from(slope))
+        .map(|row| row.map(|h| h / LEVEL))
+}
+
 /// The cell data the engine reads.
 pub trait CornerCells {
     /// `RandomMapGenerator::CellIsInsideDiamond @ 0x005AC230`: the cell is

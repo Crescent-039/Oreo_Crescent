@@ -80,7 +80,7 @@ fn talus_chips(base:vec3f, world:vec2f, rock:vec3f, density:f32, fine:f32) -> ve
 // The same warped joints carry moisture down the face and out onto the apron.
 fn rock_exposure(base:vec3f, p:vec2f, world:vec2f, art:vec3f, terrain:vec4f, shape:vec4f,
                  grass:vec4f, soil:vec4f, stone:vec4f, frost:vec3f, warp:vec2f,
-                 rain:f32, snow:f32, face:f32, exposed:f32, fine:f32) -> vec3f {
+                 rain:f32, snow:f32, face:f32, exposed:f32, fine:f32, snowpack:f32) -> vec3f {
     // Do not fetch a neighbour on open ramps. Fade its contribution before
     // the last nonzero rock texel so the apron cannot end on a cell border.
     let margin=smoothstep(0.02,0.16,max(terrain.b,shape.a));
@@ -149,8 +149,8 @@ fn rock_exposure(base:vec3f, p:vec2f, world:vec2f, art:vec3f, terrain:vec4f, sha
     color=mix(color,peat*(0.73+slab.b*0.39),moss*relief*(1.-snow));
     let hold=mix(0.89,0.39+0.53*pocket,face);
     let held=saturate(crest*hold+shelf*0.84+toe*0.36+0.31*slab.g);
-    let dust=smoothstep(0.23,0.89,geo.climate.x+held*0.36-0.21*joint);
-    let crown=bank*held*dust*saturate(geo.climate.x*4.)*relief;
+    let dust=smoothstep(0.23,0.89,snowpack+held*0.36-0.21*joint);
+    let crown=bank*held*dust*saturate(snowpack*4.)*relief;
     color=mix(color,frost*(0.73+0.18*shade+0.08*slab.b),crown);
     // Talus collects in patches at the landing. Fade coverage as well as
     // density so that no stones are stuck to the face or clipped in half.
@@ -169,7 +169,7 @@ fn rock_exposure(base:vec3f, p:vec2f, world:vec2f, art:vec3f, terrain:vec4f, sha
 // surface masks arrive from surface_color. Do not resample the four materials.
 fn biotope(base:vec3f, kind:u32, p:vec2f, art:vec3f, terrain:vec4f, edges:vec4f,
            shape:vec4f, grass:vec4f, soil:vec4f, stone:vec4f, frost:vec3f,
-           warp:vec2f, climate:vec4f, masks:vec4f, face:f32) -> vec3f {
+           warp:vec2f, climate:vec4f, masks:vec4f, face:f32, snowpack:f32) -> vec3f {
     if kind==0u || kind==5u || (all(geo.finish==vec4f(0.)) && geo.scars.y==0.) {return base;}
     let rain=climate.x;
     let snow=climate.y;
@@ -256,17 +256,17 @@ fn biotope(base:vec3f, kind:u32, p:vec2f, art:vec3f, terrain:vec4f, edges:vec4f,
             color*=1.-water*rim*0.23;
             color=mix(color,sheen,water*pool*0.77);
         }
-        if geo.climate.x>0. {
+        if snowpack>0. {
             let drift=saturate(0.95*shape.a+0.82*lee+0.18*ridge+0.22*high);
-            let bank=smoothstep(0.26,0.75,geo.climate.x+0.41*drift+0.13*warp.y);
-            let dust=drift*bank*weather*under*saturate(geo.climate.x*4.);
+            let bank=smoothstep(0.26,0.75,snowpack+0.41*drift+0.13*warp.y);
+            let dust=drift*bank*weather*under*saturate(snowpack*4.);
             color=mix(color,frost*vec3f(0.88,0.93,0.99),dust);
         }
     }
     if (geo.finish.x>0. || geo.finish.z>0.) &&
        (face>0. || terrain.g>0.02 || (terrain.b>0.02 && shape.a>0.02)) {
         color=rock_exposure(color,p,world,art,terrain,shape,grass,soil,stone,frost,warp,
-                            rain,snow,face,masks.y,fine);
+                            rain,snow,face,masks.y,fine,snowpack);
     }
     return mix(base,color,ground);
 }

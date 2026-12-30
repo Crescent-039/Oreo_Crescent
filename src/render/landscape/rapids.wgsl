@@ -25,9 +25,9 @@ fn sun_pool(bed:vec2f, p:vec2f, ripple:vec2f, flow:vec2f, t:f32)->f32 {
 // the centre navigable and let the wake and splash layers break the cover.
 // Share the broad cover with reflections. The plate and crack textures
 // are only evaluated in the colour pass, never on the reflected ray.
-fn winter_edge(b:vec4f,deep:f32,speed:f32,wake_energy:f32,soft_bank:bool)->f32 {
-    if !soft_bank || geo.climate.x<0.38 || deep>0.77 {return 0.;}
-    let cold=smoothstep(0.38,0.94,max(geo.climate.x,geo.sky.w*0.91));
+fn winter_edge(b:vec4f,deep:f32,speed:f32,wake_energy:f32,soft_bank:bool,snowpack:f32)->f32 {
+    if !soft_bank || snowpack<0.38 || deep>0.77 {return 0.;}
+    let cold=smoothstep(0.38,0.94,max(snowpack,geo.sky.w*0.91));
     let shelf=max(0.18,1.13+cold*0.51+1.17*(b.z-0.5)+1.57*(b.y-0.5)+0.89*(b.w-0.5));
     let ice=1.-smoothstep(shelf*0.26,shelf,-b.x);
     let shelf_ice=motion_quality()*ice*cold*(1.-0.27*abs(geo.sea.x))*(1.-smoothstep(0.34,0.77,deep));
