@@ -34,7 +34,6 @@ pub(super) fn apply_climate(
         u[16] = u[16].max(gust);
         u[17] = rain.min(1.);
         u[18] = snow.min(1.);
-        u[19] = u[19].max(air.sky[2].min(1.));
         // Keep local valley mist and heat. The weather pass owns dust,
         // lightning and falling particles.
         u[HAZE + 1..HAZE + 3].fill(0.);
@@ -71,22 +70,35 @@ fn solar_arc(s: &Surface, frame: u32) -> f32 {
     (step as f64 * std::f64::consts::TAU / period as f64) as f32
 }
 
+fn extreme_weather(s: &Surface, air: Option<super::super::climate::Sample>) -> bool {
+    match s.weather {
+        Weather::Storm => air.is_none_or(|a| a.sky[3] > 0.),
+        Weather::Blizzard => air.is_none_or(|a| a.fall[1] > 1.),
+        Weather::Sandstorm => air.is_none_or(|a| a.fall[3] > 0.),
+        _ => false,
+    }
+}
+
+// The same percent drives native cast shadows, terrain shading and the sky.
+// Rounding before comparing bins avoids re-recording a stationary view for
+// sub-percent interpolation changes at a moving weather front.
+pub(super) fn cloud_cover(s: &Surface, air: Option<super::super::climate::Sample>) -> u8 {
+    let front = air.map_or(0, |a| (a.sky[2].clamp(0., 1.) * 100.).round() as u8);
+    let floor = if extreme_weather(s, air) { 73 } else { 0 };
+    s.clouds.max(front).max(floor)
+}
+
 // Shared cast vector for the renderer, independent of the draw order.
 // Only the static grade light follows the quantized revision clock.
-pub(super) fn sunlight(s: &Surface, frame: u32) -> [f32; 4] {
+pub(super) fn sunlight(
+    s: &Surface,
+    frame: u32,
+    air: Option<super::super::climate::Sample>,
+) -> [f32; 4] {
     let [x, y] = cast(solar_arc(s, frame));
     let fixed = sun_step(s, frame) as f32 * std::f32::consts::TAU / 256.;
     let day = blend((fixed.cos() + 0.12) / 0.46);
-    let cloud = (s.clouds as f32 / 100.).max(
-        if matches!(
-            s.weather,
-            Weather::Storm | Weather::Blizzard | Weather::Sandstorm
-        ) {
-            0.73
-        } else {
-            0.
-        },
-    );
+    let cloud = f32::from(cloud_cover(s, air)) / 100.;
     [
         x,
         y,
@@ -240,12 +252,7 @@ impl WeatherFrame {
         let pct = |v: u8| f32::from(v) / 100.;
         // Select the source before deriving local fog and heat. Replacing just
         // the final particle strengths would still leave a veil of old rain.
-        let extreme = match s.weather {
-            Weather::Storm => self.air.is_none_or(|a| a.sky[3] > 0.),
-            Weather::Blizzard => self.air.is_none_or(|a| a.fall[1] > 1.),
-            Weather::Sandstorm => self.air.is_none_or(|a| a.fall[3] > 0.),
-            _ => false,
-        };
+        let extreme = extreme_weather(s, self.air);
         let sand = self
             .air
             .map_or(s.weather == Weather::Sandstorm, |a| a.fall[3] > 0.);
@@ -275,7 +282,7 @@ impl WeatherFrame {
             squall,
             rain,
             snowfall,
-            pct(s.clouds).max(if extreme { 0.73 } else { 0.0 }),
+            pct(cloud_cover(s, self.air)),
             night,
             horizon,
             autumn,
@@ -297,7 +304,7 @@ impl WeatherFrame {
         // screen right. The front ground axis is foreshortened by 1/2
         // at projection, not here. Use a low fill when the sun has set.
         let fixed = sun_step(s, frame) as f32 * std::f32::consts::TAU / 256.;
-        let [x, y, power, strength] = sunlight(s, frame);
+        let [x, y, power, strength] = sunlight(s, frame, self.air);
         let live_cast = if strength > 0. { [x, y] } else { cast(0.) };
         output[SUN - 2..SUN].copy_from_slice(&cast(fixed));
         output[SUN..SUN + 4].copy_from_slice(&[
@@ -410,7 +417,7 @@ mod tests {
         };
         assert_eq!(sun_step(&s, 0), 192);
         assert_eq!(sun_step(&s, u32::MAX), 192);
-        assert_eq!(sunlight(&s, 0), sunlight(&s, u32::MAX));
+        assert_eq!(sunlight(&s, 0, None), sunlight(&s, u32::MAX, None));
         s.day_cycle = 8192;
         assert_eq!(sun_step(&s, 2048), 0);
         assert_eq!(sun_step(&s, 2047), 255);
@@ -423,6 +430,76 @@ mod tests {
             assert_eq!(solar_arc(&s, t), solar_arc(&s, t + 241));
         }
     }
+    #[test]
+    fn disabling_weather_stops_storm_deposits_but_keeps_the_biome_and_seasons() {
+        use super::super::{Biome, ground_cover};
+        let mut style = Surface {
+            biome: Biome::Tundra,
+            snow: None,
+            moisture: 46,
+            period: 240,
+            ..Default::default()
+        };
+        for weather in [
+            Weather::Rain,
+            Weather::Storm,
+            Weather::Snow,
+            Weather::Blizzard,
+        ] {
+            style.weather = weather;
+            let muted = ground_cover(&style, 240, true);
+            let active = ground_cover(&style, 240, false);
+            assert_eq!((muted.snow, muted.wet), (74, 46));
+            assert_ne!((muted.snow, muted.wet), (active.snow, active.wet));
+        }
+        style.snow = Some(9);
+        assert_eq!(ground_cover(&style, 240, true).snow, 9);
+        style.weather = Weather::Seasons;
+        for frame in [0, 60, 120, 180] {
+            let muted = ground_cover(&style, frame, true);
+            let active = ground_cover(&style, frame, false);
+            assert_eq!((muted.snow, muted.wet), (active.snow, active.wet));
+        }
+    }
+
+    #[test]
+    fn changing_a_storm_to_clear_releases_its_cloud_floor_for_all_casters() {
+        use crate::render::climate::Sample;
+        let clear = Some(Sample::default());
+        for weather in [Weather::Storm, Weather::Blizzard, Weather::Sandstorm] {
+            let mut style = Surface {
+                weather,
+                sun_shadows: 90,
+                clouds: 8,
+                ..Default::default()
+            };
+            assert_eq!(cloud_cover(&style, None), 73);
+            assert_eq!(cloud_cover(&style, clear), 8);
+            let mut sky = WeatherFrame::default();
+            sky.air = clear;
+            let v = super::super::uniforms(
+                &style,
+                super::super::climate(&style, 0),
+                &sky,
+                0,
+                &[[0.; 2]; 8],
+                None,
+            );
+            assert_eq!(v[19], 0.08);
+            assert_eq!(v[SUN + 2], sunlight(&style, 0, clear)[2]);
+            assert!(v[SUN + 2] > sunlight(&style, 0, None)[2]);
+            style.weather = Weather::Clear;
+            assert_eq!(v[SUN + 2], sunlight(&style, 0, None)[2]);
+            let mut front = Sample::default();
+            front.sky[2] = 0.5401;
+            let power = sunlight(&style, 0, Some(front));
+            front.sky[2] = 0.542;
+            assert_eq!(power, sunlight(&style, 0, Some(front)));
+            front.sky[2] = 0.56;
+            assert_ne!(power, sunlight(&style, 0, Some(front)));
+        }
+    }
+
     #[test]
     fn day_shadow_reverses_and_cached_grade_has_identical_solar_bins() {
         let s = Surface {

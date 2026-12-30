@@ -17,7 +17,9 @@ pub(super) fn begin(
             .as_ref()
             .and_then(|a| a.landscape.as_ref())
             .zip(match_state.presentation())
-            .and_then(|(map, r)| map.sun_at(r.simulation.session().binary_frame()));
+            .and_then(|(map, r)| {
+                map.sun_at(r.simulation.session().binary_frame(), &presentation.climate)
+            });
         effects.prepare_sun(&renderer.gpu, sunlight);
     }
     let cast = renderer

@@ -101,12 +101,23 @@ pub(super) struct WeatherState {
 /// All four phases come from the match clock, not a client frame counter.
 /// Rounding to percent allows stationary cameras to keep their ground copy.
 pub(super) fn climate(s: &Surface, frame: u32) -> WeatherState {
+    ground_cover(s, frame, false)
+}
+
+fn ground_cover(s: &Surface, frame: u32, muted: bool) -> WeatherState {
     let biome_snow = if s.biome == Biome::Tundra { 74 } else { 0 };
     let snow = s.snow.unwrap_or(biome_snow) as f32;
     let wet = s.moisture as f32;
+    // Turning weather off stops storm deposits, while the map keeps its
+    // authored soil, tundra cover and seasonal cycle.
+    let weather = if muted && s.weather != Weather::Seasons {
+        Weather::Clear
+    } else {
+        s.weather
+    };
     let p = frame as f32 / s.period as f32;
     let rise = |v: f32| v * v * (3.0 - 2.0 * v);
-    let (snow, wet) = match s.weather {
+    let (snow, wet) = match weather {
         Weather::Clear | Weather::Sandstorm => (snow, wet),
         Weather::Snow | Weather::Blizzard => (snow + (100.0 - snow) * rise(p.min(1.0)), wet * 0.8),
         Weather::Rain | Weather::Storm => {
@@ -228,8 +239,13 @@ pub(crate) struct Landscape {
 
 impl Landscape {
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-    pub(crate) fn sun_at(&self, frame: u32) -> Option<[f32; 4]> {
-        (self.style.sun_shadows > 0).then(|| atmosphere::sunlight(&self.style, frame))
+    pub(crate) fn sun_at(
+        &self,
+        frame: u32,
+        forecast: &super::climate::Climate,
+    ) -> Option<[f32; 4]> {
+        (self.style.sun_shadows > 0)
+            .then(|| atmosphere::sunlight(&self.style, frame, forecast.terrain_air()))
     }
 
     pub(crate) fn profile(&self) -> LandscapeProfile {
@@ -247,7 +263,7 @@ impl Landscape {
         if self.crown_span == 0. {
             return view;
         }
-        let [x, _, _, power] = atmosphere::sunlight(&self.style, frame);
+        let [x, _, _, power] = atmosphere::sunlight(&self.style, frame, self.sky.air);
         let cast = if power > 0. { x } else { 0.34 };
         let falling = self.cover.as_ref().is_some_and(|c| c.toppling());
         canopy::tile_view(view, self.crown_span, cast, falling)
@@ -565,12 +581,15 @@ impl Landscape {
         });
         let air = forecast.terrain_air();
         let ground = forecast.field().ground();
-        let mut w = climate(&self.style, frame);
+        let mut w = ground_cover(&self.style, frame, air.is_some() && !ground.active());
         if ground.active() {
             w.wet = (ground.base.soil[0] * 100.).round() as u8;
             w.snow = (ground.base.soil[1] * 100.).round() as u8;
         }
-        let climate_changed = self.ground != ground || w != self.weather;
+        let climate_changed = self.ground != ground
+            || w != self.weather
+            || atmosphere::cloud_cover(&self.style, air)
+                != atmosphere::cloud_cover(&self.style, self.sky.air);
         self.ground = ground;
         self.weather = w;
         if self.last == Some(frame) {
