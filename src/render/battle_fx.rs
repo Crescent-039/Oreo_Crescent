@@ -52,6 +52,7 @@ pub(crate) struct Plan {
     pub coverage: f32,
     pub passes: u32,
     pub copies: u32,
+    pub underlay: bool,
     pub batches: u32,
 }
 
@@ -59,9 +60,14 @@ impl Plan {
     pub fn sort(&mut self, book: &Book) {
         // Preserve authored order even when transparent layers overlap.
         self.draws.sort_by_key(|d| (d.stage, d.phase, d.order));
+        let materials: Vec<_> = book.manifest.materials.values().collect();
+        self.underlay = self.draws.iter().any(|d| {
+            let m = materials[d.material];
+            book.shaders[&m.shader].underlay
+        });
+        self.copies = u32::from(self.underlay);
         let mut prior = None;
         let mut copy = false;
-        let materials: Vec<_> = book.manifest.materials.values().collect();
         for d in &self.draws {
             let k = (d.stage, d.phase, d.material);
             if prior != Some(k) {
@@ -90,6 +96,34 @@ struct Canvas {
     snapshot: wgpu::Texture,
     read: wgpu::TextureView,
 }
+impl Canvas {
+    fn capture(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::Texture, rect: [u32; 4]) {
+        let [x, y, width, height] = rect;
+        if width == 0
+            || height == 0
+            || x.saturating_add(width) > target.width()
+            || y.saturating_add(height) > target.height()
+            || target.size() != self.snapshot.size()
+        {
+            return;
+        }
+        let origin = wgpu::Origin3d { x, y, z: 0 };
+        let mut from = target.as_image_copy();
+        let mut to = self.snapshot.as_image_copy();
+        from.origin = origin;
+        to.origin = origin;
+        encoder.copy_texture_to_texture(
+            from,
+            to,
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+}
+
 pub(crate) struct Renderer {
     device: wgpu::Device,
     format: TextureFormat,
@@ -98,6 +132,7 @@ pub(crate) struct Renderer {
     materials: Vec<Material>,
     sampler: wgpu::Sampler,
     canvas: Option<Canvas>,
+    underlay: Option<Canvas>,
     frame: wgpu::Buffer,
     quads: wgpu::Buffer,
     empty_mask: wgpu::TextureView,
@@ -238,6 +273,7 @@ impl Renderer {
                 sampled(wgpu::TextureSampleType::Float { filterable: false }),
                 uniform,
                 color,
+                color,
             ],
         );
         let art_layout = layout(device, &[color, color]);
@@ -344,6 +380,7 @@ impl Renderer {
             materials,
             sampler,
             canvas: None,
+            underlay: None,
             frame: buffer(64, BufferUsages::UNIFORM),
             quads: buffer(
                 (MAX_INSTANCES * size_of::<Quad>()) as u64,
@@ -378,14 +415,10 @@ impl Renderer {
             return;
         }
         let size = target.size();
-        if plan.copies > 0
-            && self
-                .canvas
-                .as_ref()
-                .is_none_or(|c| c.snapshot.size() != size)
-        {
+        let resized = |c: &Canvas| c.snapshot.size() != size;
+        let make_canvas = |label| {
             let snapshot = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("BattleFX battlefield snapshot"),
+                label: Some(label),
                 size,
                 mip_level_count: 1,
                 sample_count: 1,
@@ -398,7 +431,13 @@ impl Renderer {
                 format: Some(self.encoded),
                 ..Default::default()
             });
-            self.canvas = Some(Canvas { snapshot, read });
+            Canvas { snapshot, read }
+        };
+        if plan.copies > u32::from(plan.underlay) && self.canvas.as_ref().is_none_or(resized) {
+            self.canvas = Some(make_canvas("BattleFX battlefield snapshot"));
+        }
+        if plan.underlay && self.underlay.as_ref().is_none_or(resized) {
+            self.underlay = Some(make_canvas("BattleFX ground before objects"));
         }
         let [x, y, w, h] = viewport;
         let srgb = self.encoded.is_srgb() || self.encoded == TextureFormat::Rgba16Float;
@@ -423,6 +462,17 @@ impl Renderer {
             .write_buffer(&self.frame, 0, bytemuck::cast_slice(&constants));
         gpu.queue()
             .write_buffer(&self.quads, 0, bytemuck::cast_slice(&instances));
+    }
+
+    pub fn remember_ground(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::Texture,
+        viewport: [u32; 4],
+    ) {
+        if let Some(canvas) = &self.underlay {
+            canvas.capture(encoder, target, viewport);
+        }
     }
 
     pub fn draw(
@@ -466,6 +516,7 @@ impl Renderer {
                 BindingResource::TextureView(fog),
                 params.as_entire_binding(),
                 BindingResource::TextureView(terrain.unwrap_or(&self.dry)),
+                BindingResource::TextureView(self.underlay.as_ref().map_or(&self.dry, |c| &c.read)),
             ],
         );
         let mut index = plan.draws.partition_point(|d| d.stage < stage);
@@ -481,20 +532,7 @@ impl Renderer {
                 .any(|d| self.materials[d.material].scene)
             {
                 let Some(canvas) = &self.canvas else { return };
-                let origin = wgpu::Origin3d { x, y, z: 0 };
-                let mut from = target.as_image_copy();
-                let mut to = canvas.snapshot.as_image_copy();
-                from.origin = origin;
-                to.origin = origin;
-                encoder.copy_texture_to_texture(
-                    from,
-                    to,
-                    wgpu::Extent3d {
-                        width: w,
-                        height: h,
-                        depth_or_array_layers: 1,
-                    },
-                );
+                canvas.capture(encoder, target, viewport);
             }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("BattleFX composite"),

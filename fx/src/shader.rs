@@ -12,6 +12,7 @@ const ENTRY: &str = include_str!("fragment.wgsl");
 pub struct Shader {
     pub source: String,
     pub scene: bool,
+    pub underlay: bool,
     pub owners: bool,
     pub terrain: bool,
     pub cost: usize,
@@ -167,7 +168,7 @@ pub fn compile(body: &str) -> Result<Shader> {
         )
     })?;
     ensure!(
-        module.entry_points.len() == 2 && module.global_variables.len() == 10,
+        module.entry_points.len() == 2 && module.global_variables.len() == 11,
         "unexpected resource or entry point"
     );
     naga::valid::Validator::new(
@@ -197,11 +198,23 @@ pub fn compile(body: &str) -> Result<Shader> {
         }
         costs.insert(h.index(), n);
     }
+    // Only actual identifiers request extra frame inputs. Do not charge
+    // comments (including inactive shader examples) or longer local names.
+    let uses = |needle: &str| {
+        body.lines().any(|line| {
+            line.split("//")
+                .next()
+                .unwrap_or_default()
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|token| token == needle)
+        })
+    };
     Ok(Shader {
         source,
-        scene: body.contains("fx_scene"),
-        owners: body.contains("fx_object") || body.contains("fx_target"),
-        terrain: body.contains("fx_terrain"),
+        scene: uses("fx_scene"),
+        underlay: uses("fx_underlay"),
+        owners: uses("fx_object") || uses("fx_target"),
+        terrain: uses("fx_terrain"),
         cost,
     })
 }

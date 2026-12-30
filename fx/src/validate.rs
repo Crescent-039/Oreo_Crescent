@@ -421,8 +421,10 @@ fn check(m: &Manifest) -> Result<()> {
             "replaceNative needs an animation binding and an unmasked origin layer in body or world"
         );
         ensure!(
-            b.event != Event::Object || b.name.is_some(),
-            "object binding {i} needs an exact type"
+            b.event != Event::Object
+                || b.name.is_some()
+                || b.when.as_ref().is_some_and(|w| w.departing == Some(true)),
+            "object binding {i} needs an exact type unless when.departing is true"
         );
         if let Some(state) = &b.when {
             ensure!(
@@ -477,6 +479,10 @@ pub fn load(data: &[u8], mut read: impl FnMut(&str, usize) -> Result<Arc<[u8]>>)
             mat.stage != Stage::Ground || !shaders[&mat.shader].owners,
             "ground material {key} reads object coverage"
         );
+        ensure!(
+            mat.stage != Stage::Ground || !shaders[&mat.shader].underlay,
+            "ground material {key} cannot read its own unfinished underlay"
+        );
         for path in mat.texture.iter().chain(&mat.auxiliary) {
             if !textures.contains_key(path) {
                 let bytes = read(path, MAX_TEXTURE).with_context(|| path.clone())?;
@@ -520,7 +526,7 @@ pub fn capabilities() -> Value {
             "color":"straight alpha display RGB. Do not premultiply. fx_terrain returns water,elevation,coverage. fx_scene samples the battlefield snapshot at the beginning of this pass.",
             "source":"Only bounded functions. Use Fx and the listed fx_ helpers. No attributes, loops, globals, storage, direct textures, external reads, raw GPU commands or callbacks into simulation."},
         "authoring":{
-            "bindings":"event, effect, optional exact name, radius in cells, delay and duration in ticks, seed, strength, params. start accepts cell or waypoint. object requires an exact type name, with optional when.health [min,max] in [0,1], when.moving and when.protected. Triggers on entry, follows while visible and matching. animation requires a name. replaceNative only affects the matching visible standalone animation.",
+            "bindings":"event, effect, optional exact name, radius in cells, delay and duration in ticks, seed, strength, params. start accepts cell or waypoint. object requires an exact type name, with optional when.health [min,max] in [0,1], when.moving, when.protected and when.departing. Only departing=true may omit the type, to cover units entering a teleport. Triggers on entry, follows while visible and matching. animation requires a name. replaceNative only affects the matching visible standalone animation.",
             "effects":"duration, cycles (0 persistent), priority (admission only), radius, strength, onLost stop|fade|detach, parameters [{name,value}], layers",
             "socket":{"scope":"layer, origin or target without history. Optional GLB node on a visible unit/aircraft, exact case. If missing use flh or skip when required. orient follows projected +Z or pivot. directions 8/16/32, consecutive equal clips per facing; firstFacing 0..255 then clockwise unless reverse. Choose orient or directions.","example":{"node":"Exhaust.L","required":false,"pivot":"body","flh":[-80,32,50],"orient":true}},
             "sounds":{"scope":"effect. Up to eight one-shots by registered Voc ID. First cycle only. Same ID shares cooldown. Eight requests per committed tick. Never use raw file paths.","example":[{"at":3,"anchor":"target","sound":"TankMove","cooldown":6}]},
@@ -531,7 +537,7 @@ pub fn capabilities() -> Value {
             "examples":"examples/gameplay/BattleFX",
             "independentValidation":"Use a matching Oreo build, a field probe and visually check the styled scene. A passed compiler is not a GPU result."
         },
-        "direct":["battlefield-refraction","heat-shimmer","depth-fade","target-outline","ground-projection","sprite-replacement","screen-tint","animated-atlas","paired-channel-atlas","fixed-step-volume-projection","particle-arc","recorded-path","object-state","client-side-HUD-control","ordered-multipass","terrain-wave-front","unit-glb-node","flat-mount","facing-clips","audio-one-shots","sensitivity-controls"],
+        "direct":["battlefield-refraction","visible-ground-underlay","heat-shimmer","depth-fade","target-outline","ground-projection","sprite-replacement","screen-tint","animated-atlas","paired-channel-atlas","fixed-step-volume-projection","particle-arc","recorded-path","object-state","client-side-HUD-control","ordered-multipass","terrain-wave-front","unit-glb-node","flat-mount","facing-clips","audio-one-shots","sensitivity-controls"],
         "runtime":{"scope":"Desktop Oreo with BattleFX v1. GPU, visibility, enabled terrain and available assets are checked during play.",
             "quality":["low","medium","high","auto","off"],"adaptive":"auto follows the existing OREO_TERRAIN_TARGET_MS GPU budget on procedural maps when supported; otherwise high. OREO_TERRAIN_PROFILE=1 reports BattleFX phase time.","watch":"opt-in offline only","probes":"geometry.battleFX contains active, dropped, degraded, replacements, masks and vegetation counters."},
         "stages":["ground","body","world"],"blend":["alpha","add","multiply"],"masks":["none","ground","object","target"],
@@ -539,7 +545,7 @@ pub fn capabilities() -> Value {
         "motion":["static","burst","orbit","fly","beam","trail"],
         "handles":["FX.spawn","FX.update","FX.stop","FX.signal"],
         "shade":"fn shade(f: Fx) -> vec4f", "art":"flat .fx.wgsl functions and PNG atlases. texture and optional auxiliary use the same grid. fx_integrate samples density from alpha, accumulated front-to-back at 8 steps.",
-        "inputs":["fx_scene","fx_visibility","fx_depth","fx_soft","fx_object","fx_target","fx_terrain",
+        "inputs":["fx_scene","fx_underlay","fx_visibility","fx_depth","fx_soft","fx_object","fx_target","fx_terrain",
             "fx_world","fx_image","fx_smooth_image","fx_aux","fx_aux_frame","fx_integrate","fx_frame","fx_volume","fx_hash","fx_noise","fx_ring"],
         "limits":{"casts":MAX_LIVE,"instances":MAX_INSTANCES,"passesPerStage":MAX_PHASES,
             "shaders":48,"layers":32,"parameters":8,"keys":32,"duration":MAX_DURATION,"radius":MAX_RADIUS,
@@ -561,7 +567,7 @@ pub fn receipt(book: &Book) -> Value {
             (
                 name,
                 json!({
-                    "scene":s.scene,"terrain":s.terrain,"objectCoverage":s.owners,"cost":s.cost
+                    "scene":s.scene,"underlay":s.underlay,"terrain":s.terrain,"objectCoverage":s.owners,"cost":s.cost
                 }),
             )
         })

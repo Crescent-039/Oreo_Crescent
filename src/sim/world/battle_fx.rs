@@ -9,7 +9,18 @@ pub struct VisualAnchor {
     pub position: [i32; 3],
     pub generation: i32,
     pub protected: bool,
+    pub departing: bool,
     pub projectile: bool,
+}
+
+impl crate::sim::game_entity::GameEntity {
+    /// A departure can still be drawn. Other uses of the shared warped-out
+    /// bit (temporal erasure or building shift) never opt in.
+    pub fn fx_departing(&self) -> bool {
+        self.chrono_warp().is_some_and(|w| w.is_departing())
+            && self.temporal.chain_head().is_none()
+            && !self.ares_chronoshifting()
+    }
 }
 
 impl Simulation {
@@ -52,7 +63,11 @@ impl Simulation {
         all: bool,
     ) -> Option<VisualAnchor> {
         if let Some(e) = self.substrate.entities.get(id) {
-            if !e.lifecycle.object_alive() || e.lifecycle.in_limbo() || e.is_warped_out() {
+            let departing = e.fx_departing();
+            if !e.lifecycle.object_alive()
+                || e.lifecycle.in_limbo()
+                || (e.is_warped_out() && !departing)
+            {
                 return None;
             }
             if !all {
@@ -82,6 +97,7 @@ impl Simulation {
                 position: [a.x, a.y, a.z],
                 generation: e.native_unique_id(),
                 protected: is_invulnerable(e.invulnerability.as_ref(), self.session.binary_frame()),
+                departing,
                 projectile: false,
             });
         }
@@ -95,6 +111,7 @@ impl Simulation {
             position,
             generation: p.native_unique_id(),
             protected: false,
+            departing: false,
             projectile: true,
         })
     }

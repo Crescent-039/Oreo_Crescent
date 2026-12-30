@@ -210,6 +210,7 @@ impl BattleFx {
         fires: &[SimFireEvent],
         player: Option<&str>,
         targeting: bool,
+        hidden: &BTreeSet<crate::sim::anim_class::AnimId>,
         all: bool,
         online: bool,
     ) {
@@ -231,6 +232,7 @@ impl BattleFx {
             sim,
             rules,
             viewer: player.and_then(|n| sim.interner().get(n)),
+            hidden,
             all,
         };
         let names = sim.interner();

@@ -3551,6 +3551,20 @@ fn finish_simulation_frame(
                 &resources.rules,
                 local_owner_name.as_deref(),
             );
+            // Both authored and built-in draws must see the same local exclusions
+            // on this tick. Preserve the original sound delivery order below.
+            let mut placement_sounds = crate::audio::events::SoundEventQueue::new();
+            let targeting = super::super_selection::chrono_warp_selected(
+                state.match_state.input.targeting_mode.as_ref(),
+                &resources.rules,
+            );
+            super::super_selection::hide_placement_anims(
+                &mut state.match_state.match_presentation.hidden_super_anims,
+                sim,
+                targeting,
+                local_owner_name.as_deref(),
+                &mut placement_sounds,
+            );
             if tick_result.frame_committed {
                 state.match_state.match_presentation.battle_fx.observe(
                     sim,
@@ -3560,10 +3574,8 @@ fn finish_simulation_frame(
                     &surface_impacts,
                     &output.fire_events,
                     local_owner_name.as_deref(),
-                    super::super_selection::chrono_warp_selected(
-                        state.match_state.input.targeting_mode.as_ref(),
-                        &resources.rules,
-                    ),
+                    targeting,
+                    &state.match_state.match_presentation.hidden_super_anims,
                     state.match_state.sandbox_full_visibility,
                     state.match_state.live_network.is_some(),
                 );
@@ -3638,16 +3650,9 @@ fn finish_simulation_frame(
             // frame-tail suffix. Both passes follow the same voice gates.
             hud_messages.extend(prefix_eva_text.drain(..));
             hud_messages.extend(eva_text_messages);
-            super::super_selection::hide_placement_anims(
-                &mut state.match_state.match_presentation.hidden_super_anims,
-                sim,
-                super::super_selection::chrono_warp_selected(
-                    state.match_state.input.targeting_mode.as_ref(),
-                    &resources.rules,
-                ),
-                local_owner_name.as_deref(),
-                &mut state.match_state.match_audio.sound_events,
-            );
+            for sound in placement_sounds.drain() {
+                state.match_state.match_audio.sound_events.push(sound);
+            }
         }
         // The client writes a deferred frame recorded, in order, now that the
         // world is no longer borrowed.

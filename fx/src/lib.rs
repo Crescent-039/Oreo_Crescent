@@ -369,12 +369,16 @@ pub struct ObjectState {
     pub moving: Option<bool>,
     #[serde(default)]
     pub protected: Option<bool>,
+    /// Visible entities in the departure phase of a teleport.
+    #[serde(default)]
+    pub departing: Option<bool>,
 }
 impl ObjectState {
-    pub fn matches(&self, health: f32, moving: bool, protected: bool) -> bool {
+    pub fn matches(&self, health: f32, moving: bool, protected: bool, departing: bool) -> bool {
         self.health.is_none_or(|[a, b]| (a..=b).contains(&health))
             && self.moving.is_none_or(|v| moving == v)
             && self.protected.is_none_or(|v| protected == v)
+            && self.departing.is_none_or(|v| departing == v)
     }
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]

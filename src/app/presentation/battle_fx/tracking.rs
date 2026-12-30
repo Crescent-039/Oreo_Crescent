@@ -22,11 +22,17 @@ impl BattleFx {
         let sim = view.sim;
         let names = sim.interner();
         let mut watches = BTreeMap::new();
+        let mut departures = Vec::new();
         for (index, b) in book.manifest.bindings.iter().enumerate() {
-            if b.event == Event::Object
-                && let Some(id) = b.name.as_ref().and_then(|n| names.get(n))
-            {
-                watches.entry(id).or_insert_with(Vec::new).push((index, b));
+            if b.event != Event::Object {
+                continue;
+            }
+            if let Some(name) = &b.name {
+                if let Some(id) = names.get(name) {
+                    watches.entry(id).or_insert_with(Vec::new).push((index, b));
+                }
+            } else if b.when.as_ref().is_some_and(|w| w.departing == Some(true)) {
+                departures.push((index, b));
             }
         }
         let now = self.now;
@@ -34,9 +40,10 @@ impl BattleFx {
         let mut entered = Vec::new();
         let mut room = MAX_TRACKED;
         'objects: for (id, entity) in sim.entities().iter_sorted() {
-            let Some(matches) = watches.get(&entity.type_ref()) else {
+            let matches = watches.get(&entity.type_ref());
+            if matches.is_none() && (departures.is_empty() || !entity.fx_departing()) {
                 continue;
-            };
+            }
             if room == 0 {
                 self.dropped += 1;
                 break;
@@ -44,6 +51,9 @@ impl BattleFx {
             let Some(a) = sim.fx_anchor(view.rules, id, view.viewer, view.all) else {
                 continue;
             };
+            if matches.is_none() && !a.departing {
+                continue;
+            }
             let Some(kind) = names.object_type(entity.type_ref(), view.rules) else {
                 continue;
             };
@@ -74,7 +84,8 @@ impl BattleFx {
                     projectile: false,
                 }),
             };
-            for &(index, b) in matches {
+            let others = if a.departing { &departures[..] } else { &[] };
+            for &(index, b) in matches.into_iter().flatten().chain(others) {
                 if room == 0 {
                     self.dropped += 1;
                     break 'objects;
@@ -82,7 +93,7 @@ impl BattleFx {
                 room -= 1;
                 if b.when
                     .as_ref()
-                    .is_some_and(|w| !w.matches(health, moving, a.protected))
+                    .is_some_and(|w| !w.matches(health, moving, a.protected, a.departing))
                 {
                     continue;
                 }

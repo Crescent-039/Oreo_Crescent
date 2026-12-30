@@ -71,6 +71,7 @@ struct View<'a> {
     sim: &'a Simulation,
     rules: &'a RuleSet,
     viewer: Option<InternedId>,
+    hidden: &'a BTreeSet<crate::sim::anim_class::AnimId>,
     all: bool,
 }
 impl View<'_> {
@@ -132,7 +133,8 @@ impl View<'_> {
     /// slots and attached status pieces regardless of the requested name.
     fn animation(&self, key: Native) -> Option<Point> {
         let a = self.sim.anim(key.id)?;
-        if a.native_unique_id() != key.generation
+        if self.hidden.contains(&key.id)
+            || a.native_unique_id() != key.generation
             || a.type_id() != key.kind
             || a.owner_entity().is_some()
             || a.building_slot().is_some()
@@ -206,6 +208,11 @@ impl Cast {
             return false;
         }
         let origin = if let Some(key) = self.animation {
+            // Explicitly hidden placement art must never leave a fade or a
+            // detached marker, even if a material uses onLost=detach.
+            if view.hidden.contains(&key.id) {
+                return false;
+            }
             if let Some(p) = view.animation(key) {
                 self.origin.xyz = p;
                 true

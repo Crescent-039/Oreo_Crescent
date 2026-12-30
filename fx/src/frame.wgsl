@@ -15,6 +15,7 @@ struct PrFog { origin: vec2f, enabled: u32, fog_strength: u32 };
 @group(0) @binding(5) var pr_fog: texture_2d<f32>;
 @group(0) @binding(6) var<uniform> pr_fog_params: PrFog;
 @group(0) @binding(7) var pr_terrain: texture_2d<f32>;
+@group(0) @binding(8) var pr_underlay: texture_2d<f32>;
 @group(1) @binding(0) var pr_art: texture_2d<f32>;
 @group(1) @binding(1) var pr_aux: texture_2d<f32>;
 
@@ -88,6 +89,13 @@ fn pr_decode(v: vec3f) -> vec3f {
 }
 fn fx_scene(p: vec2f) -> vec4f {
     let s = textureSampleLevel(pr_scene,pr_linear,pr_limit(p)/pr_frame.size.xy,0.0);
+    let rgb = select(s.rgb,pr_encode(s.rgb),pr_frame.size.w>0.5);
+    return vec4f(rgb,1)*fx_visibility(p);
+}
+// Same-frame tactical ground including Ground FX, captured before the object
+// sweep. The exposed pixels obey the same viewport and shroud as fx_scene.
+fn fx_underlay(p: vec2f) -> vec4f {
+    let s = textureSampleLevel(pr_underlay,pr_linear,pr_limit(p)/pr_frame.size.xy,0.0);
     let rgb = select(s.rgb,pr_encode(s.rgb),pr_frame.size.w>0.5);
     return vec4f(rgb,1)*fx_visibility(p);
 }

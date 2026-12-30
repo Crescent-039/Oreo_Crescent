@@ -15,6 +15,26 @@ fn read(v: &Value) -> anyhow::Result<Book> {
     })
 }
 #[test]
+fn underlay_is_scoped_to_body_and_world() {
+    let sample = "fn shade(f: Fx)->vec4f {return fx_underlay(f.pixel);}";
+    let shader = compile(sample).unwrap();
+    assert!(shader.underlay && !shader.scene);
+    assert!(
+        !compile("// fx_underlay(f.pixel)\nfn shade(f:Fx)->vec4f {return vec4f(0.);}")
+            .unwrap()
+            .underlay
+    );
+    let mut v = document();
+    for stage in ["world", "body", "ground"] {
+        v["materials"]["smoke"]["stage"] = json!(stage);
+        let b = load(&serde_json::to_vec(&v).unwrap(), |_, _| {
+            Ok(sample.as_bytes().into())
+        });
+        assert_eq!(b.is_ok(), stage != "ground");
+    }
+}
+
+#[test]
 fn material_abi() {
     let b = read(&document()).unwrap();
     assert_eq!(receipt(&b)["effects"]["pulse"]["instances"], 153);
@@ -205,6 +225,20 @@ fn moving_targets_share_no_random_state() {
 }
 
 #[test]
+fn unnamed_watch_is_scoped_to_departing_entities() {
+    let mut d = document();
+    d["bindings"] = json!([{"event":"object","effect":"pulse","when":{"departing":true}}]);
+    let b = read(&d).unwrap();
+    let state = b.manifest.bindings[0].when.as_ref().unwrap();
+    assert!(state.matches(0.9, false, true, true));
+    assert!(!state.matches(0.9, false, true, false));
+    d["bindings"][0]["when"]["departing"] = json!(false);
+    assert!(read(&d).is_err());
+    d["bindings"][0]["name"] = json!("Tank");
+    assert!(read(&d).is_ok());
+}
+
+#[test]
 fn object_gates_and_recorded_paths_are_bounded() {
     let mut d = document();
     d["bindings"] = json!([{"event":"object","name":"Tank","effect":"pulse",
@@ -214,10 +248,10 @@ fn object_gates_and_recorded_paths_are_bounded() {
         json!([{"material":"smoke","motion":"beam","count":4,"history":10}]);
     let b = read(&d).unwrap();
     let state = b.manifest.bindings[0].when.as_ref().unwrap();
-    assert!(state.matches(0.65, true, false));
-    assert!(!state.matches(0.5, false, false));
-    assert!(!state.matches(0.5, true, true));
-    assert!(!state.matches(0.83, true, false));
+    assert!(state.matches(0.65, true, false, false));
+    assert!(!state.matches(0.5, false, false, false));
+    assert!(!state.matches(0.5, true, true, false));
+    assert!(!state.matches(0.83, true, false, false));
     let env = Envelope {
         origin: [0.; 2],
         target: [0.; 2],

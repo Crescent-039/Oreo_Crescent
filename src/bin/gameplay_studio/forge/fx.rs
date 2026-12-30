@@ -422,6 +422,7 @@ pub(super) fn profile(s: &Service, p: &Value) -> Result<Value> {
     let mut changes = BTreeMap::<u32, i64>::new();
     let mut phases = std::collections::BTreeSet::new();
     let mut reads = std::collections::BTreeSet::new();
+    let mut underlay = false;
     let (mut candidates, mut omitted, mut coverage, mut terrain) = (0usize, 0usize, false, false);
     for l in &e.layers {
         let id = if usize::from(l.min_quality) <= quality {
@@ -440,6 +441,7 @@ pub(super) fn profile(s: &Service, p: &Value) -> Result<Value> {
             reads.insert(stage);
         }
         coverage |= shader.owners || l.mask != oreo_fx::Mask::None;
+        underlay |= shader.underlay;
         terrain |= shader.terrain;
         candidates += l.count as usize;
         let span = l.span.unwrap_or(1. - l.start - l.stagger);
@@ -467,7 +469,7 @@ pub(super) fn profile(s: &Service, p: &Value) -> Result<Value> {
         json!({"effect":key,"quality":quality,"copies":copies,"cycleTicks":e.duration,
         "peakWindows":count,"firstPeak":first,"cap":cap,"overInstanceBudget":count>cap,
         "visits":visits,"visitLimit":max_visits,"overVisitBudget":visits>max_visits,
-        "disabledByQuality":omitted*copies,"phaseUpperBound":phases.len(),"sceneCopyUpperBound":reads.len(),
+        "disabledByQuality":omitted*copies,"phaseUpperBound":phases.len(),"sceneCopyUpperBound":reads.len()+usize::from(underlay),"needsUnderlay":underlay,
         "unitMask":coverage,"terrainMask":terrain,
         "packageTextureBytes":book.textures.values().map(|t|t.rgba.len()).sum::<usize>(),
         "basis":"Estimated active integer tick windows. Ignores transparency, pixel cost, occlusion and camera. Use a field trial for measured coverage."}),

@@ -11,6 +11,9 @@ use serde_json::{Value, json};
 
 impl BattleFx {
     pub fn has_stage(&self, stage: Stage) -> bool {
+        if stage == Stage::Ground && self.plan.underlay {
+            return true;
+        }
         self.plan.draws.iter().any(|d| d.stage == stage)
     }
     pub fn tracks_models(&self) -> bool {
@@ -488,6 +491,10 @@ impl BattleFx {
         renderer.draw(
             encoder, target, depth, viewport, stage, &self.plan, shroud, owners, terrain,
         );
+        // Ground dispatch is unconditional even in scenes with only Body FX.
+        if stage == Stage::Ground && self.plan.underlay {
+            renderer.remember_ground(encoder, target, viewport);
+        }
     }
 
     pub fn diagnostic(&self) -> Value {
@@ -518,7 +525,7 @@ impl BattleFx {
             "enabled":self.book.is_some()&&!self.failed,"tick":self.now,"active":self.casts.len(),
             "drawn":p.draws.len(),"nativeReplacements":p.replaced.len(),"culled":p.culled,"dropped":p.dropped,"degraded":p.degraded,
             "rejected":self.rejected,"castDrops":self.dropped,"coverage":p.coverage,
-            "missingCoverage":self.missing_coverage.get(),"passes":p.passes,"copies":p.copies,"batches":p.batches,
+            "missingCoverage":self.missing_coverage.get(),"passes":p.passes,"copies":p.copies,"underlay":p.underlay,"batches":p.batches,
             "tracked":self.observations.active.len(),
             "glbMarkers":p.markers,"flatMarkers":p.flat_markers,"missingMarkers":p.missing_markers,"unavailablePoses":p.no_pose,
             "audioCues":self.audio.sent,"limitedCues":self.audio.limited,"reducedLayers":p.reduced,
