@@ -1272,6 +1272,63 @@ fn commit_entity(
     death: &mut DeathEffects,
     under_attack_events: &mut Vec<UnderAttackEvent>,
 ) -> i32 {
+    // Split a normal positive packet exactly once, before either receiver's
+    // armor. Forced removal, live writebacks and repairs must retain their ABI.
+    let mut child = *event;
+    if !event.suicide_self
+        && !event.receiver_flags.ignore_defenses
+        && event.damage_writeback.is_none()
+        && event.damage > 0
+        && let Some(unit) = world
+            .substrate
+            .entities
+            .get(event.target_id)
+            .filter(|u| u.is_live_on_map())
+        && let Some(link) = unit.mount_link()
+        && let Some((parent, share)) = link.damage(&world.substrate.entities, event.damage)
+    {
+        let forwarded = EntityDamageEvent {
+            target_id: parent,
+            damage: share,
+            ..*event
+        };
+        let result = commit_entity_packet(
+            world,
+            run,
+            &forwarded,
+            frame,
+            rules,
+            overlay_registry,
+            death,
+            under_attack_events,
+        );
+        child.damage -= share;
+        if child.damage == 0 {
+            return result;
+        }
+    }
+    commit_entity_packet(
+        world,
+        run,
+        &child,
+        frame,
+        rules,
+        overlay_registry,
+        death,
+        under_attack_events,
+    )
+}
+
+fn commit_entity_packet(
+    world: &mut Simulation,
+    run: &mut ReceiverRun,
+    event: &EntityDamageEvent,
+    frame: ReceiverFrame,
+    rules: &RuleSet,
+    overlay_registry: Option<&OverlayTypeRegistry>,
+    death: &mut DeathEffects,
+    under_attack_events: &mut Vec<UnderAttackEvent>,
+) -> i32 {
     let ReceiverFrame {
         tick: current_tick,
         scenario_no_damage,

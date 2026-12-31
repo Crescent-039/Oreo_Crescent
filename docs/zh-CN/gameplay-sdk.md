@@ -117,7 +117,7 @@ end)
 | --- | --- | --- |
 | 决策 | `BeforeDamage`、`BeforeDeath`、`BeforeFire`、`BeforeRetaliate`、`BeforeDeploy`、`IdleMission` | 用 `e.previous` 接续前一个处理器，`e.native` 是基础结果。返回 `nil` 保持结果。伤害返回整数，其他事件遵循各自的引擎值域 |
 | 命令与生产 | `BeforeOrder`、`BeforeProduction`、`ProductionAllowed`、`BeforeDefeat` | 规则拦截。`BeforeDefeat` 由模式结算也会订阅，避免多个插件互相覆盖 |
-| 弹体 | `OnProjectileUpdate` | 按 `projectile` 类型过滤。`e.source` 和 `e.target` 为当前来源与目标。`e.canReflect` 为真时返回 `"reflect"` 会让原弹体沿直线飞向拦截时的发射者位置。伤害归拦截者，保留弹头、射程、引信与碰撞。每发限一次，`e.reflected` 表示已经折返。其他返回值不干预飞行。仅支持对准存活敌对实体的普通飞行弹体，双方均须在场，排除垂直弹、核弹和非伤害弹。参见 [AegisLab](../../examples/gameplay/AegisLab) |
+| 弹体 | `OnProjectileUpdate` | 可[返回飞行控制表](native-combat.md)指定候选位置、速度、数据、目标和引爆。按 `projectile` 类型过滤。`e.source` 和 `e.target` 为当前来源与目标。`e.canReflect` 为真时返回 `"reflect"` 会让原弹体沿直线飞向拦截时的发射者位置。伤害归拦截者，保留弹头、射程、引信与碰撞。每发限一次，`e.reflected` 表示已经折返。反射仅支持对准存活敌对实体的普通飞行弹体，双方均须在场，排除垂直弹、核弹和非伤害弹。参见 [AegisLab](../../examples/gameplay/AegisLab) |
 | 模拟通知 | `AfterDamage`、`OnKill`、`AfterFire`、`OnBirth`、`OnOrder`、`OnOrderRefused`、`OnProductionComplete`、`OnOwnershipChanged`、`OnDetonate`、`OnTargetChanged`、`OnPromotion`、`OnDeploy`、`OnSuperWeapon` | 按对应底层事件读取 `subject`、`frame` 等字段 |
 | 区域 | `OnEnterArea`、`OnLeaveArea` | 传入 `area`，可选 `interval` 和 `frames`，复用 `vera.watch_area` 的查询定义。注册时复制筛选条件，采样消耗所属插件的执行预算 |
 | SDK 通知 | `OnAttributeChanged`、`OnResourceChanged`、`OnScoreChanged`、`OnCommandRejected`、`OnRespawn`、`OnMatchEnd`、`OnBehaviorStep`、`OnTimelineKey`、`OnTimelineFinished` | 通常只通知所属插件。结束事件会发给所有插件。决策期间的 SDK 通知延后处理 |

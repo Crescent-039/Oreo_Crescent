@@ -136,6 +136,9 @@ pub enum ProjectileTrajectory {
         acceleration: i32,
         max_speed: i32,
     },
+    /// Native point defence follows a sampled airborne coordinate, never the
+    /// ground at the centre of its temporary FireAt target cell.
+    Intercept,
 }
 
 /// Native guided-flight controls. Velocity alone owns direction and magnitude.
@@ -2294,6 +2297,31 @@ impl ProjectileStore {
         }
     }
 
+    pub(crate) fn start_interception(&mut self, id: u64) {
+        let Some(b) = self.get_mut(id) else { return };
+        if let Some(guidance) = b.guidance.take() {
+            b.speed_leptons_per_frame = guidance.max_speed.clamp(1, u16::MAX as i32) as u16;
+        }
+        b.trajectory = ProjectileTrajectory::Intercept;
+        // The relative-motion detector owns contact for these rounds. A
+        // cell proximity fuse could remove one before the next control step.
+        b.ranged_fuse = false;
+    }
+
+    /// Exchange the installed round while retaining identity, original firer,
+    /// flight integrator, fuse and target. Existing module handles remain live.
+    pub(crate) fn exchange_round(&mut self, id: u64, payload: ProjectilePayload) {
+        if let Some(shot) = self.get_mut(id) {
+            // Keep the original owner, damage multipliers, building aim and
+            // remaining Ares range. Only replace the weapon's own fields.
+            shot.payload.base_damage = payload.base_damage;
+            shot.payload.warhead = payload.warhead;
+            shot.payload.projectile_type = payload.projectile_type;
+            shot.payload.installed_weapon = payload.installed_weapon;
+            shot.payload.bright = payload.bright;
+        }
+    }
+
     /// Replace the target, previous homing sample and velocity together.
     /// Using get_mut also updates the pointer-expiry index.
     pub(crate) fn kratos_redirect(
@@ -2730,6 +2758,21 @@ impl Projectile {
             step.candidate
         } else {
             match projectile.trajectory {
+                ProjectileTrajectory::Intercept => {
+                    let aim = projectile.last_target_position;
+                    if coord_distance(previous_position, aim)
+                        <= i32::from(projectile.speed_leptons_per_frame)
+                    {
+                        aim
+                    } else {
+                        let step = projectile.velocity.integer_projection();
+                        ProjectileCoord::new(
+                            previous_position.x.saturating_add(step.x),
+                            previous_position.y.saturating_add(step.y),
+                            previous_position.z.saturating_add(step.z),
+                        )
+                    }
+                }
                 ProjectileTrajectory::Straight => {
                     let candidate = step_toward(
                         projectile.position,
@@ -2805,6 +2848,7 @@ impl Projectile {
         // A module-moved bullet takes this tail whatever its ROT, with the
         // velocity the module left (RFC 0001 section 9).
         if (projectile.guidance.is_none() || module_motion.is_some())
+            && projectile.trajectory != ProjectileTrajectory::Intercept
             && let Some(ProjectileCollisionResponse::Ordinary {
                 candidate: selected,
                 velocity,

@@ -263,6 +263,53 @@ static void initialize(lua_State *L,VM *v) {
     lua_call(L,0,0);
 }
 
+/* A native Lua flight answer. Read raw fields only, within the protected
+ * call. Invalid or partial vectors reject the whole answer before publication.
+ * Slots 0..11 correspond to the fixed array in native_lua::Lua::run. */
+static int flight_reply(lua_State *L, int64_t *out) {
+    static const char *keys[]={"velocity","position","data"};
+    int flags=0;
+    for (int i=0;i<3;i++) {
+        lua_pushstring(L,keys[i]); lua_rawget(L,-2);
+        if (!lua_isnil(L,-1)) {
+            if (!lua_istable(L,-1)) return 0;
+            for (int j=0;j<(i==2?2:3);j++) {
+                lua_rawgeti(L,-1,j+1);
+                if (!i) {
+                    if (lua_type(L,-1)!=LUA_TNUMBER) return 0;
+                    lua_Number n=lua_tonumber(L,-1);
+                    if (!(n>=-2048 && n<=2048)) return 0;
+                    out[3+j]=(int64_t)(n*65536);
+                } else {
+                    if (!lua_isinteger(L,-1)) return 0;
+                    lua_Integer n=lua_tointeger(L,-1);
+                    if (i==1 && (n<INT32_MIN || n>INT32_MAX)) return 0;
+                    out[3+i*3+j]=n;
+                }
+                lua_pop(L,1);
+            }
+            flags|=2<<i;
+        }
+        lua_pop(L,1);
+    }
+    lua_pushliteral(L,"detonate"); lua_rawget(L,-2);
+    if (!lua_isnil(L,-1) && !lua_isboolean(L,-1)) return 0;
+    if (lua_toboolean(L,-1)) flags|=1;
+    lua_pop(L,1);
+    lua_pushliteral(L,"target"); lua_rawget(L,-2);
+    if (!lua_isnil(L,-1)) {
+        if (!lua_isinteger(L,-1)) return 0;
+        out[11]=lua_tointeger(L,-1);
+        if (!out[11]) return 0;
+    }
+    if (flags || out[11]) {
+        out[2]=flags;
+        out[1]=1;
+        out[0]=2;
+    }
+    return 0;
+}
+
 static int run(lua_State *L) {
     VM *v=owner(L);
     if (v->entry==0) initialize(L,v);
@@ -278,6 +325,7 @@ static int run(lua_State *L) {
         lua_pushinteger(L,values[0]);
         lua_pushinteger(L,values[1]);
         lua_call(L,3,1);
+        if (event.kind==1036 && lua_istable(L,-1)) return flight_reply(L,v->answer);
         if (!lua_isnil(L,-1)) {
             v->answer[1]=luaL_checkinteger(L,-1);
             v->answer[0]=1;

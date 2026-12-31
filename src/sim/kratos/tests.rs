@@ -19,6 +19,15 @@ fn patched(fragment: &str, edits: &[(&str, &str)]) -> Option<Scene> {
     patched_with_lua(fragment, edits, true)
 }
 fn patched_with_lua(fragment: &str, edits: &[(&str, &str)], with_lua: bool) -> Option<Scene> {
+    patched_mod(fragment, edits, with_lua, None)
+}
+
+fn patched_mod(
+    fragment: &str,
+    edits: &[(&str, &str)],
+    with_lua: bool,
+    plugin: Option<&str>,
+) -> Option<Scene> {
     let (retail, assets) = crate::rules::retail_ini_fixture::retail_assets()?;
     let scratch = tempfile::tempdir().expect("temporary Kratos mod folder");
     let rules = assets
@@ -53,6 +62,23 @@ fn patched_with_lua(fragment: &str, edits: &[(&str, &str)], with_lua: bool) -> O
         if with_lua || name != "rules.lua" {
             std::fs::write(scratch.path().join(name), content).unwrap()
         }
+    }
+    if let Some(src) = plugin {
+        let dir = scratch.path().join("Plugins/Flight");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("plugin.toml"),
+            r#"
+[plugin]
+id="flight"
+version="1.0.0"
+api="1.0"
+[runtime]
+simulation="logic.lua"
+"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("logic.lua"), src).unwrap();
     }
     let mut world = load_with_mod_folder(
         &retail,
@@ -391,6 +417,31 @@ Immune.Radiation=yes\n",
 }
 
 #[test]
+fn kratos_native_local_mount_tracks_subcell_and_height() {
+    let Some(mut t) = scene(
+        "[KBindings]\nAttachEffectTypes=Socket\n[Socket]\nStand.Type=E1\nStand.Offset=90,0,450\nStand.LocalFLH=yes\nStand.SameTarget=no\n",
+    ) else {
+        return;
+    };
+    let id = t.a;
+    assert!(t.grant(id, id, "Socket"));
+    t.phase();
+    let child = t.holder(id).effects[0].clocks[0].child;
+    let [x, y, z] = t.pose(id);
+    let [a, b, h] = t.pose(child);
+    assert_eq!(h - z, 450);
+    assert!((87..=91).contains(&((x - a).pow(2) + (y - b).pow(2)).isqrt()));
+    let sim = &mut t.world.runtime.simulation;
+    let frame = sim.session.binary_frame();
+    let body = &mut sim.substrate.entities.get_mut(id).unwrap().body_facing;
+    body.snap(body.current(frame).wrapping_add(32768), frame);
+    t.phase();
+    let [u, v, w] = t.pose(child);
+    assert!((u + a - 2 * x).abs() <= 2 && (v + b - 2 * y).abs() <= 2);
+    assert_eq!(w, h);
+}
+
+#[test]
 fn kratos_native_real_spawn_follow_convert_and_remove() {
     let Some(mut t) = scene(
         "[KBindings]\nAttachEffectTypes=KStand,KGift,KTransform,KRemove
@@ -650,6 +701,170 @@ FireSuperWeapon.ToTarget=no\n",
         t.entity(a).invulnerability.is_none(),
         "real launch requires charge"
     );
+}
+
+fn one_frame_counter() -> Option<(Scene, u64, u64)> {
+    let mut t = patched(
+        "[KBindings]
+AttachEffectTypes=Defence
+[Defence]
+AntiMissile.Enable=yes
+AntiMissile.Range=8
+AntiMissile.ScanAll=yes
+AntiMissile.InterceptWeapon=CounterRound
+AntiMissile.ContactRadius=32
+AntiMissile.FlightLimit=1
+AntiMissile.Rate=12
+[CounterRound]
+Damage=0
+Range=10
+ROF=4
+Speed=12
+Projectile=AAHeatSeeker
+Warhead=AP
+",
+        // Retail processing reaches weapons via a registered techno slot.
+        &[("[HTNK]", "DeathWeapon=CounterRound")],
+    )?;
+    let weapon = t
+        .rules()
+        .weapon("CounterRound")
+        .expect("registered counter");
+    assert_eq!(weapon.damage, 0);
+    assert!(t.rules().projectile("AAHeatSeeker").is_some());
+    let (a, b) = (t.a, t.b);
+    t.shoot(a, b);
+    let id = t.bullets()[0];
+    assert!(t.grant(b, b, "Defence"));
+    t.phase();
+    let lock = &t.sim().ext_modules.kratos().intercepts[&id];
+    assert!(t.bullets().contains(&lock.round));
+    assert!(t.bullets().contains(&id));
+    let round = lock.round;
+    let frame = t.sim().session.binary_frame();
+    t.world
+        .runtime
+        .simulation
+        .session
+        .set_binary_frame_for_test(frame + 1);
+    Some((t, id, round))
+}
+
+#[test]
+fn kratos_native_counter_expires_after_last_missed_segment() {
+    let Some((mut t, id, round)) = one_frame_counter() else {
+        return;
+    };
+    t.phase();
+    assert!(t.bullets().contains(&id));
+    assert!(!t.bullets().contains(&round));
+    assert!(t.sim().ext_modules.kratos().intercepts.is_empty());
+}
+
+#[test]
+fn kratos_native_pursuit_requires_contact() {
+    let Some((mut t, id, round)) = one_frame_counter() else {
+        return;
+    };
+    let data = crate::sim::snapshot::GameSnapshot::save(t.sim(), 0, 0, "intercept", 0);
+    let restored = crate::sim::snapshot::GameSnapshot::load(&data)
+        .unwrap()
+        .restore_references_for_test()
+        .unwrap();
+    assert_eq!(
+        restored.ext_modules.kratos().checksum(),
+        t.sim().ext_modules.kratos().checksum()
+    );
+    // Suppress both natural detonation and misses: at the same position
+    // the next phase must retire both objects, without ticking the world.
+    let pos = t.sim().projectiles.get(id).unwrap().position();
+    t.world
+        .runtime
+        .simulation
+        .projectiles
+        .get_mut(round)
+        .unwrap()
+        .set_position_for_test(pos);
+    t.phase();
+    assert!(t.sim().ext_modules.kratos().intercepts.is_empty());
+    assert!(!t.bullets().contains(&id));
+    assert!(!t.bullets().contains(&round));
+}
+
+#[test]
+fn kratos_native_live_counter_meets_incoming_shot() {
+    let Some(mut t) = patched(
+        "[KBindings]
+AttachEffectTypes=Defence
+[Defence]
+AntiMissile.Enable=yes
+AntiMissile.Range=8
+AntiMissile.ScanAll=yes
+AntiMissile.InterceptWeapon=CounterRound
+AntiMissile.PayloadWeapon=105mm
+AntiMissile.ReturnToSender=yes
+AntiMissile.ContactRadius=128
+[CounterRound]
+Damage=0
+Range=10
+ROF=4
+Speed=80
+Projectile=AAHeatSeeker
+Warhead=AP
+",
+        &[("[HTNK]", "DeathWeapon=CounterRound")],
+    ) else {
+        return;
+    };
+    let (a, b) = (t.a, t.b);
+    t.shoot(a, b);
+    let id = t.bullets()[0];
+    assert!(t.grant(b, b, "Defence"));
+    t.phase();
+    let round = t.sim().ext_modules.kratos().intercepts[&id].round;
+    let mut samples = Vec::new();
+    for _ in 0..30 {
+        t.tick(1);
+        samples.push([id, round].map(|id| t.sim().projectiles.get(id).map(|p| p.position())));
+        if t.sim().ext_modules.kratos().converted.contains(&id) {
+            assert!(!t.bullets().contains(&round));
+            assert_eq!(
+                t.sim().projectiles.get(id).unwrap().target(),
+                crate::sim::projectile::ProjectileTarget::Entity(a)
+            );
+            return;
+        }
+    }
+    panic!("incoming round was never redirected in flight: {samples:?}");
+}
+
+#[test]
+fn kratos_native_exchange_preserves_id_and_firer() {
+    let Some(mut t) = scene(
+        "[KBindings]\nAttachEffectTypes=Swap\n[Swap]\nAntiMissile.Enable=yes\nAntiMissile.Range=8\nAntiMissile.ScanAll=yes\nAntiMissile.PayloadWeapon=120mm\nAntiMissile.ReturnToSender=yes\n",
+    ) else {
+        return;
+    };
+    let (a, b) = (t.a, t.b);
+    t.shoot(b, a);
+    let id = t.bullets()[0];
+    let before = t.sim().projectiles.get(id).unwrap().payload();
+    assert!(t.grant(a, a, "Swap"));
+    t.phase();
+    let shot = t.sim().projectiles.get(id).unwrap();
+    assert_eq!(shot.source_id(), b);
+    assert_eq!(
+        shot.target(),
+        crate::sim::projectile::ProjectileTarget::Entity(b)
+    );
+    assert_eq!(
+        shot.payload().base_damage,
+        t.rules().weapon("120mm").unwrap().damage
+    );
+    assert_ne!(before.installed_weapon(), shot.payload().installed_weapon());
+    assert!(t.sim().ext_modules.kratos().converted.contains(&id));
+    t.tick(120);
+    assert!(!t.sim().ext_modules.kratos().converted.contains(&id));
 }
 
 #[test]
@@ -1762,4 +1977,296 @@ fn kratos_native_real_override_gate_and_unweighted_selection_are_independent() {
         t.phase();
     }
     assert!(seen.iter().all(|&n| n > 0), "{seen:?}");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn kratos_native_lua_steers_retargets_and_detonates() {
+    let Some(mut t) = patched_mod(
+        "[KBindings]\nAttachEffectTypes=Example\n[Example]\nStand.Type=E1\n",
+        &[],
+        false,
+        Some(
+            r#"
+function on_start()
+    Events.on("OnProjectileUpdate",function(e)
+        local n=vera.get(e.subject,"Data0")
+        if n==0 then
+            return {position={vera.get(e.subject,"X")+7,vera.get(e.subject,"Y"),vera.get(e.subject,"Z")+80},
+                velocity={7,0,80}, data={1,54321}, target=e.source}
+        elseif n==1 and vera.get(e.subject,"Data1")==54321 then
+            return {velocity={9,0,10.5},data={2,0}}
+        end
+        return {detonate=true}
+    end, {projectile="Cannon"})
+    Events.on("OnProjectileUpdate",function(e)
+        return {target=-1,detonate=true}
+    end, {projectile="Cannon"})
+end
+"#,
+        ),
+    ) else {
+        return;
+    };
+    t.tick(1);
+    t.shoot(t.a, t.b);
+    let id = t.bullets()[0];
+    let before = t.sim().projectiles.get(id).unwrap().position();
+    t.tick(1);
+    let shot = t.sim().projectiles.get(id).unwrap();
+    assert_eq!(
+        shot.target(),
+        crate::sim::projectile::ProjectileTarget::Entity(t.a)
+    );
+    assert_eq!(shot.position().x, before.x + 7);
+    assert_eq!(shot.position().z, before.z + 80);
+    let save = crate::sim::snapshot::GameSnapshot::save(t.sim(), 0, 0, "flight", 0);
+    let restored = crate::sim::snapshot::GameSnapshot::load(&save)
+        .unwrap()
+        .restore_references_for_test()
+        .unwrap();
+    assert_eq!(
+        restored.projectiles.get(id).unwrap().position(),
+        shot.position()
+    );
+    t.tick(1);
+    assert_eq!(
+        t.sim().projectiles.get(id).unwrap().position().x,
+        before.x + 16
+    );
+    t.tick(1);
+    assert!(!t.bullets().contains(&id));
+}
+
+fn attached(options: &str) -> Option<(Scene, u64)> {
+    let mut t = scene(&format!(
+        "[KBindings]\nAttachEffectTypes=Socket\n[Socket]\nStand.Type=MTNK\nStand.LocalFLH=yes\nStand.Offset=-256,0,128\nStand.SameTarget=no\n{options}\n"
+    ))?;
+    assert!(t.grant(t.a, t.a, "Socket"));
+    t.phase();
+    let child = t.holder(t.a).effects[0].clocks[0].child;
+    assert_ne!(child, 0);
+    Some((t, child))
+}
+
+#[test]
+fn kratos_native_mount_routes_orders_damage_and_unlinks() {
+    let Some((mut t, child)) = attached(
+        "Stand.TargetToMaster=yes\nStand.DamageToMaster=50%\nStand.DetachOnEnd=yes\nStand.DetachWarheads=AP",
+    ) else {
+        return;
+    };
+    let (a, b) = (t.a, t.b);
+    let rt = &mut t.world.runtime;
+    rt.simulation
+        .assign_target_represented(
+            b,
+            Some(TargetKind::Entity(child)),
+            &rt.resources.rules,
+            &mut FrameEffects::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        t.entity(b).attack_target.target(),
+        Some(TargetKind::Entity(a))
+    );
+    let hp = |t: &Scene, id| t.entity(id).health.current();
+    let before = [hp(&t, a), hp(&t, child)];
+    t.damage(child, b, 40, "HE");
+    let losses = [before[0] - hp(&t, a), before[1] - hp(&t, child)];
+    assert!(losses[0] > 0 && losses[1] > 0, "{losses:?}");
+    t.phase();
+    assert!(t.entity(child).mount_link().is_some());
+    t.damage(a, b, 20, "AP");
+    t.phase();
+    assert!(t.entity(child).mount_link().is_none());
+    t.aim(b, child);
+    let now = [hp(&t, a), hp(&t, child)];
+    t.damage(child, b, 20, "HE");
+    assert_eq!(now[0], hp(&t, a));
+    assert_eq!(losses[1], now[1] - hp(&t, child));
+}
+
+#[test]
+fn kratos_native_mount_tracks_tilt_ownership_and_save() {
+    let Some((mut t, child)) = attached("Stand.InheritOwner=yes\nStand.InheritTilt=yes") else {
+        return;
+    };
+    let (a, b) = (t.a, t.b);
+    let owner = t.entity(b).owner();
+    let p = t.pose(child);
+    let rt = &mut t.world.runtime;
+    rt.simulation.change_owner_with_rules(
+        a,
+        owner,
+        &rt.resources.rules,
+        None,
+        &mut FrameEffects::default(),
+    );
+    let parent = rt.simulation.substrate.entities.get_mut(a).unwrap();
+    parent
+        .rocking_mut()
+        .set_angles_native_for_test([0.21, 0.13]);
+    parent
+        .locomotor
+        .as_mut()
+        .unwrap()
+        .active_slope_transition_mut()
+        .unwrap()
+        .snap(1, 0);
+    t.phase();
+    assert_eq!(t.entity(child).owner(), owner);
+    assert_ne!(p, t.pose(child));
+    assert_eq!(
+        t.entity(child).rocking.as_ref().unwrap().angles_native(),
+        [0.21, 0.13]
+    );
+    use crate::sim::movement::slope_transition::state_for_entity;
+    assert_eq!(
+        state_for_entity(t.entity(child)),
+        state_for_entity(t.entity(a))
+    );
+    let save = crate::sim::snapshot::GameSnapshot::save(t.sim(), 0, 0, "mount", 0);
+    let restored = crate::sim::snapshot::GameSnapshot::load(&save)
+        .unwrap()
+        .restore_references_for_test()
+        .unwrap();
+    assert!(
+        restored
+            .entities()
+            .get(child)
+            .unwrap()
+            .mount_link()
+            .is_some()
+    );
+}
+
+#[test]
+fn kratos_native_mount_child_death_kills_parent() {
+    let Some((mut t, child)) = attached("Stand.KillMaster=yes") else {
+        return;
+    };
+    t.damage(child, t.b, 5000, "AP");
+    t.phase();
+    assert!(t.sim().entities().get(t.a).is_none_or(|u| !u.is_alive()));
+}
+
+#[test]
+fn kratos_native_mount_parent_death_frees_child() {
+    let Some((mut t, child)) = attached("Stand.DetachOnDeath=yes\nStand.KillMaster=yes") else {
+        return;
+    };
+    t.damage(t.a, t.b, 5000, "AP");
+    t.phase();
+    assert!(t.entity(child).is_alive() && t.entity(child).mount_link().is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn kratos_native_lua_invalid_flight_reply_keeps_native_shot() {
+    let Some(mut t) = patched_mod(
+        "[KBindings]\nAttachEffectTypes=Example\n[Example]\nStand.Type=E1\n",
+        &[],
+        false,
+        Some(
+            r#"
+function on_start()
+    Events.on("OnProjectileUpdate",function(e)
+        if e.age == 0 then return {velocity={0,0,3000},detonate=true} end
+        if e.age == 1 then return {target=-1,detonate=true} end
+        return {detonate=true}
+    end, {projectile="Cannon"})
+end
+"#,
+        ),
+    ) else {
+        return;
+    };
+    t.tick(1);
+    t.shoot(t.a, t.b);
+    let id = t.bullets()[0];
+    let p = t.sim().projectiles.get(id).unwrap().position();
+    t.tick(2);
+    let shot = t
+        .sim()
+        .projectiles
+        .get(id)
+        .expect("invalid orders must not detonate");
+    assert_ne!(p, shot.position());
+    assert_eq!(
+        shot.target(),
+        crate::sim::projectile::ProjectileTarget::Entity(t.b)
+    );
+    t.tick(1);
+    assert!(!t.bullets().contains(&id));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn kratos_native_lua_later_step_cannot_cancel_a_paid_reflection() {
+    let Some(mut t) = patched_mod(
+        "[KBindings]\nAttachEffectTypes=Example\n[Example]\nStand.Type=E1\n",
+        &[],
+        false,
+        Some(
+            r#"
+function on_start()
+    Events.on("OnProjectileUpdate",function(e)
+        if e.age==0 then return {velocity={0,0,300}} end
+        if e.canReflect then return "reflect" end
+    end, {projectile="Cannon"})
+    Events.on("OnProjectileUpdate",function(e)
+        if e.age==1 then return {detonate=true} end
+    end, {projectile="Cannon"})
+end
+"#,
+        ),
+    ) else {
+        return;
+    };
+    t.tick(1);
+    t.shoot(t.a, t.b);
+    let id = t.bullets()[0];
+    t.tick(2);
+    let shot = t.sim().projectiles.get(id).expect("reflection must win");
+    assert_eq!(shot.source_id(), t.b);
+    assert_eq!(
+        shot.target(),
+        crate::sim::projectile::ProjectileTarget::Entity(t.a)
+    );
+}
+
+#[test]
+fn kratos_native_mount_suspend_cannot_duplicate_a_releasable_child() {
+    let Some((mut t, mut child)) = attached("Powered=yes\nStand.DetachOnEnd=yes") else {
+        return;
+    };
+    let owner = t.entity(t.a).owner();
+    for _ in 0..2 {
+        t.world
+            .runtime
+            .simulation
+            .power_states
+            .house_mut(owner)
+            .set_is_low_power_for_test(true);
+        t.phase();
+        assert!(
+            t.sim()
+                .entities()
+                .get(child)
+                .is_none_or(|u| !u.is_alive() || u.in_limbo())
+        );
+        assert_eq!(t.holder(t.a).effects[0].clocks[0].child, 0);
+        t.world
+            .runtime
+            .simulation
+            .power_states
+            .house_mut(owner)
+            .set_is_low_power_for_test(false);
+        t.phase();
+        let replacement = t.holder(t.a).effects[0].clocks[0].child;
+        assert_ne!(replacement, child);
+        assert!(t.entity(replacement).mount_link().is_some());
+        child = replacement;
+    }
 }

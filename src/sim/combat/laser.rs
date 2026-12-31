@@ -107,6 +107,7 @@ impl LaserTracking {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LaserBirth {
     pub tracking: Option<LaserTracking>,
+    pub material: crate::rules::weapon_type::LaserMaterial,
     pub beam_light: crate::rules::weapon_type::BeamLight,
     pub frame: i32,
     pub from: ProjectileCoord,
@@ -347,6 +348,7 @@ pub(crate) fn create<'w>(
         color,
         NativeF32Bits::POSITIVE_ZERO,
     );
+    birth.material = weapon.laser_material;
     birth.beam_light = weapon.beam_light;
     // Ares 3.0 TechnoClass_FireLaser (100563A0, hook 0x6FD438): a
     // `LaserThickness=` above 1 replaces the constructed width.
@@ -398,6 +400,7 @@ pub(crate) fn create_effect(
         color,
         NativeF32Bits::POSITIVE_ZERO,
     );
+    birth.material = weapon.laser_material;
     birth.beam_light = weapon.beam_light;
     birth.width = width;
     birth.supported = supported;
@@ -417,6 +420,7 @@ pub(crate) fn construct<'a>(
 ) -> &'a mut LaserBirth {
     let birth = lifecycle_outputs.emit_and_finish(LifecycleOutput::LaserCreated(LaserBirth {
         tracking: None,
+        material: Default::default(),
         beam_light: Default::default(),
         frame: session.binary_frame() as i32,
         from,
@@ -548,6 +552,7 @@ pub(crate) fn support_beam(
         color,
         NativeF32Bits::POSITIVE_ZERO,
     );
+    birth.material = weapon.map(|w| w.laser_material).unwrap_or_default();
     birth.beam_light = weapon.map(|w| w.beam_light).unwrap_or_default();
     birth.width = 3;
     // 10016490 gives a support weapon's beam its `LaserThickness=` when it

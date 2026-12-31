@@ -146,6 +146,7 @@ impl Lasers {
     pub(crate) fn draws(&self) -> impl Iterator<Item = LaserDraw> + '_ {
         self.live.iter().rev().map(|laser| LaserDraw {
             tracking: laser.birth.tracking.is_some(),
+            material: laser.birth.material,
             beam_light: laser.birth.beam_light,
             from: laser.birth.from,
             to: laser.birth.to,

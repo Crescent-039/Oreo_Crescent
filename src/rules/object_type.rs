@@ -1627,6 +1627,8 @@ pub struct ObjectType {
     /// resolvable value is the sole gate on creating a spawn manager, matching
     /// `TechnoClass::Init_Managers`.
     pub spawns: Option<String>,
+    /// Optional cyclic non-missile aircraft roster. An invalid entry uses Spawns.
+    pub spawn_slots: Vec<String>,
     /// Spawn pool capacity (`SpawnsNumber=`). Default 0, at most
     /// [`SPAWNS_NUMBER_LIMIT`].
     pub spawns_number: i32,

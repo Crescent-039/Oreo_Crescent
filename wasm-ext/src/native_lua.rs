@@ -151,6 +151,7 @@ pub(crate) struct Lua {
     pub view: GameplayView,
     components: components::Components,
     pub answer: Option<i64>,
+    pub flight: Option<(crate::decide::ProjectileStep, Option<i64>)>,
     vm: NonNull<c_void>,
     sections: Arc<Sections>,
     blocks: Vec<u8>,
@@ -448,6 +449,7 @@ impl Lua {
             view: GameplayView::default(),
             components: components::Components::default(),
             answer: None,
+            flight: None,
             sections,
             blocks: Vec::new(),
             raw_bytes: 0,
@@ -492,7 +494,8 @@ impl Lua {
             view: &mut self.view,
             components: &mut self.components,
         };
-        let mut answer = [0i64; 2];
+        // Scalar reply, then native flight fields (lua/native.c flight_reply).
+        let mut answer = [0i64; 12];
         // SAFETY: all slices remain live for this protected synchronous call.
         // The VM owns its allocator. All error unwinding occurs within C.
         let rc = unsafe {
@@ -524,6 +527,22 @@ impl Lua {
         let used = budget.saturating_sub(left);
         self.digest = hash(b.trace, &used.to_le_bytes());
         self.answer = (answer[0] != 0).then_some(answer[1]);
+        self.flight = (answer[0] == 2).then(|| {
+            let mut data = [0; 16];
+            data[..8].copy_from_slice(&answer[9].to_le_bytes());
+            data[8..].copy_from_slice(&answer[10].to_le_bytes());
+            let step = crate::decide::ProjectileStep {
+                flags: answer[2] as i32,
+                velocity: [3, 4, 5].map(|i| answer[i] as i32),
+                position: [6, 7, 8].map(|i| answer[i] as i32),
+                data,
+            };
+            self.digest = hash(
+                hash(self.digest, &step.to_bytes()),
+                &answer[11].to_le_bytes(),
+            );
+            (step, (answer[11] != 0).then_some(answer[11]))
+        });
         if export == Export::Decide {
             self.digest = hash(
                 hash(self.digest, &answer[0].to_le_bytes()),
