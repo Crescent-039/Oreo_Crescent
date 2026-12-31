@@ -42,7 +42,7 @@ impl BattleFx {
             return;
         }
         self.audio.until.retain(|_, end| *end > now);
-        let viewer = player.and_then(|name| sim.interner().get(name));
+        let (viewer, all) = fx_viewer(sim, player, all);
         let mut active = Vec::new();
         for c in &self.casts {
             if c.start > now || c.stop.is_some() || c.strength <= 0. {

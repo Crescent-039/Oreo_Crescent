@@ -237,10 +237,11 @@ impl BattleFx {
             self.commands.clear();
             return;
         }
+        let (viewer, all) = fx_viewer(sim, player, all);
         let view = View {
             sim,
             rules,
-            viewer: player.and_then(|n| sim.interner().get(n)),
+            viewer,
             hidden,
             all,
         };

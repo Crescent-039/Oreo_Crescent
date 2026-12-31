@@ -44,14 +44,13 @@ impl Simulation {
             return false;
         }
         all || viewer.is_some_and(|who| {
-            self.session.is_observer_house(who)
-                || self.fog.shows_objects_to(
-                    who,
-                    x,
-                    y,
-                    self.session.game_options().fog_of_war,
-                    self.resolved_terrain(),
-                )
+            self.fog.shows_objects_to(
+                who,
+                x,
+                y,
+                self.session.game_options().fog_of_war,
+                self.resolved_terrain(),
+            )
         })
     }
 
@@ -72,22 +71,21 @@ impl Simulation {
             }
             if !all {
                 let who = viewer?;
-                if !self.session.is_observer_house(who)
-                    && (!object_seen_by(
-                        &self.interner,
-                        &self.session,
-                        &self.fog,
-                        &self.house_alliances,
-                        self.resolved_terrain(),
-                        rules,
-                        e,
-                        who,
-                    ) || e.is_disguised_to(
-                        who,
-                        Some(&self.fog),
-                        Some(&self.house_alliances),
-                        &self.interner,
-                    ))
+                if !object_seen_by(
+                    &self.interner,
+                    &self.session,
+                    &self.fog,
+                    &self.house_alliances,
+                    self.resolved_terrain(),
+                    rules,
+                    e,
+                    who,
+                ) || e.is_disguised_to(
+                    who,
+                    Some(&self.fog),
+                    Some(&self.house_alliances),
+                    &self.interner,
+                )
                 {
                     return None;
                 }

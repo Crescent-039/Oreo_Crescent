@@ -276,7 +276,7 @@ pub(super) fn sample(s: &Service, p: &Value) -> Result<Value> {
                 if mount.required {
                     continue;
                 }
-                let (shift, angle) =
+                let (shift, axis) =
                     vera20k_core::util::flh_transform::flat_marker(facing << 8, mount.flh);
                 let point = if l.anchor == oreo_fx::Anchor::Target {
                     &mut env.target
@@ -287,7 +287,7 @@ pub(super) fn sample(s: &Service, p: &Value) -> Result<Value> {
                     point[i] += shift[i];
                 }
                 if mount.orient {
-                    rotation = angle;
+                    rotation = axis[1].atan2(axis[0]);
                 }
             }
             for index in 0..l.count {

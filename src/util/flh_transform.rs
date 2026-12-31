@@ -11,7 +11,9 @@
 
 /// Attachment marker in native, unzoomed screen pixels. Uses the same
 /// flat 32-step heading and Z lift as a muzzle offset. No shot is fired.
-pub fn flat_marker(facing: u16, [forward, lateral, height]: [i32; 3]) -> ([f32; 2], f32) {
+/// Return the offset and projected forward axis. Only the client or editor
+/// converts that axis into a floating-point screen angle.
+pub fn flat_marker(facing: u16, [forward, lateral, height]: [i32; 3]) -> ([f32; 2], [f32; 2]) {
     use super::lepton::absolute_leptons_to_screen as project;
     let origin = project(0, 0, 0);
     let delta = |f, l, h| {
@@ -33,7 +35,7 @@ pub fn flat_marker(facing: u16, [forward, lateral, height]: [i32; 3]) -> ([f32; 
         [p.0 - origin.0, p.1 - origin.1]
     };
     let axis = delta(2048, 0, 0);
-    (delta(forward, lateral, height), axis[1].atan2(axis[0]))
+    (delta(forward, lateral, height), axis)
 }
 
 /// Mirror the lateral offset on odd burst shots.

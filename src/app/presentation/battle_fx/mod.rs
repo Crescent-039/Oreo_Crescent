@@ -17,7 +17,6 @@ use crate::sim::{intern::InternedId, world::Simulation};
 use anyhow::{Context, Result, ensure};
 use oreo_fx::{Book, Command, Event, Lost, MANIFEST, MAX_DOCUMENT, MAX_LIVE};
 use std::{
-    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
@@ -65,6 +64,14 @@ impl Pin {
         self.headings = view.headings(key.id, v.position);
         true
     }
+}
+
+// Resolve spectator visibility once on the client for both picture and sound.
+// Keep the actual viewer ID: local selection cues are private even in a replay.
+fn fx_viewer(sim: &Simulation, player: Option<&str>, all: bool) -> (Option<InternedId>, bool) {
+    let viewer = player.and_then(|name| sim.interner().get(name));
+    let full = all || viewer.is_some_and(|who| sim.session().is_observer_house(who));
+    (viewer, full)
 }
 
 #[derive(Clone, Copy)]
@@ -251,8 +258,8 @@ pub(crate) struct BattleFx {
     pending: Option<Arc<Book>>,
     renderer: Option<Renderer>,
     failed: bool,
-    pub(crate) coverage: RefCell<Option<Coverage>>,
-    missing_coverage: Cell<u32>,
+    coverage: Option<Coverage>,
+    missing_coverage: u32,
     next: u64,
     casts: Vec<Cast>,
     observations: Observations,

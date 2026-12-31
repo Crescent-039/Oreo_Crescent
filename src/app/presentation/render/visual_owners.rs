@@ -285,7 +285,7 @@ fn gather<'a>(
 pub(super) fn coverage(
     renderer: &RendererState,
     state: &SimHost,
-    p: &MatchPresentationState,
+    p: &mut MatchPresentationState,
     poses: &VxlPoseFrameCache,
     encoder: &mut wgpu::CommandEncoder,
     depth: &wgpu::TextureView,
@@ -293,21 +293,21 @@ pub(super) fn coverage(
     layers: &[ObjectLayerPass; 5],
     foliage: Option<&crate::render::landscape::Foliage>,
 ) -> Option<wgpu::TextureView> {
-    let fx = &p.battle_fx;
-    let keys = fx.coverage_keys()?;
-    let Ok(pieces) = gather(None, Some(keys), renderer, state, p, poses, None, layers) else {
-        fx.coverage_failed();
-        return None;
-    };
-    let mut cache = fx.coverage.borrow_mut();
-    let cache = cache.get_or_insert_default();
-    Some(cache.draw(
-        renderer.gpu.device(),
-        encoder,
-        &renderer.batch_renderer,
-        depth,
-        viewport,
-        &pieces,
-        foliage,
-    ))
+    let mut cache = p.battle_fx.take_coverage()?;
+    let keys = p.battle_fx.coverage_keys();
+    let view = gather(None, keys, renderer, state, p, poses, None, layers)
+        .ok()
+        .map(|pieces| {
+            cache.draw(
+                renderer.gpu.device(),
+                encoder,
+                &renderer.batch_renderer,
+                depth,
+                viewport,
+                &pieces,
+                foliage,
+            )
+        });
+    p.battle_fx.finish_coverage(cache, view.is_some());
+    view
 }

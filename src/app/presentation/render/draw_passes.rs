@@ -1231,7 +1231,7 @@ pub(super) fn dispatch_draw_passes(
     let coverage = super::visual_owners::coverage(
         renderer,
         &match_state.sim_runtime,
-        &match_state.match_presentation,
+        &mut match_state.match_presentation,
         &pose_cache,
         encoder,
         &world_depth,

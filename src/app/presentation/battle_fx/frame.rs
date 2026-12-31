@@ -47,9 +47,20 @@ impl BattleFx {
     pub fn coverage_keys(&self) -> Option<&BTreeMap<u64, u32>> {
         self.plan.owners.then_some(&self.plan.owner_keys)
     }
-    pub fn coverage_failed(&self) {
-        let n = self.missing_coverage.get().saturating_add(1);
-        self.missing_coverage.set(n);
+    // Pieces borrow the presentation's atlases for the duration of the draw.
+    // Lend the cache to the pass before it borrows those atlases.
+    pub(in crate::app::presentation) fn take_coverage(&mut self) -> Option<Coverage> {
+        self.plan
+            .owners
+            .then(|| self.coverage.take().unwrap_or_default())
+    }
+    pub(in crate::app::presentation) fn finish_coverage(&mut self, cache: Coverage, drawn: bool) {
+        self.coverage = Some(cache);
+        if drawn {
+            return;
+        }
+        let n = self.missing_coverage.saturating_add(1);
+        self.missing_coverage = n;
         if n.is_power_of_two() {
             log::warn!("BattleFX omitted object materials: no matching coverage ({n})");
         }
@@ -180,12 +191,12 @@ impl BattleFx {
                     } else if mount.required {
                         continue;
                     } else {
-                        let (shift, angle) =
+                        let (shift, axis) =
                             crate::util::flh_transform::flat_marker(facing, mount.flh);
                         end[0] += shift[0];
                         end[1] += shift[1];
                         plan.flat_markers += 1;
-                        angle
+                        axis[1].atan2(axis[0])
                     };
                     if mount.orient {
                         rotation = angle;
@@ -539,7 +550,7 @@ impl BattleFx {
             "enabled":self.book.is_some()&&!self.failed,"tick":self.now,"active":self.casts.len(),
             "drawn":p.draws.len(),"nativeReplacements":p.replaced.len(),"culled":p.culled,"dropped":p.dropped,"degraded":p.degraded,
             "rejected":self.rejected,"castDrops":self.dropped,"coverage":p.coverage,
-            "missingCoverage":self.missing_coverage.get(),"passes":p.passes,"copies":p.copies,"underlay":p.underlay,"batches":p.batches,
+            "missingCoverage":self.missing_coverage,"passes":p.passes,"copies":p.copies,"underlay":p.underlay,"batches":p.batches,
             "tracked":self.observations.active.len(),
             "detail":self.renderer.as_ref().and_then(|r|r.page_stats()),
             "snapshotBytes":self.renderer.as_ref().map_or(0,|r|r.snapshot_bytes()),
@@ -658,6 +669,25 @@ mod tests {
         );
         assert!(draw.owners && !draw.draws.is_empty());
         assert!(draw.replaced.is_empty());
+    }
+
+    #[test]
+    fn battle_fx_retains_coverage_after_a_failed_pass_and_skips_unused_frames() {
+        let mut fx = BattleFx::default();
+        assert!(fx.take_coverage().is_none());
+        fx.plan.owners = true;
+        let cache = fx.take_coverage().unwrap();
+        fx.finish_coverage(cache, false);
+        assert_eq!(fx.missing_coverage, 1);
+        fx.plan.owners = false;
+        assert!(fx.take_coverage().is_none());
+        assert!(fx.coverage.is_some());
+        fx.plan.owners = true;
+        let cache = fx.take_coverage().unwrap();
+        assert!(fx.coverage.is_none());
+        fx.finish_coverage(cache, true);
+        assert!(fx.coverage.is_some());
+        assert_eq!(fx.missing_coverage, 1);
     }
 
     #[test]
