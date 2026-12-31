@@ -206,6 +206,20 @@ pub(crate) fn launch(
                     rules.general.iron_curtain_duration,
                 );
                 sim.apply_call_follow_ups(rules, frame_effects);
+                if sim.substrate.entities.get(id).is_some_and(|entity| {
+                    super::invulnerability::confirmed_protection(
+                        entity, sim.session.binary_frame(), InvulnKind::IronCurtain,
+                    )
+                }) {
+                    sim.sound_events.emit(SimSoundEvent::ShieldApplied {
+                        sw_type,
+                        center: super::deck_coords(
+                            sim.map.resolved_terrain.as_ref(),
+                            (target_rx, target_ry),
+                        ),
+                        subject: id,
+                    });
+                }
                 curtained += 1;
             }
             next = live_successor(

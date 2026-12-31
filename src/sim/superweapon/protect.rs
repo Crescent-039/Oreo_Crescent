@@ -127,6 +127,19 @@ pub(super) fn launch(
             duration,
         );
         sim.apply_call_follow_ups(rules, frame_effects);
+        if sim.substrate.entities.get(id).is_some_and(|entity| {
+            super::invulnerability::confirmed_protection(
+                entity,
+                sim.session.binary_frame(),
+                super::invulnerability::InvulnKind::IronCurtain,
+            )
+        }) {
+            sim.sound_events.emit(SimSoundEvent::ShieldApplied {
+                sw_type,
+                center: coords,
+                subject: id,
+            });
+        }
     }
 }
 

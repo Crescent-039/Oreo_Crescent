@@ -24,6 +24,7 @@ impl Landscape {
         &mut self,
         b: Brush,
         frame: u32,
+        wave: super::VegetationWave,
         terrain: &crate::map::resolved_terrain::ResolvedTerrainGrid,
         dry: impl Fn(u16, u16) -> bool,
     ) {
@@ -34,10 +35,18 @@ impl Landscape {
         if b.style.force > 0.
             && let Some(cover) = &mut self.cover
         {
-            cover.blast(b.xy, b.style.radius, b.style.force, |x, y| {
+            cover.blast(b.xy, b.style.radius, b.style.force, frame, wave, |x, y| {
                 dry(x, y) && super::marks::Relief(terrain).reached(b.xy, x, y)
             });
         }
+    }
+
+    /// Only visited by the local visual probe. Count actual authored tree roots,
+    /// excluding the grass and undergrowth tracked by the pressure front.
+    pub(crate) fn named_tree_response(&self) -> [usize; 3] {
+        self.cover
+            .as_ref()
+            .map_or([0; 3], |cover| cover.tree_response())
     }
 
     pub(crate) fn begin_tracks(&mut self, frame: u32) -> bool {

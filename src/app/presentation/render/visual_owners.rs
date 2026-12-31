@@ -139,6 +139,30 @@ pub(super) fn capture(
     foliage: Option<&crate::render::landscape::Foliage>,
 ) {
     let batch = &renderer.batch_renderer;
+    let pieces = match gather(Some(probe), None, renderer, state, p, poses, assets, layers) {
+        Ok(pieces) => pieces,
+        Err(e) => return probe.fail(e),
+    };
+    let device = renderer.gpu.device();
+    let [objects, bodies, shadows] =
+        ownership(device, encoder, batch, depth, viewport, &pieces, foliage);
+    probe.words(device, encoder, "objects", "GPU sprite replay", &objects);
+    probe.words(device, encoder, "bodies", "GPU body replay", &bodies);
+    probe.words(device, encoder, "shadows", "GPU shadow replay", &shadows);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn gather<'a>(
+    mut probe: Option<&mut Visual>,
+    keys: Option<&BTreeMap<u64, u32>>,
+    renderer: &'a RendererState,
+    state: &SimHost,
+    p: &'a MatchPresentationState,
+    poses: &'a VxlPoseFrameCache,
+    assets: Option<&crate::assets::asset_manager::AssetManager>,
+    layers: &[ObjectLayerPass; 5],
+) -> Result<Vec<Piece<'a>>, &'static str> {
+    let batch = &renderer.batch_renderer;
     let zshape = p
         .building_zshape
         .as_ref()
@@ -165,7 +189,7 @@ pub(super) fn capture(
         };
         let pass = &layers[layer];
         if pass.owners.len() != pass.instances.len() {
-            return probe.fail("display instance owner mismatch");
+            return Err("display instance owner mismatch");
         }
         for run in runs {
             let texture = match run.target {
@@ -201,19 +225,30 @@ pub(super) fn capture(
             );
             for index in run.start..run.start + run.count {
                 let id = pass.owners[index as usize];
-                let (owner, body) = *indices.entry(id).or_insert_with(|| {
-                    let slot = probe.owners.len() as u32 + 1;
-                    let details = describe(state, id, slot, layer, &mut models);
-                    let body = details["cell"].is_array();
-                    probe.owners.push(details);
-                    (slot, body)
-                });
+                let (owner, body) = if let Some(keys) = keys {
+                    // Only a followed object gets a private frame-local index.
+                    // All other displayed sprites share a single occluder id.
+                    (keys.get(&id).copied().unwrap_or(1), true)
+                } else if let Some(probe) = probe.as_deref_mut() {
+                    *indices.entry(id).or_insert_with(|| {
+                        let slot = probe.owners.len() as u32 + 1;
+                        let details = describe(state, id, slot, layer, &mut models);
+                        let body = details["cell"].is_array();
+                        probe.owners.push(details);
+                        (slot, body)
+                    })
+                } else {
+                    return Err("no owner index");
+                };
                 if owner > 10_000 || pieces.len() >= 32_768 {
-                    return probe.fail("over 10000 Display owners or 32768 sprite pieces");
+                    return Err("over 10000 Display owners or 32768 sprite pieces");
                 }
                 let shadow =
                     mask || pass.instances[index as usize].draw_state.fx_flags & FX_SHADOW != 0;
-                if !shadow && owner <= 256 {
+                if !shadow
+                    && owner <= 256
+                    && let Some(probe) = probe.as_deref_mut()
+                {
                     let channel = match run.target {
                         ObjectTexture::UnitAtlasPage(_) | ObjectTexture::UnitPosePage(_) => {
                             "voxelPage"
@@ -241,10 +276,38 @@ pub(super) fn capture(
             }
         }
     }
-    let device = renderer.gpu.device();
-    let [objects, bodies, shadows] =
-        ownership(device, encoder, batch, depth, viewport, &pieces, foliage);
-    probe.words(device, encoder, "objects", "GPU sprite replay", &objects);
-    probe.words(device, encoder, "bodies", "GPU body replay", &bodies);
-    probe.words(device, encoder, "shadows", "GPU shadow replay", &shadows);
+    Ok(pieces)
+}
+
+/// GPU-only visible coverage. No diagnostic metadata, model hashing, copy
+/// back to the host, or stable identifier is made available to a shader.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn coverage(
+    renderer: &RendererState,
+    state: &SimHost,
+    p: &mut MatchPresentationState,
+    poses: &VxlPoseFrameCache,
+    encoder: &mut wgpu::CommandEncoder,
+    depth: &wgpu::TextureView,
+    viewport: [u32; 4],
+    layers: &[ObjectLayerPass; 5],
+    foliage: Option<&crate::render::landscape::Foliage>,
+) -> Option<wgpu::TextureView> {
+    let mut cache = p.battle_fx.take_coverage()?;
+    let keys = p.battle_fx.coverage_keys();
+    let view = gather(None, keys, renderer, state, p, poses, None, layers)
+        .ok()
+        .map(|pieces| {
+            cache.draw(
+                renderer.gpu.device(),
+                encoder,
+                &renderer.batch_renderer,
+                depth,
+                viewport,
+                &pieces,
+                foliage,
+            )
+        });
+    p.battle_fx.finish_coverage(cache, view.is_some());
+    view
 }

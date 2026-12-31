@@ -9,6 +9,35 @@
 //! ## Dependency rules
 //! - Part of util/; no simulation or presentation dependency.
 
+/// Attachment marker in native, unzoomed screen pixels. Uses the same
+/// flat 32-step heading and Z lift as a muzzle offset. No shot is fired.
+/// Return the offset and projected forward axis. Only the client or editor
+/// converts that axis into a floating-point screen angle.
+pub fn flat_marker(facing: u16, [forward, lateral, height]: [i32; 3]) -> ([f32; 2], [f32; 2]) {
+    use super::lepton::absolute_leptons_to_screen as project;
+    let origin = project(0, 0, 0);
+    let delta = |f, l, h| {
+        let (x, y, z) = native_flh_world_delta(
+            f,
+            l,
+            h,
+            0,
+            FlhFacings {
+                aim: facing,
+                body: facing,
+                matrix: facing,
+            },
+            0,
+            FlhBasis::NoLocomotor,
+        )
+        .unwrap_or_default();
+        let p = project(x, y, z);
+        [p.0 - origin.0, p.1 - origin.1]
+    };
+    let axis = delta(2048, 0, 0);
+    (delta(forward, lateral, height), axis)
+}
+
 /// Mirror the lateral offset on odd burst shots.
 ///
 /// gamemd-derived: `TechnoClass::GetFLH @ 0x006F3AD0` computes the sign from

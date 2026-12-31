@@ -119,7 +119,11 @@ pub(super) fn valid_id(id: &str) -> Result<()> {
 }
 fn allowed(path: &str) -> Result<()> {
     safe(path)?;
-    if path == GAME || path == HUD || path == "flow.json" {
+    if path == GAME
+        || path == HUD
+        || path == "flow.json"
+        || path.eq_ignore_ascii_case(oreo_fx::MANIFEST)
+    {
         return Ok(());
     }
     let ext = path
@@ -166,6 +170,24 @@ fn allowed(path: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+#[cfg(test)]
+#[test]
+fn battle_fx_package_paths_are_specific() {
+    assert!(allowed(oreo_fx::MANIFEST).is_ok());
+    assert!(allowed("wind.fx.wgsl").is_ok());
+    assert!(allowed("unknown.json").is_err());
+    assert!(allowed("Maps/BattleFX.json").is_err());
+    let mut image = Image::default();
+    let before = match_inputs(&image);
+    let art = presentation_inputs(&image);
+    for path in [oreo_fx::MANIFEST, "wind.fx.wgsl"] {
+        image.put(path.into(), b"demo".to_vec().into()).unwrap();
+        assert_eq!(before, match_inputs(&image));
+    }
+    assert_ne!(art, presentation_inputs(&image));
+    image.put("rulesmd.ini".into(), b"[General]".to_vec().into()).unwrap();
+    assert_ne!(before, match_inputs(&image));
 }
 fn inflate(encoded: &[u8], size: usize) -> Result<Vec<u8>> {
     ensure!((1..=SINGLE).contains(&size), "unpacked size");
@@ -379,6 +401,9 @@ pub(super) fn decode(path: &Path, expected: Option<&str>) -> Result<Build> {
     if image.files.contains_key("flow.json") {
         descriptor["campaign"] = flow::validate_package(&image)?;
     }
+    if let Some(receipt) = super::fx::check(&image)? {
+        descriptor["fx"] = receipt;
+    }
     Ok(Build {
         image,
         names,
@@ -435,6 +460,7 @@ fn build(s: &mut Service, p: &Value) -> Result<Value> {
     let _lock = lock(ws)?;
     let source = Image::read(ws)?;
     flow::validate(&source)?;
+    super::fx::check(&source)?;
     let base = source.revision();
     ensure!(field(p, "base")? == base, "conflict: project changed");
     let hit_key = source_key(&source);
@@ -687,6 +713,17 @@ pub(super) fn run(s: &mut Service, mode: &str, p: &Value) -> Result<Value> {
                 .get("player")
                 .map(|v| serde_json::from_value(v.clone()))
                 .transpose()?;
+            // Only a local, one-shot operator may request a sequence. Never
+            // promote background jobs or a listening service to a recorder.
+            if !s.persistent
+                && s.ws.report_root.is_none()
+                && std::env::args_os().any(|a| a == "--rpc")
+                && let Ok(flag) = std::env::var("OREO_STUDIO_REEL")
+            {
+                return s
+                    .ws
+                    .record_package(id, &archive, map, frames, player.as_ref(), &flag);
+            }
             let mut result = s.ws.play_compiled(
                 map,
                 frames,

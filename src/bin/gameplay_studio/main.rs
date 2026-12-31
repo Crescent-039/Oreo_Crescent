@@ -82,7 +82,7 @@ fn run() -> anyhow::Result<Option<serde_json::Value>> {
             Some("--no-open") => auto = false,
             Some("--demo") => demo = true,
             Some("--json") => json_mode = true,
-            Some("--rpc" | "--serve" | "--listen") => {
+            Some("--rpc" | "--serve" | "--listen" | "--fx-mcp") => {
                 ensure!(
                     action.replace("forge".to_owned()).is_none(),
                     "Choose one operation"
@@ -92,6 +92,7 @@ fn run() -> anyhow::Result<Option<serde_json::Value>> {
                         args.next().context("missing request file or -")?,
                     )),
                     "--serve" => project::forge::Entry::Stdio,
+                    "--fx-mcp" => project::forge::Entry::FxMcp,
                     _ => project::forge::Entry::listener(
                         &args
                             .next()
@@ -156,7 +157,7 @@ fn run() -> anyhow::Result<Option<serde_json::Value>> {
                     "OreoStudio [--mod Mods/Name] [--new] [--game Oreo.exe] [--no-open]\n\
                     Player: --campaign FILE.oreopak [--game Oreo.exe] [--serve | --rpc FILE]\n\
                     Automation: --json [--describe | --inspect | --story-check | --check [--draft FILE] | --apply --draft FILE | --maps | --play ID [--frames 180] | --run ID --draft FILE | --scenario FILE [--draft FILE] | --suite [--draft FILE] | --export]\n\
-                    Forge: --rpc FILE | --serve (stdio JSON-RPC) | --listen PORT (localhost). Optional --data PATH. Import: --unpack PACKAGE --mod NEW_DIRECTORY.\n\
+                    Forge: --rpc FILE | --serve (stdio JSON-RPC) | --listen PORT (localhost) | --fx-mcp (stdio MCP). Optional --data PATH. Import: --unpack PACKAGE --mod NEW_DIRECTORY.\n\
                     FILE can be - for stdin. --play runs a muted, hidden test. GUI Play asks for a map."
                 );
                 return Ok(None);
@@ -273,6 +274,7 @@ fn run() -> anyhow::Result<Option<serde_json::Value>> {
         project::create_project(&root)?;
     }
     if launch.is_none()
+        && !matches!(forge, Some(project::forge::Entry::FxMcp))
         && root
             .canonicalize()?
             .parent()

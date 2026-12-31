@@ -276,7 +276,7 @@ pub(super) fn spawn_cell_anim(
 /// copy of the height (`0x0089E7B4`, the same formula at `0x0047B2C0`), but
 /// Launch never calls it; here the flag is read through the superweapons'
 /// MapClass lookup (`cell_grid`), as Launch reads the cell it looked up.
-fn deck_coords(terrain: Option<&ResolvedTerrainGrid>, (x, y): (u16, u16)) -> [i32; 3] {
+pub(crate) fn deck_coords(terrain: Option<&ResolvedTerrainGrid>, (x, y): (u16, u16)) -> [i32; 3] {
     let ground = crate::sim::projectile::cell_ground_coord(terrain, x, y);
     let z = cell_grid::bridge_adjusted_z(terrain, x as i16, y as i16, ground.z);
     [ground.x, ground.y, z]

@@ -452,7 +452,10 @@ pub(super) fn dispatch_sim_sound_events(
                 }
                 continue;
             }
-            SimSoundEvent::ChronoFold { .. } => continue,
+            SimSoundEvent::ShieldApplied { .. }
+            | SimSoundEvent::BattleContact { .. }
+            | SimSoundEvent::TransportArrival { .. }
+            | SimSoundEvent::ChronoFold { .. } => continue,
             SimSoundEvent::StormFrontStrike { .. } => continue,
             SimSoundEvent::SuperWeaponLaunched { owner, sw_type, .. }
             | SimSoundEvent::NuclearLaunchFinished { owner, sw_type } => {

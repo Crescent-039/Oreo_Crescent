@@ -1,0 +1,21 @@
+{
+  "files": [
+    "BattleFX.json",
+    "beam.fx.wgsl",
+    "bolt.fx.wgsl",
+    "contrail.fx.wgsl",
+    "crown.fx.wgsl",
+    "drop.fx.wgsl",
+    "embers.fx.wgsl",
+    "heat.fx.wgsl",
+    "lens.fx.wgsl",
+    "plate.fx.wgsl",
+    "plume.fx.wgsl",
+    "scan.fx.wgsl",
+    "stress.fx.wgsl",
+    "trace.fx.wgsl",
+    "water.fx.wgsl",
+    "wave.fx.wgsl",
+    "glint.fx.wgsl"
+  ]
+}

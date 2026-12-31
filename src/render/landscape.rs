@@ -18,6 +18,7 @@ pub(crate) use occlusion::Foliage;
 mod pipeline;
 mod transit;
 mod underfoot;
+pub(crate) use underfoot::VegetationWave;
 
 #[cfg(all(test, tests_render_a_r))]
 mod canopy_gpu_tests;
@@ -292,7 +293,7 @@ impl Landscape {
         }
         let [x, _, _, power] = atmosphere::sunlight(&self.style, frame, self.sky.air);
         let cast = if power > 0. { x } else { 0.34 };
-        let falling = self.cover.as_ref().is_some_and(|c| c.toppling());
+        let falling = self.cover.as_ref().is_some_and(|c| c.needs_fall_margin());
         canopy::tile_view(view, self.crown_span, cast, falling)
     }
 

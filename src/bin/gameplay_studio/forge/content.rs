@@ -287,6 +287,7 @@ impl Image {
         Ok((tmp, staged))
     }
     pub fn check(&self, ws: &Workspace) -> Result<String> {
+        super::fx::check(self)?;
         // Self::read below revalidates the staged Acceptance documents. A
         // missing or miswired HUD target is a runtime failure, not a parse error.
         if self.files.contains_key("flow.json") {
@@ -438,7 +439,8 @@ impl Image {
                     | "opus"
                     | "tmp"
                     | "csf"
-            ),
+            ) || k.eq_ignore_ascii_case(oreo_fx::MANIFEST)
+                || k.to_ascii_lowercase().ends_with(".fx.wgsl"),
             "unsupported import format"
         );
         ensure!(!bytes.is_empty(), "empty asset");

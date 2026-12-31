@@ -1075,12 +1075,41 @@ pub(super) fn dispatch_draw_passes(
     // Ground keeps the simulation's partial signed-key sort; other layers
     // retain submission order. Texture bindings never reorder parent slots.
     drop(pass);
+    {
+        let p = &mut match_state.match_presentation;
+        let config = p.lighting.saved_config();
+        let tint = [config.red, config.green, config.blue].map(|c| c * config.ambient);
+        if p.battle_fx.has_stage(oreo_fx::Stage::Ground) {
+            timing.phase(encoder, GpuPhase::BattleFx);
+        }
+        p.battle_fx.prepare(
+            renderer,
+            encoder,
+            view.texture(),
+            tactical,
+            p.shroud_buffer.as_ref(),
+            p.tile_atlas.as_ref(),
+            tint,
+            p.unit_motion.draw_fraction(),
+        );
+        p.battle_fx.draw(
+            encoder,
+            view.texture(),
+            &world_depth,
+            tactical,
+            oreo_fx::Stage::Ground,
+            p.shroud_buffer.as_ref(),
+            None,
+        );
+    }
     timing.phase(encoder, GpuPhase::Objects);
     renderer
         .terrain_draw_renderer
         .note_external_passes(encoder, 1);
     for layer in 0..=3 {
-        let phase = if layer == 2 && let Some(leaves) = &foliage {
+        let phase = if layer == 2
+            && let Some(leaves) = &foliage
+        {
             merge_passes::ObjectDrawPhase::Woodland(leaves)
         } else {
             merge_passes::ObjectDrawPhase::Display
@@ -1186,6 +1215,42 @@ pub(super) fn dispatch_draw_passes(
         Some(&mut renderer.combat_light_renderer),
     );
 
+    // Count the optional object-ID pass only for a material that requested it.
+    let fx_body = match_state
+        .match_presentation
+        .battle_fx
+        .has_stage(oreo_fx::Stage::Body)
+        || match_state
+            .match_presentation
+            .battle_fx
+            .coverage_keys()
+            .is_some();
+    if fx_body {
+        timing.phase(encoder, GpuPhase::BattleFx);
+    }
+    let coverage = super::visual_owners::coverage(
+        renderer,
+        &match_state.sim_runtime,
+        &mut match_state.match_presentation,
+        &pose_cache,
+        encoder,
+        &world_depth,
+        tactical,
+        data.object_layers,
+        foliage.as_ref(),
+    );
+    match_state.match_presentation.battle_fx.draw(
+        encoder,
+        view.texture(),
+        &world_depth,
+        tactical,
+        oreo_fx::Stage::Body,
+        match_state.match_presentation.shroud_buffer.as_ref(),
+        coverage.as_ref(),
+    );
+    if fx_body {
+        timing.phase(encoder, GpuPhase::Objects);
+    }
     if let Some(probe) = visual.as_deref_mut()
         && probe.valid(view.texture())
     {
@@ -1522,8 +1587,48 @@ pub(super) fn dispatch_draw_passes(
             &hull_windows,
         );
     }
-    timing.phase(encoder, GpuPhase::Other);
+    let fx_world = match_state
+        .match_presentation
+        .battle_fx
+        .has_stage(oreo_fx::Stage::World);
+    timing.phase(
+        encoder,
+        if fx_world {
+            GpuPhase::BattleFx
+        } else {
+            GpuPhase::Other
+        },
+    );
+    // After the scene's lighting, before tactical extras, selection and HUD.
+    match_state.match_presentation.battle_fx.draw(
+        encoder,
+        view.texture(),
+        &world_depth,
+        tactical,
+        oreo_fx::Stage::World,
+        match_state.match_presentation.shroud_buffer.as_ref(),
+        coverage.as_ref(),
+    );
+    if fx_world {
+        timing.phase(encoder, GpuPhase::Other);
+    }
     if let Some(probe) = visual.as_deref_mut() {
+        probe.geometry["battleFX"] = match_state.match_presentation.battle_fx.diagnostic();
+        if let Some(surface) = match_state
+            .match_presentation
+            .tile_atlas
+            .as_ref()
+            .and_then(|atlas| atlas.landscape.as_ref())
+            && let Some(cover) = surface.cover.as_ref()
+        {
+            let [pending, falling, bending] = cover.front_counts();
+            let [turning, scorched, swaying] = surface.named_tree_response();
+            probe.geometry["battleFX"]["vegetation"] = serde_json::json!({
+                "pendingRoots": pending, "fallingRoots": falling, "bendingRoots": bending,
+                "charredFallingTrees": turning, "charredSettledTrees": scorched,
+                "swayingTrees": swaying
+            });
+        }
         probe.scene(renderer.gpu.device(), encoder, "lit", view.texture());
     }
 

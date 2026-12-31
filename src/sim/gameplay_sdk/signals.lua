@@ -35,7 +35,31 @@ local function layer(list,name)
 end
 function UI.callouts(list) callouts=layer(list,"UI.callouts") end
 function UI.ground(list) ground=layer(list,"UI.ground") end
+-- BattleFX stays entirely in the presentation VM. Commands are deltas,
+-- never retained by a redraw. Handles cannot cross plugin boundaries.
+local fx,nextFx={},0
+FX={}
+local function emitFx(op,handle,name,options)
+    assert(sealed and #fx<64,"FX requires an observer or callback, up to 64 commands")
+    local command={}
+    for k,v in pairs(options or {}) do command[k]=v end
+    command.op,command.handle,command.name=op,handle,name
+    fx[#fx+1]=json(command)
+end
+function FX.spawn(name,options)
+    nextFx=nextFx%2147483647+1
+    emitFx("spawn",nextFx,name,options)
+    return nextFx
+end
+function FX.update(handle,options) emitFx("update",handle,nil,options) end
+function FX.stop(handle,fade) emitFx("stop",handle,nil,{fade=fade or 0}) end
+function FX.signal(name,options)
+    nextFx=nextFx%2147483647+1
+    emitFx("signal",nextFx,name,options)
+    return nextFx
+end
 local function withVoice(s)
+    if #fx>0 then s=s:sub(1,-2)..',"fx":['..table.concat(fx,",")..']}' end
     if ground then s=s:sub(1,-2)..',"ground":'..ground..'}' end
     if callouts then s=s:sub(1,-2)..',"callouts":'..callouts..'}' end
     if scene then s=s:sub(1,-2)..',"scene":'..scene..'}' end
@@ -76,6 +100,7 @@ function _ui_event(id,a,b,c,d,e)
         pending[a]=b
         return ""
     end
+    fx={}
     voice,scene,callouts,ground=nil,nil,nil,nil
     if id=="@rollback" then
         for i=#(undo or {}),1,-1 do
@@ -104,6 +129,6 @@ function _ui_event(id,a,b,c,d,e)
         if dirty[n.id] then delta[#delta+1]=n end
     end
     dirty=nil
-    if #delta==0 and voice==nil and scene==nil and callouts==nil and ground==nil then return "" end
+    if #delta==0 and voice==nil and scene==nil and callouts==nil and ground==nil and #fx==0 then return "" end
     return withVoice('{"nodes":'..(#delta==0 and "[]" or json(delta))..'}')
 end

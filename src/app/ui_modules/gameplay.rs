@@ -563,6 +563,14 @@ fn action_button(
 }
 
 impl Gameplay {
+    pub(super) fn queue_fx(&mut self, fx: &mut crate::app::presentation::battle_fx::BattleFx) {
+        for (plugin, hud) in self.huds.iter_mut().enumerate() {
+            let commands = hud.take_fx();
+            if !commands.is_empty() {
+                fx.enqueue(plugin, commands);
+            }
+        }
+    }
     pub fn update(
         &mut self,
         view: &ClientView<'_>,

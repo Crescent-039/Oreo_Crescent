@@ -173,6 +173,9 @@ fn one(ws: &mut Workspace, raw: &Value, file: &str, brief: bool) -> Result<Value
                 if !brief {
                     row["input"] = r["preview"]["probe"]["player"].clone();
                     row["assertions"] = r["assertions"].clone();
+                    if c.visual {
+                        row["visualFrames"] = fx::frames(&r)?.into();
+                    }
                 }
                 row
             }

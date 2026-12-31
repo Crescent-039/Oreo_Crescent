@@ -51,12 +51,25 @@ const SHOWN_KINDS: [&str; 21] = [
 /// The mouse pointer's shapes, which only the screen draws: the one file
 /// among [`SHOWN_KINDS`] known by its whole name.
 const SHOWN_NAMES: [&str; 1] = ["MOUSE.SHA"];
+/// A presentation-only document and its root-level author functions.
+/// Other JSON, WGSL or nested gameplay files are deliberately unaffected.
+pub fn battle_fx_source(name: &str) -> bool {
+    name.eq_ignore_ascii_case("BATTLEFX.JSON")
+        || (name.is_ascii()
+            && !name.contains(['/', '\\'])
+            && name
+                .get(name.len().saturating_sub(8)..)
+                .is_some_and(|s| s.eq_ignore_ascii_case(".FX.WGSL")))
+}
+
 /// Whether the file under `key` only shows, plays or tells something
 /// ([`SHOWN_KINDS`]). A name outside ASCII has no ending to tell by
 /// ([`name_key`]) and counts as any other file.
 pub fn only_shown(key: &str) -> bool {
     let name = key.rsplit('/').next().unwrap_or(key);
     SHOWN_NAMES.contains(&name)
+        // Client-only art. Keep arbitrary JSON, WGSL and included gameplay files compared.
+        || battle_fx_source(key)
         || name
             .rsplit_once('.')
             .is_some_and(|(_, kind)| SHOWN_KINDS.contains(&kind))
