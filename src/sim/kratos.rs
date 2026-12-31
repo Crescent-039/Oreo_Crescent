@@ -6,6 +6,9 @@
 mod actions;
 mod decision;
 mod interception;
+mod mount;
+use mount::Mount;
+pub(crate) use mount::proxy;
 mod planner;
 mod spatial;
 #[cfg(all(test, tests_sim_h_o))]
@@ -327,6 +330,9 @@ impl Subject {
 }
 #[derive(Clone, Debug, Hash, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Terms {
+    // The reverse edge shares the optional Kratos allocation. It outlives
+    // the per-frame derived stats and is cleared by the owning Stand.
+    mount: Option<Mount>,
     stats: [i32; 5],
     range: i32,
     cloak: bool,
@@ -348,6 +354,7 @@ pub(crate) struct Terms {
 impl Default for Terms {
     fn default() -> Self {
         Self {
+            mount: None,
             stats: [ONE; 5],
             range: 0,
             cloak: false,
@@ -394,6 +401,9 @@ impl GameEntity {
     }
     pub(crate) fn kratos_crushable_level(&self) -> i32 {
         self.kratos_terms().map_or(0, |t| t.crushable)
+    }
+    pub(crate) fn mount_link(&self) -> Option<&Mount> {
+        self.kratos_terms()?.mount.as_ref()
     }
     fn kratos_terms(&self) -> Option<&Terms> {
         self.seldom.kratos_terms.as_deref()

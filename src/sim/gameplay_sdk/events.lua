@@ -129,6 +129,7 @@ function on_decide(e,native,previous)
     -- computes eligibility. Only the first responding listener may pay.
     local reflectable=h.name=="OnProjectileUpdate" and e.value2==1 and previous==0
     if h.name=="OnProjectileUpdate" then
+        e.age=e.value
         e.canReflect,e.reflected=reflectable,e.value2==-1
         e.source,e.target=e.other,vera.get(e.subject,"Target") or 0
     end
@@ -137,6 +138,7 @@ function on_decide(e,native,previous)
     in_decision=false
     if h.name=="OnProjectileUpdate" then
         if reflectable and answer=="reflect" then return 0x52464c54 end
+        if type(answer)=="table" then return answer end
         return
     end
     if answer==nil then return end

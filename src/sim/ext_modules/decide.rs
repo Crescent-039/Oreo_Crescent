@@ -173,7 +173,7 @@ pub(super) struct DecideState {
 
 /// What one link of a decision chain did, when it was not passed over.
 enum Link {
-    Answered(i64),
+    Answered(i64, Option<LuaFlight>),
     /// Its decision pool was used up.
     Unasked,
 }
@@ -262,10 +262,17 @@ impl<'r> DecideAsk<'r> {
     }
 }
 
+/// Only a structured native Lua reply can nominate a new live target.
+#[derive(Clone, Copy)]
+pub(crate) struct LuaFlight {
+    pub(crate) target: Option<i64>,
+}
+
 /// A decision's result ([`Simulation::decide`]).
 pub(crate) struct Decided {
     /// The last accepted answer; `None` leaves the native result in place.
     pub(crate) answer: Option<i64>,
+    pub(crate) lua_flight: Option<LuaFlight>,
     /// Some link was [`Link::Unasked`].
     unasked: bool,
     /// The result area as the last accepted link left it, cut to the bytes
@@ -386,6 +393,7 @@ impl Simulation {
         } = *ask.0;
         let mut decided = Decided {
             answer: None,
+            lua_flight: None,
             unasked: false,
             area: Vec::new(),
         };
@@ -434,7 +442,7 @@ impl Simulation {
             ) {
                 // A shaped chain (`DamageIncoming`) takes 0 or an answer with
                 // the sign of the link's `previous`.
-                Some(Link::Answered(answer)) => {
+                Some(Link::Answered(answer, lua_flight)) => {
                     let accepted = accept(answer).filter(|&answer| {
                         shape.is_none() || answer == 0 || answer.signum() == previous.signum()
                     });
@@ -442,6 +450,7 @@ impl Simulation {
                         Some((answer, len)) => {
                             area.bytes.truncate(len);
                             decided.answer = Some(answer);
+                            decided.lua_flight = lua_flight;
                         }
                         None => {
                             if let Some(before) = before {
@@ -541,6 +550,7 @@ impl Simulation {
         decide.roll_to(frame);
         let mut stream = decide.take_stream(seed, stream_key);
         std::mem::swap(&mut self.ext_modules.slots[index].rng, &mut stream);
+        let mut lua_flight = None;
         let result = self.with_ext_module(
             rules,
             Some(rules.overlay_registry()),
@@ -549,7 +559,15 @@ impl Simulation {
             |module, host| {
                 // Each module's delivery area bounds its own view of it.
                 area.cap = result_area_bytes(event.kind);
-                module.decide(&record, area, DECIDE_BUDGET, host)
+                let reply = module.decide(&record, area, DECIDE_BUDGET, host);
+                if event.kind == vera20k_wasm_ext::decide::EVENT_PROJECTILE_FRAME
+                    && matches!(&reply, Ok((Some(_), _)))
+                    && let Some((step, target)) = module.lua_flight_reply()
+                {
+                    area.bytes = step.to_bytes().to_vec();
+                    lua_flight = Some(LuaFlight { target });
+                }
+                reply
             },
         );
         std::mem::swap(&mut self.ext_modules.slots[index].rng, &mut stream);
@@ -559,7 +577,7 @@ impl Simulation {
                 *self.ext_modules.slots[index]
                     .decision_pool(frame, event.kind)
                     .0 += spent;
-                answer.map(Link::Answered)
+                answer.map(|value| Link::Answered(value, lua_flight))
             }
             Err(fault) => {
                 disable_ext_module(

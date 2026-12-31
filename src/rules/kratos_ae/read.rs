@@ -478,7 +478,15 @@ fn effect(s: &IniSection, kind: i32, p: &str) -> Option<Effect> {
                 | flag("LocalFLH") << 4
                 | flag("OnTurret") << 5;
             a[4] = flag("Explodes") | flag("ExplodesWithMaster");
-            a[5] = i("Direction", 0)
+            a[5] = i("Direction", 0);
+            a[6] = flag("InheritTilt");
+            a[7] = flag("InheritOwner");
+            a[8] = flag("TargetToMaster");
+            a[9] = r("DamageToMaster", 0.0).clamp(0, ONE);
+            a[10] = flag("KillMaster");
+            a[11] = flag("DetachOnEnd");
+            a[12] = flag("DetachOnDeath");
+            e.secondary = list("DetachWarheads");
         }
         VECTOR => {
             a[..3].copy_from_slice(&coord("MoveTo"));

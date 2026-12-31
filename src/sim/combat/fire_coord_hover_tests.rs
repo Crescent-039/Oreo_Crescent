@@ -72,10 +72,22 @@ fn a_hover_fires_through_its_draw_matrix() {
     let Some(battle) = crate::rules::retail_ini_fixture::retail_battle_rules() else {
         return;
     };
+    check_hover_and_mount(battle.rules);
+}
+
+#[test]
+fn hover_stand_uses_the_same_rocking_and_slope_as_the_gun() {
+    let Some(battle) = crate::rules::retail_ini_fixture::retail_battle_rules_for_map("XMP03T4.MAP")
+    else {
+        return;
+    };
+    check_hover_and_mount(battle.rules);
+}
+
+fn check_hover_and_mount(mut rules: RuleSet) {
     let Some((_, assets)) = crate::rules::retail_ini_fixture::retail_assets() else {
         return;
     };
-    let mut rules = battle.rules;
     rules.bind_effect_assets(&assets, "TEM", "TEMPERATE");
     assert!(rules.object_voxel_half_sizes("ROBO").is_some());
     let mut sim = crate::sim::arena_fixture::rival_arena_with_size(&rules, 1, 32);
@@ -92,6 +104,21 @@ fn a_hover_fires_through_its_draw_matrix() {
         .spawn_object("ROBO", "Americans", 10, 10, 64, &rules)
         .expect("stock ROBO on the ramp");
 
+    let basis = |world: &Simulation| {
+        let entity = world.substrate.entities.get(robo).unwrap();
+        super::stand_basis(
+            entity,
+            world.map.resolved_terrain.as_ref(),
+            world
+                .interner
+                .object_type(entity.type_ref(), &rules)
+                .unwrap(),
+            world.session.binary_frame(),
+            &rules,
+        )
+        .unwrap()
+    };
+    let level_basis = basis(&sim);
     let level = muzzle(&sim, &rules, robo);
     assert_eq!(level, as_drive(&mut sim, &rules, robo, 0));
     assert_ne!(level, as_drive(&mut sim, &rules, robo, RAMP));
@@ -99,6 +126,7 @@ fn a_hover_fires_through_its_draw_matrix() {
     let mut rocking = crate::sim::rocking::RockingState::default();
     rocking.set_angles_native_for_test([0.25, -0.1]);
     sim.substrate.entities.get_mut(robo).unwrap().rocking = Some(Box::new(rocking));
+    assert_ne!(level_basis, basis(&sim));
     let tilted = muzzle(&sim, &rules, robo);
     assert_ne!(tilted, level);
     assert_eq!(tilted, as_drive(&mut sim, &rules, robo, 0));
@@ -117,6 +145,7 @@ fn a_hover_fires_through_its_draw_matrix() {
             crate::sim::movement::air_movement::queried_flight_height(entity, cells.as_ref());
         assert!(height <= 0, "it rests on the ramp, {height}");
     }
+    assert_ne!(level_basis, basis(&sim));
     assert_eq!(
         muzzle(&sim, &rules, robo),
         as_drive(&mut sim, &rules, robo, RAMP)

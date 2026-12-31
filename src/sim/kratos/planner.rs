@@ -682,7 +682,7 @@ impl Manager {
         };
         plan.frame(h);
         let ammo = plan.unit.ammo;
-        let terms = plan.terms;
+        let mut terms = plan.terms;
         if unit.class == 4 {
             h.projectile_tint = terms.tint;
         }
@@ -728,6 +728,11 @@ impl Manager {
                     barrel.set(now, unit.frame);
                 }
             }
+            terms.mount = entity
+                .seldom
+                .kratos_terms
+                .as_mut()
+                .and_then(|old| old.mount.take());
             if terms == Terms::default() {
                 entity.seldom.kratos_terms = None
             } else if let Some(existing) = entity.seldom.kratos_terms.as_deref_mut() {
@@ -781,6 +786,7 @@ impl Manager {
         plan.event.damage
     }
     fn death(&mut self, sim: Inputs<'_>, rules: &RuleSet, unit: Subject) {
+        self.child_died(sim, unit);
         self.event(sim, rules, unit, Event::new(ev::DEATH));
         self.holders.remove(&unit.id);
     }
@@ -1018,6 +1024,28 @@ impl Manager {
         let actual = before.saturating_sub(unit.health.max(0)).max(0);
         let source = Subject::read(sim, rules, from);
         let name = sim.interner.try_resolve(wh).unwrap_or("");
+        // A release weapon targets the carrier. The regular END transaction
+        // clears the reverse edge, target proxy and damage sharing together.
+        if !died && let Some(holder) = self.holders.get_mut(&id) {
+            for item in &mut holder.effects {
+                if item.active
+                    && rules
+                        .kratos_ae
+                        .definitions
+                        .get(item.definition)
+                        .is_some_and(|d| {
+                            d.effects.iter().zip(&item.clocks).any(|(e, clock)| {
+                                e.kind == STAND
+                                    && clock.child != 0
+                                    && e.args[11] != 0
+                                    && listed(&e.secondary, name)
+                            })
+                        })
+                {
+                    item.discard = true;
+                }
+            }
+        }
         if actual > 0 {
             self.event(
                 sim,

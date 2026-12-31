@@ -48,7 +48,9 @@ impl Simulation {
         let acquires = c.operation == op::CHANGE
             || c.operation == op::SPAWN && e.kind == STAND
             || c.operation == op::ANIM && e.kind == ANIMATION && c.values[0] == 1;
-        if acquires
+        // The release queue may run before a delayed follow command.
+        let follows = c.operation == op::FOLLOW;
+        if (acquires || follows)
             && !self
                 .ext_modules
                 .kratos()
@@ -59,7 +61,9 @@ impl Simulation {
                         a.serial == c.serial
                             && a.active
                             && !a.discard
-                            && a.clocks.get(c.effect).is_some_and(|clock| clock.child == 0)
+                            && a.clocks.get(c.effect).is_some_and(|clock| {
+                                clock.child == if follows { c.child } else { 0 }
+                            })
                             && (c.operation != op::CHANGE
                                 || !h.transforms.iter().any(|layer| layer.serial == c.serial))
                     })
@@ -126,7 +130,26 @@ impl Simulation {
                     if e.kind == ANIMATION {
                         apply.sim.kratos_stop_anim(c.child, rules)
                     } else if c.child != c.id {
-                        apply.remove(c, c.child, out[0] == 0)
+                        let alive = apply
+                            .sim
+                            .entities()
+                            .get(c.id)
+                            .is_some_and(GameEntity::is_alive);
+                        if let Some(child) = apply.sim.substrate.entities.get_mut(c.child) {
+                            if child.mount_link().is_some_and(|link| !link.matches(c)) {
+                                return;
+                            }
+                            if let Some(terms) = &mut child.seldom.kratos_terms {
+                                terms.mount = None;
+                            }
+                        }
+                        if e.args[if alive { 11 } else { 12 }] == 0 {
+                            apply.remove(c, c.child, out[0] == 0)
+                        } else if let Some(h) =
+                            apply.sim.ext_modules.kratos_mut().holders.get_mut(&c.child)
+                        {
+                            h.depth = 0;
+                        }
                     }
                 }
             }
@@ -796,7 +819,16 @@ impl Apply<'_, '_> {
                 if let Some(clock) = self.sim.ext_modules.kratos_mut().clock(c) {
                     clock.child = id
                 }
-                if e.args[3] & 16 != 0 {
+                if let Some(link) = Mount::bind(c, e)
+                    && let Some(child) = self.sim.substrate.entities.get_mut(id)
+                {
+                    child
+                        .seldom
+                        .kratos_terms
+                        .get_or_insert_with(Box::default)
+                        .mount = Some(link);
+                }
+                if e.args[3] & 16 != 0 || e.args[7] != 0 {
                     self.stand(Command { child: id, ..c }, e);
                 }
             } else if let Some(unit) = Subject::read(self.sim.kratos_inputs(), self.rules, id) {

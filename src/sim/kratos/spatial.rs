@@ -100,6 +100,32 @@ impl Apply<'_, '_> {
         let Some(master) = self.sim.entities().get(c.id) else {
             return;
         };
+        let owner = master.owner();
+        if e.args[7] != 0
+            && master.is_live_on_map()
+            && self
+                .sim
+                .entities()
+                .get(c.child)
+                .is_some_and(|child| child.is_live_on_map() && child.owner() != owner)
+        {
+            self.sim.change_owner_with_rules(
+                c.child,
+                owner,
+                self.rules,
+                self.overlays,
+                self.effects,
+            );
+        }
+        let Some(master) = self.sim.entities().get(c.id) else {
+            return;
+        };
+        let tilt = (e.args[6] != 0 && !master.in_limbo()).then(|| {
+            (
+                master.rocking.clone(),
+                crate::sim::movement::slope_transition::state_for_entity(master).copied(),
+            )
+        });
         let body = master.body_facing;
         let ammo = master.ammo().map(|a| a.current());
         let target = master.attack_target.target();
@@ -129,6 +155,16 @@ impl Apply<'_, '_> {
                 heading
             };
             let [f, l, h] = e.offset.map(|v| v.clamp(-32767, 32767));
+            let basis = tilt.as_ref().and_then(|_| {
+                let obj = entity_object_type(&self.sim.interner, master, self.rules)?;
+                crate::sim::combat::fire_coord::stand_basis(
+                    master,
+                    self.sim.resolved_terrain(),
+                    obj,
+                    frame,
+                    self.rules,
+                )
+            });
             let Some((dx, dy, dz)) = native_flh_world_delta(
                 f,
                 l,
@@ -140,7 +176,7 @@ impl Apply<'_, '_> {
                     matrix: heading,
                 },
                 0,
-                FlhBasis::NoLocomotor,
+                basis.map_or(FlhBasis::NoLocomotor, |m| FlhBasis::Locomotor(Some(m))),
             ) else {
                 return;
             };
@@ -169,6 +205,17 @@ impl Apply<'_, '_> {
         let Some(child) = self.sim.substrate.entities.get_mut(c.child) else {
             return;
         };
+        if let Some((rocking, slope)) = tilt {
+            child.rocking = rocking;
+            if let Some(state) = slope
+                && let Some(slot) = child
+                    .locomotor
+                    .as_mut()
+                    .and_then(|l| l.active_slope_transition_mut())
+            {
+                *slot = state;
+            }
+        }
         if flags & 2 != 0
             && let (Some(stock), Some(ammo)) = (ammo, child.ammo_mut())
         {

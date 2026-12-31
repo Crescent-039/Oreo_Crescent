@@ -46,7 +46,7 @@ fn native(db: &mut Value) {
         "budgets":"integer operation counts, not milliseconds"});
 }
 fn sdk_metadata(db: &mut Value) {
-    db["events"]["OnProjectileUpdate"]["return"] = json!({"when":"e.canReflect","value":"reflect","limit":"once per projectile","fields":["subject","projectile","source","target","canReflect","reflected"]});
+    db["events"]["OnProjectileUpdate"]["return"] = json!({"when":"e.canReflect","value":"reflect","limit":"once per projectile","fields":["subject","projectile","source","target","canReflect","reflected","age"],"flight":{"velocity":"[x,y,z] leptons/frame","position":"[x,y,z] leptons","data":"[int64,int64]","target":"live entity or map cell","detonate":"boolean"}});
     for (name, args) in db["signatures"].as_object_mut().unwrap() {
         let (ns, member) = name.split_once('.').unwrap();
         let phase = match (ns, member) {

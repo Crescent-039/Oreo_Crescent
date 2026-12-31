@@ -169,6 +169,15 @@ pub struct SimModuleOn<R> {
 
 #[allow(private_bounds)]
 impl<R: Runtime> SimModuleOn<R> {
+    /// Native Lua's per-visit output, consumed immediately after a decision.
+    pub fn lua_flight_reply(&self) -> Option<(crate::decide::ProjectileStep, Option<i64>)> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Engine::Lua(lua) = &self.engine {
+            return lua.flight;
+        }
+        None
+    }
+
     fn wasm(&self) -> &R {
         match &self.engine {
             Engine::Wasm(rt) => rt,

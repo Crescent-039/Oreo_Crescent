@@ -836,6 +836,10 @@ pub(super) fn hash_entity_owed(
     }
     // Shared Techno Door gameplay state is retained and folded once.
     entity.hash_door_state(hasher);
+    if let Some(link) = entity.mount_link() {
+        b"stand-link-v1".hash(hasher);
+        link.hash(hasher);
+    }
 
     // Unit+68C remains the deployment authority. The former MCV-only
     // turn observation now hashes once in its retained locomotor class.

@@ -4307,6 +4307,7 @@ pub(crate) fn visit_fire(
             target,
             weapon_index,
         } => {
+            let target = crate::sim::kratos::proxy(&world.substrate.entities, id, target);
             // These are the actual FireAt arguments, independently of TarCom.
             // Legality and dispatch cadence belong to the calling mission.
             let shot = world.substrate.entities.get(id).and_then(|actor| {
