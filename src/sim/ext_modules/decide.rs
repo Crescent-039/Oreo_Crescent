@@ -265,7 +265,7 @@ impl<'r> DecideAsk<'r> {
 /// Only a structured native Lua reply can nominate a new live target.
 #[derive(Clone, Copy)]
 pub(crate) struct LuaFlight {
-    pub(crate) target: Option<i64>,
+    pub(crate) target: Option<super::projectiles::LuaAim>,
 }
 
 /// A decision's result ([`Simulation::decide`]).
@@ -550,7 +550,7 @@ impl Simulation {
         decide.roll_to(frame);
         let mut stream = decide.take_stream(seed, stream_key);
         std::mem::swap(&mut self.ext_modules.slots[index].rng, &mut stream);
-        let mut lua_flight = None;
+        let mut flight_reply = None;
         let result = self.with_ext_module(
             rules,
             Some(rules.overlay_registry()),
@@ -562,10 +562,8 @@ impl Simulation {
                 let reply = module.decide(&record, area, DECIDE_BUDGET, host);
                 if event.kind == vera20k_wasm_ext::decide::EVENT_PROJECTILE_FRAME
                     && matches!(&reply, Ok((Some(_), _)))
-                    && let Some((step, target)) = module.lua_flight_reply()
                 {
-                    area.bytes = step.to_bytes().to_vec();
-                    lua_flight = Some(LuaFlight { target });
+                    flight_reply = module.lua_flight_reply();
                 }
                 reply
             },
@@ -577,6 +575,18 @@ impl Simulation {
                 *self.ext_modules.slots[index]
                     .decision_pool(frame, event.kind)
                     .0 += spent;
+                // Reject a bad target before replacing any earlier listener's
+                // accepted bytes. Lua does not write the delivery area itself.
+                let lua_flight = if let Some((step, reference)) = flight_reply {
+                    let target = match reference {
+                        Some(id) => Some(super::projectiles::lua_aim(self, rules, id)?),
+                        None => None,
+                    };
+                    area.bytes = step.to_bytes().to_vec();
+                    Some(LuaFlight { target })
+                } else {
+                    None
+                };
                 answer.map(|value| Link::Answered(value, lua_flight))
             }
             Err(fault) => {

@@ -1999,6 +1999,9 @@ function on_start()
         end
         return {detonate=true}
     end, {projectile="Cannon"})
+    Events.on("OnProjectileUpdate",function(e)
+        return {target=-1,detonate=true}
+    end, {projectile="Cannon"})
 end
 "#,
         ),
@@ -2196,4 +2199,74 @@ end
     );
     t.tick(1);
     assert!(!t.bullets().contains(&id));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn kratos_native_lua_later_step_cannot_cancel_a_paid_reflection() {
+    let Some(mut t) = patched_mod(
+        "[KBindings]\nAttachEffectTypes=Example\n[Example]\nStand.Type=E1\n",
+        &[],
+        false,
+        Some(
+            r#"
+function on_start()
+    Events.on("OnProjectileUpdate",function(e)
+        if e.age==0 then return {velocity={0,0,300}} end
+        if e.canReflect then return "reflect" end
+    end, {projectile="Cannon"})
+    Events.on("OnProjectileUpdate",function(e)
+        if e.age==1 then return {detonate=true} end
+    end, {projectile="Cannon"})
+end
+"#,
+        ),
+    ) else {
+        return;
+    };
+    t.tick(1);
+    t.shoot(t.a, t.b);
+    let id = t.bullets()[0];
+    t.tick(2);
+    let shot = t.sim().projectiles.get(id).expect("reflection must win");
+    assert_eq!(shot.source_id(), t.b);
+    assert_eq!(
+        shot.target(),
+        crate::sim::projectile::ProjectileTarget::Entity(t.a)
+    );
+}
+
+#[test]
+fn kratos_native_mount_suspend_cannot_duplicate_a_releasable_child() {
+    let Some((mut t, mut child)) = attached("Powered=yes\nStand.DetachOnEnd=yes") else {
+        return;
+    };
+    let owner = t.entity(t.a).owner();
+    for _ in 0..2 {
+        t.world
+            .runtime
+            .simulation
+            .power_states
+            .house_mut(owner)
+            .set_is_low_power_for_test(true);
+        t.phase();
+        assert!(
+            t.sim()
+                .entities()
+                .get(child)
+                .is_none_or(|u| !u.is_alive() || u.in_limbo())
+        );
+        assert_eq!(t.holder(t.a).effects[0].clocks[0].child, 0);
+        t.world
+            .runtime
+            .simulation
+            .power_states
+            .house_mut(owner)
+            .set_is_low_power_for_test(false);
+        t.phase();
+        let replacement = t.holder(t.a).effects[0].clocks[0].child;
+        assert_ne!(replacement, child);
+        assert!(t.entity(replacement).mount_link().is_some());
+        child = replacement;
+    }
 }

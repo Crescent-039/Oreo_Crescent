@@ -138,7 +138,8 @@ function on_decide(e,native,previous)
     in_decision=false
     if h.name=="OnProjectileUpdate" then
         if reflectable and answer=="reflect" then return 0x52464c54 end
-        if type(answer)=="table" then return answer end
+        -- Another listener may already have paid to reflect this shot.
+        if previous~=0x52464c54 and type(answer)=="table" then return answer end
         return
     end
     if answer==nil then return end

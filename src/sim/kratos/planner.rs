@@ -7,6 +7,7 @@ struct Event<'a> {
     kind: i32,
     damage: i32,
     at_health_write: bool,
+    suspended: bool,
     slot: i32,
     warhead: &'a str,
     other: Option<TargetKind>,
@@ -503,6 +504,11 @@ impl Plan<'_> {
             depth: h.depth,
         };
         if release {
+            // A suspended Stand will spawn again when power/health recovers.
+            // Never release its old child as a permanent independent unit.
+            if e.kind == STAND && self.event.suspended {
+                command.values[1] = 1;
+            }
             clock.child = 0;
             self.releases.push_back(command);
         } else if p.op == op::SUPER {
@@ -586,7 +592,9 @@ impl Plan<'_> {
             let had = a.active;
             let active = operation == op::ACTIVATE;
             if had && !active {
+                self.event.suspended = operation != op::EXPIRE;
                 self.run(h, index, ev::END);
+                self.event.suspended = false;
                 // A suspended transform can be applied again on power/health recovery.
                 for (effect, clock) in d.effects.iter().zip(&mut h.effects[index].clocks) {
                     if effect.kind == TRANSFORM {

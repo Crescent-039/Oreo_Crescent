@@ -143,7 +143,7 @@ impl Simulation {
                                 terms.mount = None;
                             }
                         }
-                        if e.args[if alive { 11 } else { 12 }] == 0 {
+                        if out[1] != 0 || e.args[if alive { 11 } else { 12 }] == 0 {
                             apply.remove(c, c.child, out[0] == 0)
                         } else if let Some(h) =
                             apply.sim.ext_modules.kratos_mut().holders.get_mut(&c.child)

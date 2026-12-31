@@ -631,17 +631,7 @@ impl Simulation {
                         terrain: self.map.resolved_terrain.as_ref(),
                     },
                 )
-                .and_then(|(ask, reflection)| {
-                    let reply = self.decide(rules, ask);
-                    if let Some(target) = reply.lua_flight.and_then(|f| f.target)
-                        && !crate::sim::ext_modules::projectiles::lua_redirect(
-                            self, rules, id, target,
-                        )
-                    {
-                        return None;
-                    }
-                    Some((reply, reflection))
-                });
+                .map(|(ask, reflection)| (self.decide(rules, ask), reflection));
                 crate::sim::ext_modules::projectiles::projectile_motion(
                     &mut self.ext_modules,
                     &mut self.projectiles,

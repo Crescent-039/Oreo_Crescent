@@ -731,20 +731,19 @@ pub(crate) fn projectile_frame_ask(
     ))
 }
 
-/// Resolve the Lua reply against the live world, never a script-provided
-/// position for an object. Reuse the normal pointer-expiry and guidance path.
-pub(crate) fn lua_redirect(
-    sim: &mut crate::sim::world::Simulation,
+pub(crate) type LuaAim = (ProjectileTarget, ProjectileCoord);
+
+/// Resolve the target while accepting this listener's answer, before a
+/// potentially invalid script reference can displace an earlier valid step.
+pub(super) fn lua_aim(
+    sim: &crate::sim::world::Simulation,
     rules: &RuleSet,
-    id: u64,
     reference: i64,
-) -> bool {
+) -> Option<LuaAim> {
     let terrain = sim.map.resolved_terrain.as_ref();
-    let (target, aim) = match spec_target(reference) {
-        Some(SpecTarget::Object(other)) => {
-            let Some(entity) = sim.entities().get(other).filter(|e| e.is_live_on_map()) else {
-                return false;
-            };
+    Some(match spec_target(reference)? {
+        SpecTarget::Object(other) => {
+            let entity = sim.entities().get(other).filter(|e| e.is_live_on_map())?;
             let p = crate::sim::movement::ground_pose::object_target_coords(
                 entity,
                 terrain,
@@ -755,22 +754,26 @@ pub(crate) fn lua_redirect(
                 ProjectileCoord::new(p.x, p.y, p.z),
             )
         }
-        Some(SpecTarget::Cell(rx, ry)) if terrain.is_some_and(|t| t.cell(rx, ry).is_some()) => (
+        SpecTarget::Cell(rx, ry) if terrain.is_some_and(|t| t.cell(rx, ry).is_some()) => (
             ProjectileTarget::Cell { rx, ry },
             crate::sim::projectile::cell_target_coord(terrain, rx, ry),
         ),
-        _ => return false,
-    };
-    let Some(shot) = sim.projectiles.get(id) else {
-        return false;
-    };
-    if shot.target() != target {
-        sim.projectiles.kratos_redirect(id, target, aim);
-        if let Some(entry) = sim.ext_modules.projectiles.entries.get_mut(&id) {
+        _ => return None,
+    })
+}
+
+fn lua_redirect(
+    ext: &mut ExtModules,
+    shots: &mut ProjectileStore,
+    id: u64,
+    (target, aim): LuaAim,
+) {
+    if shots.get(id).is_some_and(|shot| shot.target() != target) {
+        shots.kratos_redirect(id, target, aim);
+        if let Some(entry) = ext.projectiles.entries.get_mut(&id) {
             entry.path = None;
         }
     }
-    true
 }
 
 /// The module step for bullet `id`'s flight visit, which reaches its
@@ -791,6 +794,9 @@ pub(crate) fn projectile_motion(
         // A structured flight answer wins over any earlier scalar
         // request. Numeric replies cannot manufacture a reflection target.
         if let Some(step) = ProjectileStep::from_bytes(&decided.area) {
+            if let Some(aim) = decided.lua_flight.and_then(|f| f.target) {
+                lua_redirect(ext_modules, projectiles, id, aim);
+            }
             let motion = apply_projectile_step(ext_modules, id, now, position, &step);
             // A target/data-only reply must not suppress native gravity or guidance.
             if decided.lua_flight.is_none()
@@ -1108,7 +1114,8 @@ mod tests {
                 other,
                 sim.ext_modules.projectiles.entry(other, 0),
             );
-            assert!(lua_redirect(&mut sim, &rules, other, b as i64));
+            let aim = lua_aim(&sim, &rules, b as i64).unwrap();
+            lua_redirect(&mut sim.ext_modules, &mut sim.projectiles, other, aim);
             let entry = sim.ext_modules.projectiles.entry(other, 1);
             assert!(entry.path.is_none() && entry.reflected);
 
