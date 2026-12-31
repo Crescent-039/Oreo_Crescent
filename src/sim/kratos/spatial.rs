@@ -595,6 +595,7 @@ impl Apply<'_, '_> {
                             ProjectileCoord { x, y, z: old.z },
                         )
                     });
+                    self.sim.ext_modules.clear_projectile_path(id);
                     self.sim.projectiles.kratos_redirect(id, target, pos);
                     deflected |= c.operation == op::DEFLECT;
                     if c.operation == op::DEFLECT && c.values[1] > 0 {

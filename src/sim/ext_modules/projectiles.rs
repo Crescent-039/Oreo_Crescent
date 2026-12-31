@@ -131,6 +131,14 @@ struct Path {
 }
 
 impl ExtModules {
+    /// Native guidance replaces a scripted path without resetting per-round
+    /// data or making a reflected round eligible for another reflection.
+    pub(in crate::sim) fn clear_projectile_path(&mut self, id: u64) {
+        if let Some(entry) = self.projectiles.entries.get_mut(&id) {
+            entry.path = None;
+        }
+    }
+
     pub(in crate::sim) fn valid_saved_projectile_paths(&self) -> bool {
         self.projectiles
             .entries
@@ -214,6 +222,7 @@ impl ModuleProjectiles {
                 .into_iter()
                 .chain(entry.started.to_le_bytes())
                 .chain(entry.data)
+                .chain([u8::from(entry.reflected)])
                 .chain(path)
         })
     }
@@ -770,9 +779,7 @@ fn lua_redirect(
 ) {
     if shots.get(id).is_some_and(|shot| shot.target() != target) {
         shots.kratos_redirect(id, target, aim);
-        if let Some(entry) = ext.projectiles.entries.get_mut(&id) {
-            entry.path = None;
-        }
+        ext.clear_projectile_path(id);
     }
 }
 
@@ -1118,6 +1125,10 @@ mod tests {
             lua_redirect(&mut sim.ext_modules, &mut sim.projectiles, other, aim);
             let entry = sim.ext_modules.projectiles.entry(other, 1);
             assert!(entry.path.is_none() && entry.reflected);
+            let reflected = &sim.ext_modules.projectiles;
+            let mut fresh = reflected.clone();
+            fresh.entry(other, 1).reflected = false;
+            assert!(!reflected.state_bytes().eq(fresh.state_bytes()));
 
             let shot = shots.get_mut(id).unwrap();
             shot.set_target_for_test(ProjectileTarget::None);

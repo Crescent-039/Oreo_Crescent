@@ -50,6 +50,7 @@ impl Apply<'_, '_> {
         {
             let p = crate::sim::movement::ground_pose::position_world_coord(&sender.position);
             self.sim.ext_modules.kratos_mut().converted.insert(id);
+            self.sim.ext_modules.clear_projectile_path(id);
             self.sim.projectiles.kratos_redirect(
                 id,
                 ProjectileTarget::Entity(source),
@@ -106,6 +107,7 @@ impl Apply<'_, '_> {
         else {
             return;
         };
+        self.sim.ext_modules.clear_projectile_path(round);
         self.sim.projectiles.start_interception(round);
         self.sim.projectiles.kratos_redirect(
             round,
