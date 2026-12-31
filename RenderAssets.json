@@ -376,7 +376,7 @@
     "RenderFilters/Core/oreo_landforms.wgsl": "295740b82044535bfebc534a5c3eb2cb11182418a8cf7316a1631216748ecf7f",
     "RenderFilters/Core/oreo_weather.wgsl": "e93a9cca48697ea12fc996ad2178ae4c0b4caecef5a8dba9ea0e6649af76b7f0",
     "RenderFilters/Core/reshade_cloud.wgsl": "d7eb24c38f72ad5751fd96d4ef303ec23877a7d8a918fe2e11bf59172b70c824",
-    "RenderFilters/Core/reshade_preset.wgsl": "ef5beb7c49e8628649b7f626f3c191e6ef233758ae3a612ef833aac52a5830e6",
+    "RenderFilters/Core/reshade_preset.wgsl": "330f144aa65dd043643edb21ffe730531db3593c7da55fe827fac95666c96101",
     "RenderFilters/Core/reshade_qgr_cloud.wgsl": "fa8aa13c2d2c0b9e2b4e9ecfead83027de66743f20d48bc6bd7263d463dc5264",
     "RenderFilters/Core/reshade_qgr_water.wgsl": "970191041936ee9091dd37a96714250a7afff58a3d5f12d7c7df92790a2f9903",
     "RenderFilters/Core/reshade_snow.wgsl": "3ea86b560a5e8599905b9cdd666f54d3d01f44f58c39f782acbc6f1f28d211bb",

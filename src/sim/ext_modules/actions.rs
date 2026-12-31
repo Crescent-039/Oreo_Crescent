@@ -1475,16 +1475,37 @@ impl Run<'_, '_, '_, '_> {
         if !valid || !(0..=8192).contains(&p.arg) {
             return status(Status::Refused);
         }
-        match crate::sim::combat::launch_module_shot(
-            self.sim,
+        let sim = &mut *self.sim;
+        let Some((bullet, path)) = crate::sim::combat::prepare_module_shot(
+            &sim.substrate.entities,
+            &sim.projectiles,
+            &sim.terrain_objects,
+            sim.map.resolved_terrain.as_ref(),
+            &sim.map.shared_cell_dummy,
+            sim.session.map_exceeds_original_size(),
+            &mut sim.scenario_rng,
+            &mut sim.interner,
+            &mut sim.native_unique_ids,
             self.ctx.rules,
             weapon,
             source,
             (x as u16, y as u16),
             self.params,
+        ) else {
+            return status(Status::Refused);
+        };
+        let id = sim.substrate.allocate_stable_id();
+        if crate::sim::combat::admit_fired_bullet(
+            sim,
+            self.ctx.rules,
+            weapon,
+            id,
+            bullet,
+            crate::sim::combat::BulletOrigin::Module(path),
         ) {
-            Some(id) => Ok(id as i64),
-            None => status(Status::Refused),
+            Ok(id as i64)
+        } else {
+            status(Status::Refused)
         }
     }
 

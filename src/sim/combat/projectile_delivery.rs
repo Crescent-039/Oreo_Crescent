@@ -403,51 +403,39 @@ pub(crate) enum BulletOrigin {
     /// UnInits it, so Fire answers its cleared IsAlive, `0x00468B5D`), and the
     /// shot resumes as a failed launch (`0x006FF01E`).
     Techno,
-}
-
-/// Admit `bullet`, fired with `weapon`'s BulletType, as `bullet_id`. Fire
-/// Unlimbos it at its coordinate, which appends it to the Logic vector
-/// (`0x005F5040`): it takes its first AI later in this frame's pass. An
-/// `Inviso=` bullet then stands on its placement ([`inviso_fire_placement`],
-/// [`ProjectileStore::fire_inviso`]) with [`FiredBullet::target_on_bridge`].
-///
-/// [`ProjectileStore::fire_inviso`]: crate::sim::projectile::ProjectileStore::fire_inviso
-///
-/// Only actual Techno shots run the Ares firestorm hook. Secondary and
-/// deferred shots follow the same construction and placement ordering.
-pub(crate) fn admit_fired_bullet(
-    world: &mut Simulation,
-    rules: &RuleSet,
-    weapon: &WeaponType,
-    bullet_id: u64,
-    bullet: FiredBullet,
-    origin: BulletOrigin,
-) -> bool {
-    admit_with_path(world, rules, weapon, bullet_id, bullet, origin, None)
+    /// A live Techno firing through a module with an explicit flight path.
+    Module(ProjectileTrajectory),
 }
 
 /// Create a flying weapon with a stable native identity and a cell aim.
 /// It stays in the regular projectile store, including its lifecycle, hostile
 /// walls, combat dispatch, ownership, rendering and detonation event.
-pub(crate) fn launch_module_shot(
-    world: &mut Simulation,
+pub(crate) fn prepare_module_shot(
+    entities: &EntityStore,
+    projectiles: &ProjectileStore,
+    terrain_objects: &TerrainObjectStore,
+    terrain: Option<&ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    large_map: bool,
+    scenario_rng: &mut SimRng,
+    interner: &mut StringInterner,
+    native_unique_ids: &mut Option<crate::sim::native_identity::NativeUniqueIdCursor>,
     rules: &RuleSet,
     weapon: &WeaponType,
     source: u64,
     cell: (u16, u16),
     params: &vera20k_wasm_ext::ActionParams,
-) -> Option<u64> {
+) -> Option<(FiredBullet, ProjectileTrajectory)> {
     let kind = rules.weapon_projectile(weapon)?;
     if kind.inviso {
         return None;
     }
     let wh = rules.weapon_warhead(weapon)?;
-    let actor = world.substrate.entities.get(source)?;
+    let actor = entities.get(source)?;
     if actor.health.current() <= 0 || actor.lifecycle.in_limbo() || !actor.lifecycle.object_alive()
     {
         return None;
     }
-    let terrain = world.map.resolved_terrain.as_ref();
     let pos = crate::sim::movement::ground_pose::object_get_coords(actor, terrain);
     let mut origin = ProjectileCoord::new(pos.x, pos.y, pos.z.saturating_add(params.arg));
     // Timed paths keep arg2 for ascent. Native shots use a signed muzzle
@@ -470,7 +458,7 @@ pub(crate) fn launch_module_shot(
     let mut launch_speed = None;
     let (velocity, path) = if params.other > 0 {
         let victim = params.other as u64;
-        let shot = world.projectiles.get(victim)?;
+        let shot = projectiles.get(victim)?;
         if matches!(shot.trajectory(), ProjectileTrajectory::Interceptor { .. }) {
             return None;
         }
@@ -502,7 +490,7 @@ pub(crate) fn launch_module_shot(
                 gravity: kind.gravity(),
             }),
             rules.general.gravity,
-            launch::fireat_launch_distance(origin, aim, world.session.map_exceeds_original_size()),
+            launch::fireat_launch_distance(origin, aim, large_map),
         );
         let mut delta = ProjectileCoord::new(aim.x - origin.x, aim.y - origin.y, aim.z - origin.z);
         if kind.inaccurate {
@@ -517,7 +505,7 @@ pub(crate) fn launch_module_shot(
                 bounds,
                 weapon.range_leptons,
                 false,
-                &mut world.scenario_rng,
+                scenario_rng,
             );
         }
         let launch = launch::fireat_launch(launch::FireAtLaunch {
@@ -562,19 +550,18 @@ pub(crate) fn launch_module_shot(
     };
     let payload = ProjectilePayload::new(
         weapon.damage,
-        world.interner.intern(&wh.id),
-        Some(world.interner.intern(&kind.id)),
+        interner.intern(&wh.id),
+        Some(interner.intern(&kind.id)),
         weapon.bright,
     )
-    .with_installed_weapon(Some(world.interner.intern(&weapon.id)));
-    let native_id =
-        crate::sim::native_identity::next_native_runtime_id(&mut world.native_unique_ids);
+    .with_installed_weapon(Some(interner.intern(&weapon.id)));
+    let native_id = crate::sim::native_identity::next_native_runtime_id(native_unique_ids);
     let mut bullet = FiredBullet::launched(
-        &world.substrate.entities,
-        &world.interner,
-        &world.terrain_objects,
+        entities,
+        interner,
+        terrain_objects,
         terrain,
-        &world.map.shared_cell_dummy,
+        shared_cell_dummy,
         rules,
         native_id,
         source,
@@ -588,27 +575,26 @@ pub(crate) fn launch_module_shot(
     if let Some(speed) = launch_speed {
         bullet.speed = speed;
     }
-    let id = world.substrate.allocate_stable_id();
-    admit_with_path(
-        world,
-        rules,
-        weapon,
-        id,
-        bullet,
-        BulletOrigin::Techno,
-        Some(path),
-    )
-    .then_some(id)
+    Some((bullet, path))
 }
 
-fn admit_with_path(
+/// Admit `bullet`, fired with `weapon`'s BulletType, as `bullet_id`. Fire
+/// Unlimbos it at its coordinate, which appends it to the Logic vector
+/// (`0x005F5040`): it takes its first AI later in this frame's pass. An
+/// `Inviso=` bullet then stands on its placement ([`inviso_fire_placement`],
+/// [`ProjectileStore::fire_inviso`]) with [`FiredBullet::target_on_bridge`].
+///
+/// [`ProjectileStore::fire_inviso`]: crate::sim::projectile::ProjectileStore::fire_inviso
+///
+/// Only actual Techno shots run the Ares firestorm hook. Secondary and
+/// deferred shots follow the same construction and placement ordering.
+pub(crate) fn admit_fired_bullet(
     world: &mut Simulation,
     rules: &RuleSet,
     weapon: &WeaponType,
     bullet_id: u64,
     bullet: FiredBullet,
     origin: BulletOrigin,
-    path: Option<ProjectileTrajectory>,
 ) -> bool {
     let projectile_type = bullet
         .payload
@@ -621,7 +607,7 @@ fn admit_with_path(
     );
     let mut spawn = delivery.spawn(&world.substrate.entities, rules, projectile_type, bullet);
     let direct = projectile_type.map_or(0, |p| p.straight_speed);
-    if let Some(path) = path {
+    if let BulletOrigin::Module(path) = origin {
         spawn.trajectory = path;
         spawn.guidance = None;
         spawn.tracks_target = false;
@@ -667,7 +653,7 @@ fn admit_with_path(
             .admitted_spawns
             .push((bullet_id, delivery.inviso, spawn));
     }
-    if rules.ares() && matches!(origin, BulletOrigin::Techno) {
+    if rules.ares() && matches!(origin, BulletOrigin::Techno | BulletOrigin::Module(_)) {
         ares_fire_at_firestorm(
             &world.substrate.occupancy,
             &mut world.substrate.entities,

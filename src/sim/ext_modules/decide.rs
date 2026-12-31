@@ -579,7 +579,13 @@ impl Simulation {
                 // accepted bytes. Lua does not write the delivery area itself.
                 let lua_flight = if let Some((step, reference)) = flight_reply {
                     let target = match reference {
-                        Some(id) => Some(super::projectiles::lua_aim(self, rules, id)?),
+                        Some(id) => Some(super::projectiles::lua_aim(
+                            self.entities(),
+                            &self.interner,
+                            self.map.resolved_terrain.as_ref(),
+                            rules,
+                            id,
+                        )?),
                         None => None,
                     };
                     area.bytes = step.to_bytes().to_vec();

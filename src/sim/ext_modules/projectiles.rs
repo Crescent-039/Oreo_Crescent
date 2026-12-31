@@ -754,18 +754,19 @@ pub(crate) type LuaAim = (ProjectileTarget, ProjectileCoord);
 /// Resolve the target while accepting this listener's answer, before a
 /// potentially invalid script reference can displace an earlier valid step.
 pub(super) fn lua_aim(
-    sim: &crate::sim::world::Simulation,
+    entities: &EntityStore,
+    interner: &StringInterner,
+    terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
     rules: &RuleSet,
     reference: i64,
 ) -> Option<LuaAim> {
-    let terrain = sim.map.resolved_terrain.as_ref();
     Some(match spec_target(reference)? {
         SpecTarget::Object(other) => {
-            let entity = sim.entities().get(other).filter(|e| e.is_live_on_map())?;
+            let entity = entities.get(other).filter(|e| e.is_live_on_map())?;
             let p = crate::sim::movement::ground_pose::object_target_coords(
                 entity,
                 terrain,
-                sim.interner.object_type(entity.type_ref(), rules),
+                interner.object_type(entity.type_ref(), rules),
             );
             (
                 ProjectileTarget::Entity(other),
@@ -1171,7 +1172,14 @@ mod tests {
                 other,
                 sim.ext_modules.projectiles.entry(other, 0),
             );
-            let aim = lua_aim(&sim, &rules, b as i64).unwrap();
+            let aim = lua_aim(
+                sim.entities(),
+                &sim.interner,
+                sim.map.resolved_terrain.as_ref(),
+                &rules,
+                b as i64,
+            )
+            .unwrap();
             lua_redirect(&mut sim.ext_modules, &mut sim.projectiles, other, aim);
             let entry = sim.ext_modules.projectiles.entry(other, 1);
             assert!(entry.path.is_none() && entry.reflected);

@@ -738,7 +738,8 @@ impl Simulation {
             && let Some(contact) = result.detonations.first()
         {
             let hit = self.projectiles.get(victim).is_some_and(|shot| {
-                shot.position().distance_from_squared(contact.impact) <= f64::from(radius).powi(2)
+                let radius = f64::from(radius);
+                shot.position().distance_from_squared(contact.impact) <= radius * radius
             });
             if hit {
                 self.ext_modules
