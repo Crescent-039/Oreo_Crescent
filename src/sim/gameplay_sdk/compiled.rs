@@ -19,6 +19,12 @@ const CLASSIC_GAME_ABI: [u8; 32] = [
     0xe9, 0x17, 0x23, 0x0b, 0x85, 0x85, 0x1e, 0xdb, 0x59, 0xf0, 0x24, 0x7e, 0x2a, 0x18, 0x55, 0x87,
     0x9c, 0xbf, 0xf3, 0xff, 0xa8, 0xfc, 0x38, 0x02, 0x3a, 0xf1, 0xcb, 0x40, 0xb2, 0x32, 0x98, 0x71,
 ];
+// The SDK immediately before OnProjectileUpdate gained flight control
+// (53e9447ff4). Compiled campaigns carry their own event dispatcher.
+const PRE_FLIGHT_GAME_ABI: [u8; 32] = [
+    0xba, 0xe5, 0xfb, 0x1c, 0x6e, 0x72, 0x57, 0xce, 0x2d, 0x16, 0x01, 0x99, 0x33, 0x87, 0xe1, 0xae,
+    0xb0, 0x04, 0x90, 0x35, 0x23, 0xd4, 0xbe, 0x1e, 0xd3, 0xf4, 0x52, 0x01, 0xc1, 0x59, 0x2e, 0x94,
+];
 // The three shipped Polar Echo previews carried the same base prelude but
 // successive versions of signals.lua. Their complete Lua runs in the HUD VM.
 const STORY_PREVIEW_HUD_IDS: [&str; 3] = [
@@ -86,7 +92,7 @@ fn supported_abi(hud: bool, id: &[u8]) -> bool {
         return true;
     }
     if !hud {
-        return id == CLASSIC_GAME_ABI;
+        return id == CLASSIC_GAME_ABI || id == PRE_FLIGHT_GAME_ABI;
     }
     // Classic HUDs have no signal helpers. Never accept an unknown prelude.
     id == framework_id(true, false)
@@ -358,9 +364,24 @@ mod tests {
         // Recreate the exact pre-dataAt runtime without a second copy of all
         // the SDK Lua sources. Derive its compiler ID just as the old writer did.
         let current = FRAMEWORK.replace("\r\n", "\n");
-        let start = current.find("    -- Read a single chapter").unwrap();
-        let end = current.find("    function plugin.trace(").unwrap();
-        let old = [&current[..start], &current[end..]].concat();
+        // Restore the original dispatcher as well as the pre-dataAt API.
+        // Both IDs are pinned to the shipped bytes, not the current writer.
+        let pre = current.replace("        e.age=e.value\n", "");
+        let begin = pre.find("        -- A later flight step").unwrap();
+        let tail = pre[begin..]
+            .find("        return\n    end\n    if answer==nil")
+            .unwrap();
+        let pre = [
+            &pre[..begin],
+            "        if reflectable and answer==\"reflect\" then return 0x52464c54 end\n",
+            &pre[begin + tail..],
+        ]
+        .concat();
+        let pre_id = hash(&[GAME_TAG.as_slice(), API.as_bytes(), pre.as_bytes()].concat());
+        assert_eq!(pre_id, PRE_FLIGHT_GAME_ABI);
+        let start = pre.find("    -- Read a single chapter").unwrap();
+        let end = pre.find("    function plugin.trace(").unwrap();
+        let old = [&pre[..start], &pre[end..]].concat();
         let id = hash(&[GAME_TAG.as_slice(), API.as_bytes(), old.as_bytes()].concat());
         assert_eq!(id, CLASSIC_GAME_ABI);
         let mut payload = body(false, &records.game).unwrap().to_vec();
@@ -368,6 +389,18 @@ mod tests {
             .windows(current.len())
             .position(|s| s == current.as_bytes())
             .unwrap();
+        let mut previous = payload.clone();
+        previous.splice(at..at + current.len(), pre.bytes());
+        let mut record = frame(false, &previous).unwrap();
+        record[8..40].copy_from_slice(&pre_id);
+        let bound = campaign_match(&record, owner, &serde_json::json!({"stage":"intro"})).unwrap();
+        assert!(
+            decode_game(&bound)
+                .unwrap()
+                .bytes
+                .windows(pre.len())
+                .any(|s| s == pre.as_bytes())
+        );
         payload.splice(at..at + current.len(), old.bytes());
         let mut classic = frame(false, &payload).unwrap();
         classic[8..40].copy_from_slice(&id);

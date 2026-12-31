@@ -726,7 +726,7 @@ fn parse_action(text: &str) -> Result<ActionSpec, String> {
 
 /// The parameters of action `kind` in appendix 5.2/5.3 table order, without
 /// `other` (a trigger's comes from its event). `None` for kinds INI cannot
-/// write (`CreateProjectile` is code only; `Module` is `Wasm:name`).
+/// write (`Module` is `Wasm:name`).
 fn action_params(kind: i32) -> Option<&'static [Param]> {
     use IdKind::*;
     use Param::*;
@@ -754,6 +754,7 @@ fn action_params(kind: i32) -> Option<&'static [Param]> {
             ],
             "RemoveModifiers" => &[Arg2, Id(Property)],
             "SetVar" => &[Id(Variable), Value],
+            "CreateProjectile" => &[Id(Weapon), Cell, Value, Value2, Arg2],
             "DetonateWeapon" => &[Id(Weapon)],
             "EndFor" => &[Enum(EnumKind::Outcome)],
             "Log" => &[Text],
@@ -762,7 +763,7 @@ fn action_params(kind: i32) -> Option<&'static [Param]> {
             "SetFacing" => &[Value],
             "CreateTeamUnlimited" => &[Id(TeamType)],
             "RaiseEvent" => &[Id(ModuleEvent), Value, Value2],
-            "CreateProjectile" | "Module" => return None,
+            "Module" => return None,
             _ => &[],
         });
     }

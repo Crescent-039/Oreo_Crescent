@@ -467,7 +467,14 @@ impl ProjectileCollisionWorld<'_> {
                 projectile.on_bridge(),
             ))
         };
-        if !vertical && same_cell && old_height() < 208 {
+        // A point-defence round may share its target's cell hundreds of
+        // leptons below it. Timed rounds likewise own their arrival tick.
+        let ground_target = !vertical
+            && !matches!(
+                projectile.trajectory(),
+                ProjectileTrajectory::Interceptor { .. } | ProjectileTrajectory::Flight { .. }
+            );
+        if ground_target && same_cell && old_height() < 208 {
             impact = true;
             near_target = true;
             velocity = persistent_velocity;
@@ -476,7 +483,7 @@ impl ProjectileCollisionWorld<'_> {
             let target_cell = self.packed_cell(projectile.launch_target());
             let candidate_building = self.building(&candidate_cell);
             let target_building = self.building(&target_cell);
-            if !vertical
+            if ground_target
                 && candidate_building.is_some()
                 && candidate_building == target_building
                 && old_height() < 208

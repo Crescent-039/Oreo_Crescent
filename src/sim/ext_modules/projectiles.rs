@@ -60,8 +60,7 @@
 //!   module data from launch; otherwise at its first request.
 //! - Sines are Bhaskara's rational approximation (error under 0.2%).
 //! - `Data0` and `Data1` are read and written through `get`/`set` and
-//!   `ProjectileStep`, but no action creates a projectile yet
-//!   (`CreateProjectile` stays `Unsupported`).
+//!   `ProjectileStep`. A Lua interception retires the shot without a hit.
 
 use std::collections::BTreeMap;
 
@@ -91,8 +90,8 @@ const PATH_BEZIER: u8 = 0;
 const PATH_PARABOLA: u8 = 1;
 const PATH_SPIRAL: u8 = 2;
 const PATH_WAYPOINTS: u8 = 3;
-// Internal path kind only. The saved, hashed path itself marks a reflected
-// shot, without taking a Data slot or introducing a second projectile ID.
+// Internal path kind only. A script may retarget and cancel this path,
+// but a reflected projectile cannot be reflected a second time.
 const PATH_RETURN: u8 = 4;
 const REFLECT: i64 = 0x5246_4c54; // RFLT in the native SDK's on_decide
 
@@ -109,6 +108,7 @@ struct ModuleProjectile {
     /// `Data0` (bytes 0..7) and `Data1` (8..15), little endian.
     data: [u8; 16],
     path: Option<Path>,
+    reflected: bool,
 }
 
 /// A `Launch` path in flight.
@@ -130,6 +130,24 @@ struct Path {
 }
 
 impl ExtModules {
+    /// CreateProjectile with a projectile target opts into using its
+    /// Data1 as the cumulative physical contact counter.
+    pub(crate) fn record_contact(&mut self, id: u64, frame: u32, damage: i32) {
+        let total = self
+            .projectiles
+            .data(id, 1)
+            .saturating_add(i64::from(damage));
+        self.projectiles.set_data(id, frame, 1, total);
+    }
+
+    /// Native guidance replaces a scripted path without resetting per-round
+    /// data or making a reflected round eligible for another reflection.
+    pub(in crate::sim) fn clear_projectile_path(&mut self, id: u64) {
+        if let Some(entry) = self.projectiles.entries.get_mut(&id) {
+            entry.path = None;
+        }
+    }
+
     pub(in crate::sim) fn valid_saved_projectile_paths(&self) -> bool {
         self.projectiles
             .entries
@@ -162,6 +180,7 @@ impl ModuleProjectiles {
             started: frame,
             data: [0; 16],
             path: None,
+            reflected: false,
         })
     }
 
@@ -212,6 +231,7 @@ impl ModuleProjectiles {
                 .into_iter()
                 .chain(entry.started.to_le_bytes())
                 .chain(entry.data)
+                .chain([u8::from(entry.reflected)])
                 .chain(path)
         })
     }
@@ -665,6 +685,7 @@ impl Reflection {
         }
         #[cfg(feature = "phobos")]
         shots.set_phobos_firer_house(id, Some(self.owner));
+        entry.reflected = true;
         entry.path = Some(Path {
             kind: PATH_RETURN,
             speed: speed * ONE,
@@ -701,7 +722,7 @@ pub(crate) fn projectile_frame_ask(
         return None;
     }
     let entry = ext_modules.projectiles.entry(id, now);
-    let returning = entry.path.as_ref().is_some_and(|p| p.kind == PATH_RETURN);
+    let returning = entry.reflected;
     let reflection = if returning {
         None
     } else {
@@ -728,6 +749,45 @@ pub(crate) fn projectile_frame_ask(
     ))
 }
 
+pub(crate) type LuaAim = (ProjectileTarget, ProjectileCoord);
+
+/// Resolve the target while accepting this listener's answer, before a
+/// potentially invalid script reference can displace an earlier valid step.
+pub(super) fn lua_aim(
+    entities: &EntityStore,
+    interner: &StringInterner,
+    terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
+    rules: &RuleSet,
+    reference: i64,
+) -> Option<LuaAim> {
+    Some(match spec_target(reference)? {
+        SpecTarget::Object(other) => {
+            let entity = entities.get(other).filter(|e| e.is_live_on_map())?;
+            let p = crate::sim::movement::ground_pose::object_target_coords(
+                entity,
+                terrain,
+                interner.object_type(entity.type_ref(), rules),
+            );
+            (
+                ProjectileTarget::Entity(other),
+                ProjectileCoord::new(p.x, p.y, p.z),
+            )
+        }
+        SpecTarget::Cell(rx, ry) if terrain.is_some_and(|t| t.cell(rx, ry).is_some()) => (
+            ProjectileTarget::Cell { rx, ry },
+            crate::sim::projectile::cell_target_coord(terrain, rx, ry),
+        ),
+        _ => return None,
+    })
+}
+
+fn lua_redirect(ext: &mut ExtModules, shots: &mut ProjectileStore, id: u64, (target, aim): LuaAim) {
+    if shots.get(id).is_some_and(|shot| shot.target() != target) {
+        shots.kratos_redirect(id, target, aim);
+        ext.clear_projectile_path(id);
+    }
+}
+
 /// The module step for bullet `id`'s flight visit, which reaches its
 /// candidate step (module docs): `ProjectileFrame`'s answer `decided`, else
 /// its path's next point, else `None` (native flight).
@@ -743,10 +803,65 @@ pub(crate) fn projectile_motion(
     if let Some((decided, reflection)) = decided
         && let Some(answer) = decided.answer
     {
-        // A structured WASM answer always wins over any earlier scalar
+        // A structured flight answer wins over any earlier scalar
         // request. Numeric replies cannot manufacture a reflection target.
         if let Some(step) = ProjectileStep::from_bytes(&decided.area) {
-            return Some(apply_projectile_step(ext_modules, id, now, position, &step));
+            if let Some(aim) = decided.lua_flight.and_then(|f| f.target) {
+                lua_redirect(ext_modules, projectiles, id, aim);
+            }
+            let motion = apply_projectile_step(ext_modules, id, now, position, &step);
+            // A target/data-only reply must not suppress native gravity or guidance.
+            if decided.lua_flight.is_none()
+                || motion.position.is_some()
+                || motion.velocity.is_some()
+                || motion.detonate
+            {
+                return Some(motion);
+            }
+        }
+        if answer == 0x494e_5443 && decided.area.is_empty() {
+            return Some(ModuleMotion {
+                position: None,
+                velocity: None,
+                detonate: false,
+                intercept: true,
+            });
+        }
+        if answer == 0x4149_5242 && decided.area.is_empty() {
+            return Some(ModuleMotion {
+                position: Some(position),
+                velocity: None,
+                detonate: true,
+                intercept: false,
+            });
+        }
+        // A diversion retains the original owner. The Lua packet carries
+        // signed horizontal offsets and a bounded speed, never an entity id.
+        if answer >> 48 == 0x4446 && decided.area.is_empty() {
+            let speed = (answer >> 32) & 0xffff;
+            let entry = ext_modules.projectiles.entry(id, now);
+            if !entry.reflected && entry.path.is_none() && (1..=1024).contains(&speed) {
+                entry.reflected = true;
+                let from = [position.x, position.y, position.z];
+                let x = position.x.saturating_add(i32::from((answer >> 16) as i16));
+                let y = position.y.saturating_add(i32::from(answer as i16));
+                let dest = [x, y, 0];
+                projectiles.kratos_redirect(
+                    id,
+                    ProjectileTarget::None,
+                    ProjectileCoord::new(x, y, 0),
+                );
+                entry.path = Some(Path {
+                    kind: PATH_RETURN,
+                    speed: speed * ONE,
+                    param: [0, 0],
+                    start: from,
+                    points: vec![dest],
+                    length: distance(from, dest).max(1),
+                    progress: 0,
+                    frames: 0,
+                });
+            }
         }
         if answer == REFLECT
             && decided.area.is_empty()
@@ -771,6 +886,7 @@ pub(crate) fn projectile_motion(
         )),
         position: Some(candidate),
         detonate: done,
+        intercept: false,
     })
 }
 
@@ -794,6 +910,7 @@ fn apply_projectile_step(
     ModuleMotion {
         velocity,
         position,
+        intercept: false,
         detonate: step.flags & ProjectileStep::DETONATE != 0,
     }
 }
@@ -1045,6 +1162,32 @@ mod tests {
             };
             let ready = eligible(&sim, &shots).expect("an enemy shell");
             assert_eq!((ready.shooter, ready.defender, ready.owner), (a, b, away));
+
+            // The return path can be cancelled without restoring eligibility.
+            let other =
+                sim.projectiles
+                    .construct(17, 1001, 0, a, ProjectileTarget::Entity(b), payload);
+            ready.turn(
+                &mut sim.projectiles,
+                other,
+                sim.ext_modules.projectiles.entry(other, 0),
+            );
+            let aim = lua_aim(
+                sim.entities(),
+                &sim.interner,
+                sim.map.resolved_terrain.as_ref(),
+                &rules,
+                b as i64,
+            )
+            .unwrap();
+            lua_redirect(&mut sim.ext_modules, &mut sim.projectiles, other, aim);
+            let entry = sim.ext_modules.projectiles.entry(other, 1);
+            assert!(entry.path.is_none() && entry.reflected);
+            let reflected = &sim.ext_modules.projectiles;
+            let mut fresh = reflected.clone();
+            fresh.entry(other, 1).reflected = false;
+            assert!(!reflected.state_bytes().eq(fresh.state_bytes()));
+
             let shot = shots.get_mut(id).unwrap();
             shot.set_target_for_test(ProjectileTarget::None);
             assert!(eligible(&sim, &shots).is_none());

@@ -22,6 +22,47 @@
 use crate::rules::ini_parser::IniSection;
 use crate::rules::phobos_shields::AffectedHouse;
 
+/// A presentation-only material. Keys are matched against loose files by
+/// the renderer. The simulation never opens an asset or stores its path.
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct LaserMaterial {
+    pub image: u64,
+    pub distortion: u64,
+    pub width: u16,
+    pub speed_milli: i32,
+    pub tile: bool,
+    pub fade: bool,
+    pub nearest: bool,
+}
+
+impl LaserMaterial {
+    pub fn key(name: &str) -> u64 {
+        if name.is_empty() {
+            return 0;
+        }
+        let h = name.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ u64::from(b.to_ascii_lowercase())).wrapping_mul(0x100000001b3)
+        });
+        h.max(1)
+    }
+    fn read(section: &IniSection) -> Self {
+        let key = |name| section.read_name(name, 256).map_or(0, Self::key);
+        Self {
+            image: key("LaserTexture"),
+            distortion: key("LaserDistortion"),
+            width: section.read_int("LaserTextureThickness", 0).clamp(0, 512) as u16,
+            speed_milli: (section
+                .read_float("LaserTextureSpeed", 0.)
+                .clamp(-262., 262.)
+                * 1000.)
+                .round() as i32,
+            tile: section.read_bool("LaserTextureNoStretch", false),
+            fade: section.read_bool("LaserTextureFades", false),
+            nearest: section.read_int("LaserTextureFilter", 2) == 1,
+        }
+    }
+}
+
 /// Visual only. Hundredths of a map cell and hundredths of full intensity.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct BeamLight {
@@ -270,6 +311,7 @@ pub struct WeaponType {
     /// Percent of each local turn's offset from the line joining its neighbors.
     pub bolt_random_range: u16,
     pub beam_light: BeamLight,
+    pub laser_material: LaserMaterial,
     /// Target spacing in unzoomed pixels, or zero for native subdivision.
     pub bolt_segment_length: u16,
     /// Laser uses alternate (darker) color scheme (+0x153).
@@ -664,6 +706,7 @@ impl WeaponType {
             draw_bolt_as_laser,
             bolt_random_range,
             beam_light: BeamLight::read(section),
+            laser_material: LaserMaterial::read(section),
             bolt_segment_length: section
                 .read_int("Bolt.SegmentLength", if draw_bolt_as_laser { 14 } else { 0 })
                 .clamp(0, 256) as u16,

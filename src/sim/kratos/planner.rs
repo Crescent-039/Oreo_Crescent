@@ -7,6 +7,7 @@ struct Event<'a> {
     kind: i32,
     damage: i32,
     at_health_write: bool,
+    suspended: bool,
     slot: i32,
     warhead: &'a str,
     other: Option<TargetKind>,
@@ -503,6 +504,11 @@ impl Plan<'_> {
             depth: h.depth,
         };
         if release {
+            // A suspended Stand will spawn again when power/health recovers.
+            // Never release its old child as a permanent independent unit.
+            if e.kind == STAND && self.event.suspended {
+                command.values[1] = 1;
+            }
             clock.child = 0;
             self.releases.push_back(command);
         } else if p.op == op::SUPER {
@@ -586,7 +592,9 @@ impl Plan<'_> {
             let had = a.active;
             let active = operation == op::ACTIVATE;
             if had && !active {
+                self.event.suspended = operation != op::EXPIRE;
                 self.run(h, index, ev::END);
+                self.event.suspended = false;
                 // A suspended transform can be applied again on power/health recovery.
                 for (effect, clock) in d.effects.iter().zip(&mut h.effects[index].clocks) {
                     if effect.kind == TRANSFORM {
@@ -682,7 +690,7 @@ impl Manager {
         };
         plan.frame(h);
         let ammo = plan.unit.ammo;
-        let terms = plan.terms;
+        let mut terms = plan.terms;
         if unit.class == 4 {
             h.projectile_tint = terms.tint;
         }
@@ -728,6 +736,11 @@ impl Manager {
                     barrel.set(now, unit.frame);
                 }
             }
+            terms.mount = entity
+                .seldom
+                .kratos_terms
+                .as_mut()
+                .and_then(|old| old.mount.take());
             if terms == Terms::default() {
                 entity.seldom.kratos_terms = None
             } else if let Some(existing) = entity.seldom.kratos_terms.as_deref_mut() {
@@ -781,6 +794,7 @@ impl Manager {
         plan.event.damage
     }
     fn death(&mut self, sim: Inputs<'_>, rules: &RuleSet, unit: Subject) {
+        self.child_died(sim, unit);
         self.event(sim, rules, unit, Event::new(ev::DEATH));
         self.holders.remove(&unit.id);
     }
@@ -794,12 +808,16 @@ impl Manager {
         {
             self.death(sim, rules, unit);
         }
+        self.converted.remove(&id);
         self.deflected_until.remove(&id);
     }
 
     fn advance(&mut self, sim: &mut Simulation, rules: &RuleSet) {
         // Stable IDs fix the relative order of simultaneous effects. Skip
         // types with no bindings before resolving more expensive owner state.
+        self.converted.retain(|&id| {
+            sim.projectiles.get(id).is_some() && !sim.object_is_pending_delete(id)
+        });
         self.deflected_until.retain(|&id, until| {
             *until > sim.session.binary_frame()
                 && sim.projectiles.get(id).is_some()
@@ -905,6 +923,15 @@ impl Simulation {
         let releases = self.ext_modules.kratos().releases.len().min(MAX_COMMANDS);
         let mut budget = MAX_COMMANDS - releases;
         self.ext_modules.kratos_mut().executing = true;
+        if !self.ext_modules.kratos().intercepts.is_empty() {
+            super::actions::Apply {
+                sim: self,
+                rules,
+                overlays,
+                effects,
+            }
+            .guide_intercepts();
+        }
         // Never reject an undo because an ordinary action queue filled up.
         // Keep the same per-frame work limit and process only this generation.
         for _ in 0..releases {
@@ -1005,6 +1032,28 @@ impl Manager {
         let actual = before.saturating_sub(unit.health.max(0)).max(0);
         let source = Subject::read(sim, rules, from);
         let name = sim.interner.try_resolve(wh).unwrap_or("");
+        // A release weapon targets the carrier. The regular END transaction
+        // clears the reverse edge, target proxy and damage sharing together.
+        if !died && let Some(holder) = self.holders.get_mut(&id) {
+            for item in &mut holder.effects {
+                if item.active
+                    && rules
+                        .kratos_ae
+                        .definitions
+                        .get(item.definition)
+                        .is_some_and(|d| {
+                            d.effects.iter().zip(&item.clocks).any(|(e, clock)| {
+                                e.kind == STAND
+                                    && clock.child != 0
+                                    && e.args[11] != 0
+                                    && listed(&e.secondary, name)
+                            })
+                        })
+                {
+                    item.discard = true;
+                }
+            }
+        }
         if actual > 0 {
             self.event(
                 sim,

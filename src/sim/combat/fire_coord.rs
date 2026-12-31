@@ -625,6 +625,93 @@ fn fly_locomotor_basis(
     normal_fly_locomotor_matrix(step, pitch, roll)
 }
 
+/// Shared orientation for an attachment and a weapon port. A non-voxel
+/// stand still rotates about the parent's origin when there is no art pivot.
+pub(crate) fn stand_basis(
+    entity: &GameEntity,
+    terrain: Option<&ResolvedTerrainGrid>,
+    obj: &ObjectType,
+    frame: u32,
+    rules: &RuleSet,
+) -> Option<glam::Mat4> {
+    locomotor_basis(
+        entity,
+        terrain,
+        obj,
+        &FireSource::of_entity(entity),
+        frame,
+        Some(rules.object_voxel_half_sizes(&obj.id).unwrap_or([0.; 2])),
+    )
+}
+
+fn locomotor_basis(
+    entity: &GameEntity,
+    terrain: Option<&ResolvedTerrainGrid>,
+    obj: &ObjectType,
+    snap: &FireSource,
+    binary_frame: u32,
+    half_sizes: Option<[f32; 2]>,
+) -> Option<glam::Mat4> {
+    let body_facing16 = snap.hull_facing.current(binary_frame);
+    use crate::rules::locomotor_type::LocomotorKind;
+    let kind = entity.locomotor.as_ref()?.active_kind();
+    if kind == LocomotorKind::Fly {
+        return Some(fly_locomotor_basis(
+            terrain,
+            entity,
+            obj,
+            snap.barrel_facing.as_ref().unwrap_or(&snap.hull_facing),
+            binary_frame,
+        ));
+    }
+    use crate::map::voxel_pose::{VxlSlopeBlend, ground_locomotor_matrix};
+    use crate::sim::movement::slope_transition::{SlopeRenderPhase, phase_for_entity};
+    if !matches!(
+        kind,
+        LocomotorKind::Drive | LocomotorKind::Ship | LocomotorKind::Hover
+    ) {
+        return None;
+    }
+    let half_sizes = half_sizes?;
+    let angles = entity
+        .rocking
+        .as_ref()
+        .map_or([0.; 2], |state| state.angles_native());
+    let (slope, blend) = if kind == LocomotorKind::Hover {
+        let cells = terrain.map(crate::map::resolved_terrain::NativeCellQuery::isolated);
+        (
+            crate::sim::movement::hover::hover_draw_slope(entity, cells.as_ref(), angles),
+            None,
+        )
+    } else {
+        match phase_for_entity(entity, binary_frame) {
+            Some(SlopeRenderPhase::Stable(slope)) => (slope, None),
+            Some(SlopeRenderPhase::Transition {
+                from_slope,
+                to_slope,
+                phase_num,
+                phase_den,
+            }) => (
+                to_slope,
+                Some(VxlSlopeBlend {
+                    from_slope,
+                    to_slope,
+                    phase_num,
+                    phase_den,
+                }),
+            ),
+            None => (0, None),
+        }
+    };
+    Some(ground_locomotor_matrix(
+        slope,
+        blend,
+        crate::util::direction_tables::step32_from_facing16(body_facing16),
+        angles,
+        half_sizes,
+    ))
+}
+
 fn fire_coordinate_base<'r>(
     entities: &EntityStore,
     interner: &StringInterner,
@@ -689,63 +776,14 @@ fn fire_coordinate_base<'r>(
     // Location outside every allocated cell, stamps that query's Dummy, not
     // the simulation's as GetFLH's lookups would natively.
     let locomotor_basis = entities.get(snap.stable_id).and_then(|entity| {
-        use crate::rules::locomotor_type::LocomotorKind;
-        let kind = entity.locomotor.as_ref()?.active_kind();
-        if kind == LocomotorKind::Fly {
-            return Some(fly_locomotor_basis(
-                terrain,
-                entity,
-                obj,
-                snap.barrel_facing.as_ref().unwrap_or(&snap.hull_facing),
-                binary_frame,
-            ));
-        }
-        use crate::map::voxel_pose::{VxlSlopeBlend, ground_locomotor_matrix};
-        use crate::sim::movement::slope_transition::{SlopeRenderPhase, phase_for_entity};
-        if !matches!(
-            kind,
-            LocomotorKind::Drive | LocomotorKind::Ship | LocomotorKind::Hover
-        ) {
-            return None;
-        }
-        let half_sizes = rules.object_voxel_half_sizes(&obj.id)?;
-        let angles = entity
-            .rocking
-            .as_ref()
-            .map_or([0.; 2], |state| state.angles_native());
-        let (slope, blend) = if kind == LocomotorKind::Hover {
-            let cells = terrain.map(crate::map::resolved_terrain::NativeCellQuery::isolated);
-            (
-                crate::sim::movement::hover::hover_draw_slope(entity, cells.as_ref(), angles),
-                None,
-            )
-        } else {
-            match phase_for_entity(entity, binary_frame) {
-                Some(SlopeRenderPhase::Stable(slope)) => (slope, None),
-                Some(SlopeRenderPhase::Transition {
-                    from_slope,
-                    to_slope,
-                    phase_num,
-                    phase_den,
-                }) => (
-                    to_slope,
-                    Some(VxlSlopeBlend {
-                        from_slope,
-                        to_slope,
-                        phase_num,
-                        phase_den,
-                    }),
-                ),
-                None => (0, None),
-            }
-        };
-        Some(ground_locomotor_matrix(
-            slope,
-            blend,
-            crate::util::direction_tables::step32_from_facing16(body_facing16),
-            angles,
-            half_sizes,
-        ))
+        locomotor_basis(
+            entity,
+            terrain,
+            obj,
+            snap,
+            binary_frame,
+            rules.object_voxel_half_sizes(&obj.id),
+        )
     });
     let (flh_facing16, fire_facing) = if snap.category == EntityCategory::Structure {
         building_fire_facings(

@@ -96,10 +96,36 @@ impl Apply<'_, '_> {
         )
         .is_some()
     }
-    fn stand(&mut self, c: Command, e: &Effect) {
+    pub(super) fn stand(&mut self, c: Command, e: &Effect) {
         let Some(master) = self.sim.entities().get(c.id) else {
             return;
         };
+        let owner = master.owner();
+        if e.args[7] != 0
+            && master.is_live_on_map()
+            && self
+                .sim
+                .entities()
+                .get(c.child)
+                .is_some_and(|child| child.is_live_on_map() && child.owner() != owner)
+        {
+            self.sim.change_owner_with_rules(
+                c.child,
+                owner,
+                self.rules,
+                self.overlays,
+                self.effects,
+            );
+        }
+        let Some(master) = self.sim.entities().get(c.id) else {
+            return;
+        };
+        let tilt = (e.args[6] != 0 && !master.in_limbo()).then(|| {
+            (
+                master.rocking.clone(),
+                crate::sim::movement::slope_transition::state_for_entity(master).copied(),
+            )
+        });
         let body = master.body_facing;
         let ammo = master.ammo().map(|a| a.current());
         let target = master.attack_target.target();
@@ -108,12 +134,88 @@ impl Apply<'_, '_> {
         let Some(child) = self.sim.entities().get(c.child) else {
             return;
         };
-        if (child.position.rx(), child.position.ry()) != desired {
+        if flags & 16 != 0 {
+            use crate::util::flh_transform::{FlhBasis, FlhFacings, native_flh_world_delta};
+            if !child.is_alive()
+                || child.in_limbo()
+                || child.category() == EntityCategory::Structure
+                || child.passenger_role().transporter().is_some()
+                || master.in_limbo()
+            {
+                return;
+            }
+            let frame = self.sim.session.binary_frame();
+            let heading = body.current(frame);
+            let aim = if flags & 32 != 0 {
+                master
+                    .barrel_facing
+                    .as_ref()
+                    .map_or(heading, |t| t.current(frame))
+            } else {
+                heading
+            };
+            let [f, l, h] = e.offset.map(|v| v.clamp(-32767, 32767));
+            let basis = tilt.as_ref().and_then(|_| {
+                let obj = entity_object_type(&self.sim.interner, master, self.rules)?;
+                crate::sim::combat::fire_coord::stand_basis(
+                    master,
+                    self.sim.resolved_terrain(),
+                    obj,
+                    frame,
+                    self.rules,
+                )
+            });
+            let Some((dx, dy, dz)) = native_flh_world_delta(
+                f,
+                l,
+                h,
+                0,
+                FlhFacings {
+                    aim,
+                    body: heading,
+                    matrix: heading,
+                },
+                0,
+                basis.map_or(FlhBasis::NoLocomotor, |m| FlhBasis::Locomotor(Some(m))),
+            ) else {
+                return;
+            };
+            let mut anchor = position_world_coord(&master.position);
+            anchor.x = anchor.x.saturating_add(dx);
+            anchor.y = anchor.y.saturating_add(dy);
+            anchor.z = anchor.z.saturating_add(dz);
+            if anchor.x < 0
+                || anchor.y < 0
+                || anchor.x / 256 > i32::from(u16::MAX)
+                || anchor.y / 256 > i32::from(u16::MAX)
+                || !self.sim.resolved_terrain().is_some_and(|grid| {
+                    grid.cell((anchor.x / 256) as u16, (anchor.y / 256) as u16)
+                        .is_some()
+                })
+            {
+                return;
+            }
+            if position_world_coord(&child.position) != anchor {
+                self.sim
+                    .foot_set_location_marked(c.child, anchor, self.rules, self.overlays);
+            }
+        } else if (child.position.rx(), child.position.ry()) != desired {
             self.warp(c, c.child, desired);
         }
         let Some(child) = self.sim.substrate.entities.get_mut(c.child) else {
             return;
         };
+        if let Some((rocking, slope)) = tilt {
+            child.rocking = rocking;
+            if let Some(state) = slope
+                && let Some(slot) = child
+                    .locomotor
+                    .as_mut()
+                    .and_then(|l| l.active_slope_transition_mut())
+            {
+                *slot = state;
+            }
+        }
         if flags & 2 != 0
             && let (Some(stock), Some(ammo)) = (ammo, child.ammo_mut())
         {
@@ -407,7 +509,22 @@ impl Apply<'_, '_> {
         for (index, (_, id, source, old)) in targets.into_iter().enumerate() {
             match c.operation {
                 op::INTERCEPT => {
-                    self.remove(c, id, true);
+                    let manager = self.sim.ext_modules.kratos();
+                    // A reflected round retains its original source house. Do
+                    // not spend every scan converting the same shot again.
+                    if manager.intercepts.contains_key(&id)
+                        || ((!e.watch.is_empty() || e.args[5] != 0)
+                            && manager.converted.contains(&id))
+                        || (!e.secondary.is_empty()
+                            && manager.intercepts.values().any(|p| p.round == id))
+                    {
+                        continue;
+                    }
+                    if !e.secondary.is_empty() {
+                        self.launch_intercept(c, e, id);
+                        break;
+                    }
+                    self.resolve_intercept(c, e, id);
                     if c.values[0] != 0 {
                         break;
                     }
@@ -478,6 +595,7 @@ impl Apply<'_, '_> {
                             ProjectileCoord { x, y, z: old.z },
                         )
                     });
+                    self.sim.ext_modules.clear_projectile_path(id);
                     self.sim.projectiles.kratos_redirect(id, target, pos);
                     deflected |= c.operation == op::DEFLECT;
                     if c.operation == op::DEFLECT && c.values[1] > 0 {

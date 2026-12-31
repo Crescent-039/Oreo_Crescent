@@ -104,6 +104,10 @@ fn spawn_e1(scene: &mut HeadlessScenario) -> u64 {
 
 /// One direct hit of `damage` with the `SA` warhead and no attacker.
 fn hit(scene: &mut HeadlessScenario, victim: u64, damage: i32) {
+    hit_from(scene, victim, damage, RAD_NO_ATTACKER);
+}
+
+fn hit_from(scene: &mut HeadlessScenario, victim: u64, damage: i32, attacker: u64) {
     let runtime = &mut scene.runtime;
     let rules = &runtime.resources.rules;
     let warhead = runtime.simulation.interner.intern("SA");
@@ -111,7 +115,7 @@ fn hit(scene: &mut HeadlessScenario, victim: u64, damage: i32) {
         victim,
         damage,
         0,
-        RAD_NO_ATTACKER,
+        attacker,
         None,
         warhead,
         ReceiverCallFlags {
@@ -125,6 +129,27 @@ fn hit(scene: &mut HeadlessScenario, victim: u64, damage: i32) {
         event,
         &mut FrameEffects::default(),
     );
+}
+
+#[test]
+fn ini_shot_does_not_intercept_the_damage_source() {
+    let ini = GI_PANIC.replace(
+        "Where1=Subject.HealthPercent<30",
+        "Action3=CreateProjectile(Subject,120mm,0,20,400,0)",
+    );
+    let Some(mut scene) = scene_with(&ini) else {
+        return;
+    };
+    let victim = spawn_e1(&mut scene);
+    let attacker = spawn_e1(&mut scene);
+    hit_from(&mut scene, victim, 10, attacker);
+    assert!(scene.sim().projectiles.iter().any(|(_, p)| {
+        p.source_id() == victim
+            && matches!(
+                p.trajectory(),
+                crate::sim::projectile::ProjectileTrajectory::Flight { frames: 20, .. }
+            )
+    }));
 }
 
 /// A hit that leaves the E1 at 20% health.

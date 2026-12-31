@@ -403,6 +403,179 @@ pub(crate) enum BulletOrigin {
     /// UnInits it, so Fire answers its cleared IsAlive, `0x00468B5D`), and the
     /// shot resumes as a failed launch (`0x006FF01E`).
     Techno,
+    /// A live Techno firing through a module with an explicit flight path.
+    Module(ProjectileTrajectory),
+}
+
+/// Create a flying weapon with a stable native identity and a cell aim.
+/// It stays in the regular projectile store, including its lifecycle, hostile
+/// walls, combat dispatch, ownership, rendering and detonation event.
+pub(crate) fn prepare_module_shot(
+    entities: &EntityStore,
+    projectiles: &ProjectileStore,
+    terrain_objects: &TerrainObjectStore,
+    terrain: Option<&ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    large_map: bool,
+    scenario_rng: &mut SimRng,
+    interner: &mut StringInterner,
+    native_unique_ids: &mut Option<crate::sim::native_identity::NativeUniqueIdCursor>,
+    rules: &RuleSet,
+    weapon: &WeaponType,
+    source: u64,
+    cell: (u16, u16),
+    params: &vera20k_wasm_ext::ActionParams,
+) -> Option<(FiredBullet, ProjectileTrajectory)> {
+    let kind = rules.weapon_projectile(weapon)?;
+    if kind.inviso {
+        return None;
+    }
+    let wh = rules.weapon_warhead(weapon)?;
+    let actor = entities.get(source)?;
+    if actor.health.current() <= 0 || actor.lifecycle.in_limbo() || !actor.lifecycle.object_alive()
+    {
+        return None;
+    }
+    let pos = crate::sim::movement::ground_pose::object_get_coords(actor, terrain);
+    let mut origin = ProjectileCoord::new(pos.x, pos.y, pos.z.saturating_add(params.arg));
+    // Timed paths keep arg2 for ascent. Native shots use a signed muzzle
+    // offset in world leptons, supplied by the project's current mount.
+    if params.other > 0 || params.value == 0 {
+        let dx = i32::from((params.arg2 >> 16) as i16);
+        let dy = i32::from(params.arg2 as i16);
+        if dx.abs() > 2048 || dy.abs() > 2048 {
+            return None;
+        }
+        origin.x += dx;
+        origin.y += dy;
+    }
+    let target = ProjectileTarget::Cell {
+        rx: cell.0,
+        ry: cell.1,
+    };
+    use crate::sim::projectile::{flight, launch};
+    let mut aim = crate::sim::projectile::cell_ground_coord(terrain, cell.0, cell.1);
+    let mut launch_speed = None;
+    let (velocity, path) = if params.other > 0 {
+        let victim = params.other as u64;
+        let shot = projectiles.get(victim)?;
+        if matches!(shot.trajectory(), ProjectileTrajectory::Interceptor { .. }) {
+            return None;
+        }
+        aim = shot.position();
+        let speed = params.value as u16;
+        let radius = (wh.cell_spread_f64 * 256.0).clamp(32.0, 4096.0) as u16;
+        launch_speed = Some(speed);
+        (
+            flight::direction(origin, aim, speed),
+            ProjectileTrajectory::Interceptor {
+                victim,
+                speed,
+                radius,
+                damage: params.value2 as i32,
+                guided: kind.rot > 0,
+                remaining: 360,
+            },
+        )
+    } else if params.value == 0 {
+        // Use the same unscattered range and two Scenario draws as FireAt.
+        if !kind.arcing || kind.rot != 0 {
+            return None;
+        }
+        let speed = launch::weapon_launch_speed(
+            weapon.speed,
+            Some(launch::LaunchSpeedProjectile {
+                rot: kind.rot,
+                floater: kind.floater,
+                gravity: kind.gravity(),
+            }),
+            rules.general.gravity,
+            launch::fireat_launch_distance(origin, aim, large_map),
+        );
+        let mut delta = ProjectileCoord::new(aim.x - origin.x, aim.y - origin.y, aim.z - origin.z);
+        if kind.inaccurate {
+            let scatter = rules.combat_damage.ballistic_scatter;
+            let bounds = if rules.ares() {
+                kind.bullet_type_ext.launch_scatter_bounds(false, scatter)
+            } else {
+                launch::fireat_scatter_bounds(false, scatter)
+            };
+            delta = launch::fireat_launch_scatter(
+                delta,
+                bounds,
+                weapon.range_leptons,
+                false,
+                scenario_rng,
+            );
+        }
+        let launch = launch::fireat_launch(launch::FireAtLaunch {
+            delta,
+            speed,
+            vertical: false,
+            homing: false,
+            heading: None,
+            radial_segments: 0,
+            radial_index: 0,
+            body_heading: 0,
+            arcing: true,
+            high_root: false,
+            gravity: crate::sim::projectile::projectile_gravity(
+                rules.general.gravity,
+                kind.gravity(),
+                kind.floater,
+            ),
+            voxel_downward: None,
+            building_pitch_height: None,
+        })?;
+        launch_speed = Some(launch.speed.clamp(0, i32::from(u16::MAX)) as u16);
+        (launch.velocity, ProjectileTrajectory::Ballistic)
+    } else {
+        let frames = params.value as u16;
+        let peak = params.value2 as i32;
+        let rise = params.arg2 as u16;
+        let next = flight::point(origin, aim, 1, frames, peak, rise);
+        (
+            crate::sim::projectile::ProjectileVelocity::new(
+                next.x - origin.x,
+                next.y - origin.y,
+                next.z - origin.z,
+            ),
+            ProjectileTrajectory::Flight {
+                elapsed: 0,
+                frames,
+                peak,
+                rise,
+            },
+        )
+    };
+    let payload = ProjectilePayload::new(
+        weapon.damage,
+        interner.intern(&wh.id),
+        Some(interner.intern(&kind.id)),
+        weapon.bright,
+    )
+    .with_installed_weapon(Some(interner.intern(&weapon.id)));
+    let native_id = crate::sim::native_identity::next_native_runtime_id(native_unique_ids);
+    let mut bullet = FiredBullet::launched(
+        entities,
+        interner,
+        terrain_objects,
+        terrain,
+        shared_cell_dummy,
+        rules,
+        native_id,
+        source,
+        target,
+        payload,
+        weapon.speed,
+        origin,
+        velocity,
+    )?;
+    bullet.target_position = aim;
+    if let Some(speed) = launch_speed {
+        bullet.speed = speed;
+    }
+    Some((bullet, path))
 }
 
 /// Admit `bullet`, fired with `weapon`'s BulletType, as `bullet_id`. Fire
@@ -432,7 +605,32 @@ pub(crate) fn admit_fired_bullet(
         bullet.max_speed,
         rules,
     );
-    let spawn = delivery.spawn(&world.substrate.entities, rules, projectile_type, bullet);
+    let mut spawn = delivery.spawn(&world.substrate.entities, rules, projectile_type, bullet);
+    let direct = projectile_type.map_or(0, |p| p.straight_speed);
+    if let BulletOrigin::Module(path) = origin {
+        spawn.trajectory = path;
+        spawn.guidance = None;
+        spawn.tracks_target = false;
+        spawn.ranged_fuse = false;
+    } else if direct > 0
+        && rules.phobos()
+        && !delivery.inviso
+        && spawn.guidance.is_none()
+        && !spawn.collision.dropping
+        && delivery.vertical.is_none()
+    {
+        spawn.trajectory = ProjectileTrajectory::Direct {
+            snap: projectile_type.map_or(-1, |p| p.straight_snap),
+        };
+        spawn.velocity = crate::sim::projectile::flight::direction(
+            bullet.origin,
+            bullet.target_position,
+            direct,
+        );
+        spawn.speed_leptons_per_frame = direct;
+        spawn.ranged_fuse = false;
+    }
+    log::trace!(target:"flight_receipt","launch frame={} id={} weapon={} muzzle={:?} aim={:?} path={:?}",world.session.binary_frame(),bullet_id,weapon.id,bullet.origin,bullet.target_position,spawn.trajectory);
     world.admit_projectile(bullet_id, spawn);
     if let Some(sw_type) = bullet.ares_nuke_sw {
         world.projectiles.set_ares_nuke_sw(bullet_id, Some(sw_type));
@@ -455,7 +653,7 @@ pub(crate) fn admit_fired_bullet(
             .admitted_spawns
             .push((bullet_id, delivery.inviso, spawn));
     }
-    if rules.ares() && matches!(origin, BulletOrigin::Techno) {
+    if rules.ares() && matches!(origin, BulletOrigin::Techno | BulletOrigin::Module(_)) {
         ares_fire_at_firestorm(
             &world.substrate.occupancy,
             &mut world.substrate.entities,

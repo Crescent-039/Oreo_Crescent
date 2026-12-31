@@ -29,6 +29,7 @@ impl LaserDrawColor {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct LaserDraw {
     pub tracking: bool,
+    pub material: crate::rules::weapon_type::LaserMaterial,
     pub beam_light: crate::rules::weapon_type::BeamLight,
     pub from: ProjectileCoord,
     pub to: ProjectileCoord,

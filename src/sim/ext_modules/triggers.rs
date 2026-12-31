@@ -841,7 +841,11 @@ impl Simulation {
             // In a trigger, house 0 is the trigger house and the event
             // supplies the other object (appendix 5.1).
             let mut params = action.params;
-            params.other = record.other;
+            // CreateProjectile reserves 'other' for an explicit projectile ID.
+            // An event's attacker or factory is not an interception request.
+            if action.kind != super::actions::CREATE_PROJECTILE {
+                params.other = record.other;
+            }
             let target = match action.target {
                 ActionTarget::Subject => record.subject,
                 ActionTarget::Other => record.other,

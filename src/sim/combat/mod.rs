@@ -62,6 +62,7 @@ pub(crate) mod parasite;
 #[cfg(feature = "phobos")]
 mod phobos_airburst;
 mod projectile_delivery;
+pub(crate) use projectile_delivery::prepare_module_shot;
 pub mod radiation_beam;
 pub(crate) mod railgun;
 mod receiver_call;

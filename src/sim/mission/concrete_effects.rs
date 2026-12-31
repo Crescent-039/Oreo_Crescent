@@ -867,7 +867,7 @@ pub(crate) fn assign_target_stored(
         &crate::sim::intern::StringInterner,
     )>,
 ) -> Option<TargetKind> {
-    let mut target = requested;
+    let mut target = requested.map(|t| crate::sim::kratos::proxy(entities, receiver, t));
     if let Some(TargetKind::Entity(id)) = target
         && let Some(object) = entities.get(id)
         && object.category() != crate::map::entities::EntityCategory::Structure

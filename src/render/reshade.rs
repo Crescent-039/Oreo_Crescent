@@ -22,6 +22,7 @@ use super::reshade_water::{WaterMask, WaterRipples};
 use super::reshade_wgsl::{ColorAdjustment, ShaderClock, ShaderOptions};
 
 mod sunlight;
+mod laser_material;
 
 const COMMON_SHADER: &str = concat!(
     include_str!("weather_visibility.wgsl"),
@@ -423,6 +424,7 @@ pub(crate) struct Effects {
     water: Option<WaterRipples>,
     water_mask: WaterMask,
     laser: Option<wgpu::RenderPipeline>,
+    laser_atlas: Option<laser_material::Atlas>,
     cloud: Option<wgpu::RenderPipeline>,
     snow: Option<Snow>,
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -646,14 +648,31 @@ impl Effects {
                     .ok()
             })
             .flatten();
-        let laser = (preset || preview)
-            .then(|| {
-                load("reshade_preset.wgsl", "BlitLaser")
+        let atlas = (preset || preview).then(|| laser_material::Atlas::new(gpu, &files));
+        let laser = atlas
+            .as_ref()
+            .and_then(|(_, textures)| {
+                let laser_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("Textured lasers"),
+                    bind_group_layouts: &[Some(&layout), Some(textures)],
+                    immediate_size: 0,
+                });
+                files
+                    .read("reshade_preset.wgsl")
+                    .and_then(|body| {
+                        create_pipeline(
+                            device,
+                            gpu.surface_format(),
+                            &laser_layout,
+                            &vertex,
+                            &body,
+                            "BlitLaser",
+                        )
+                    })
                     .inspect(|_| log::info!("ReShade WGSL: loaded BlitLaser"))
                     .inspect_err(|error| log::warn!("ReShade WGSL BlitLaser: {error:#}"))
                     .ok()
-            })
-            .flatten();
+            });
         if let Some(filter) = &mut custom
             && let Err(error) = filter.reload(device, gpu.surface_format(), &custom_layout, &vertex)
         {
@@ -727,6 +746,7 @@ impl Effects {
             water,
             water_mask,
             laser,
+            laser_atlas: atlas.map(|(atlas, _)| atlas),
             cloud,
             snow,
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -1153,6 +1173,9 @@ impl Effects {
         pass.set_pipeline(pipeline);
         pass.set_scissor_rect(x, y, width, height);
         pass.set_bind_group(0, &group, &[]);
+        if matches!(stage, Stage::Laser) && let Some(atlas) = &self.laser_atlas {
+            pass.set_bind_group(1, &atlas.group, &[]);
+        }
         if let Some((water, shroud, _, _)) = custom_groups {
             pass.set_bind_group(1, water, &[]);
             pass.set_bind_group(2, shroud, &[]);
@@ -1310,11 +1333,15 @@ pub(super) fn pixel_corner(position: f32, camera: f32, zoom: f32) -> f32 {
 }
 
 pub(crate) fn visible_laser_quad(
+    effects: &Effects,
     draw: LaserDraw,
     camera: CameraUniform,
     mask: Option<&super::impact::ImpactMask>,
 ) -> Option<Quad> {
     let mut quad = laser_quad(draw, camera)?;
+    if let Some(atlas) = &effects.laser_atlas {
+        atlas.resolve(&mut quad, draw.material, camera.zoom);
+    }
     if let Some(mask) = mask {
         quad.params[1] *= mask.trim(&mut quad.args, camera.zoom);
     }

@@ -221,6 +221,18 @@ impl RuleSet {
         // Bullet46BEE0 retains this byte even when a later raw value is
         // invalid. Equal flattened INIs can therefore have different flight
         // damage. Preserve the previous hash domain for all-false stock rules.
+        if self.phobos() {
+            let mut flights: Vec<_> = self
+                .projectiles_iter()
+                .filter(|p| p.straight_speed != 0)
+                .map(|p| (p.id.to_ascii_uppercase(), p.straight_speed, p.straight_snap))
+                .collect();
+            if !flights.is_empty() {
+                flights.sort_unstable();
+                b"straight-trajectory-v1".hash(&mut hasher);
+                flights.hash(&mut hasher);
+            }
+        }
         let mut degenerating_projectiles: Vec<_> = self
             .projectiles_iter()
             .filter(|projectile| projectile.degenerates)
@@ -390,6 +402,10 @@ impl RuleSet {
             rad_types.sort_unstable_by_key(|&(id, _)| id);
             rad_types.hash(&mut hasher);
             b"phobos-shield-types-v1".hash(&mut hasher);
+            if self.directional.enabled() {
+                b"directional-armor-v1".hash(&mut hasher);
+                self.directional.hash(&mut hasher);
+            }
             self.shield_types.hash(&mut hasher);
             self.shield_globals.apply_armor_mult.hash(&mut hasher);
             self.shield_globals
@@ -1224,6 +1240,14 @@ impl RuleSet {
             })
             .collect::<BTreeMap<_, _>>()
             .hash(&mut hasher);
+        let rosters = self.object_list.iter()
+            .filter(|o| !o.spawn_slots.is_empty())
+            .map(|o| ((o.category, o.id.to_ascii_uppercase()), &o.spawn_slots))
+            .collect::<BTreeMap<_, _>>();
+        if !rosters.is_empty() {
+            b"aircraft-rosters-v1".hash(&mut hasher);
+            rosters.hash(&mut hasher);
+        }
         let infantry_death_anims = Self::by_upper_id(
             self.object_list
                 .iter()

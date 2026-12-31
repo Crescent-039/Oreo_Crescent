@@ -19,6 +19,7 @@ fn single_color_laser_draws_through_special_house_color_path_at_high_detail() {
             fade_start: crate::util::native_x87::NativeF32Bits::ONE,
             fade_end: crate::util::native_x87::NativeF32Bits::POSITIVE_ZERO,
             tracking: None,
+            material: Default::default(),
             beam_light: Default::default(),
         },
         |_| panic!("single-color laser must not query house color"),

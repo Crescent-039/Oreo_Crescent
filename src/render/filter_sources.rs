@@ -12,7 +12,7 @@ pub(super) fn packaged() -> Option<PathBuf> {
 }
 
 pub(super) struct ShaderFiles {
-    roots: Vec<PathBuf>,
+    pub(super) roots: Vec<PathBuf>,
 }
 
 impl ShaderFiles {

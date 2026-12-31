@@ -5,6 +5,10 @@
 //! mutate the list being traversed, even if it creates or destroys its source.
 mod actions;
 mod decision;
+mod interception;
+mod mount;
+use mount::Mount;
+pub(crate) use mount::proxy;
 mod planner;
 mod spatial;
 #[cfg(all(test, tests_sim_h_o))]
@@ -43,6 +47,8 @@ pub(crate) enum DamageStage {
 #[derive(Clone, Debug, Default, Hash, Serialize, Deserialize)]
 pub(crate) struct Manager {
     holders: BTreeMap<u64, Holder>,
+    intercepts: BTreeMap<u64, interception::Pursuit>,
+    converted: std::collections::BTreeSet<u64>,
     flights: BTreeMap<u64, spatial::Flight>,
     deflected_until: BTreeMap<u64, u32>,
     commands: VecDeque<Command>,
@@ -324,6 +330,9 @@ impl Subject {
 }
 #[derive(Clone, Debug, Hash, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Terms {
+    // The reverse edge shares the optional Kratos allocation. It outlives
+    // the per-frame derived stats and is cleared by the owning Stand.
+    mount: Option<Mount>,
     stats: [i32; 5],
     range: i32,
     cloak: bool,
@@ -345,6 +354,7 @@ pub(crate) struct Terms {
 impl Default for Terms {
     fn default() -> Self {
         Self {
+            mount: None,
             stats: [ONE; 5],
             range: 0,
             cloak: false,
@@ -391,6 +401,9 @@ impl GameEntity {
     }
     pub(crate) fn kratos_crushable_level(&self) -> i32 {
         self.kratos_terms().map_or(0, |t| t.crushable)
+    }
+    pub(crate) fn mount_link(&self) -> Option<&Mount> {
+        self.kratos_terms()?.mount.as_ref()
     }
     fn kratos_terms(&self) -> Option<&Terms> {
         self.seldom.kratos_terms.as_deref()
@@ -551,6 +564,8 @@ impl Manager {
     pub(crate) fn is_empty(&self) -> bool {
         self.holders.is_empty()
             && self.flights.is_empty()
+            && self.intercepts.is_empty()
+            && self.converted.is_empty()
             && self.deflected_until.is_empty()
             && self.commands.is_empty()
             && self.releases.is_empty()

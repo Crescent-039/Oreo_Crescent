@@ -33,6 +33,7 @@
 //! | 1022 | `Modify` | `SimHost::modify`, the modifier store's one entry |
 //! | 1023 | `RemoveModifiers` | `ModifierStore::remove_group` for the calling module's origin |
 //! | 1024 | `SetVar` | `Simulation::write_module_var`, the writer `var_set` uses: global scope ignores the target, house scope takes the `House` target (0 the trigger house), object scope the target object |
+//! | 1027 | `CreateProjectile` | source object, weapon id, target cell, value frames, value2 arc height (negative for a vertical drop), arg muzzle height and arg2 ascent frames |
 //! | 1025 | `DetonateWeapon` | `Simulation::trigger_explosion_at_cell`, stock action 42's owner (DoExplosionAt `0x006E2390`) at a cell, with the optional source for credit |
 //! | 1026 | `DetonateWarhead` | `world_receiver::apply_area_damage` (Apply_area_damage `0x00489280`) at the cell center |
 //! | 1030 | `EndFor` | `crate::sim::world::house_defeat::flag_house_to_win` / `flag_house_to_lose` (`0x004FC9E0` / `0x004FCBD0`) |
@@ -52,9 +53,7 @@
 //!   turns, searches an exit cell and ejects the cargo head one per 14..16
 //!   frames. No native operation takes a named passenger out; `SetMission`
 //!   with `Unload` orders the mission.
-//! - `CreateProjectile`, `DetonateProjectile`, `RemoveProjectile`: not
-//!   wired; projectile references are read (`ext_modules::projectiles`) and
-//!   a `Fire` decision's plan launches bullets, but no action does yet.
+//! - `DetonateProjectile`, `RemoveProjectile`: use a flight decision for interception.
 //! - The team actions (`CreateTeamUnlimited`, `DisbandTeam`,
 //!   `AddTeamMember`, `RemoveTeamMember`): teams are numbered by the team
 //!   VM's own counter, not the shared creation counter, so a team has no
@@ -181,6 +180,7 @@ pub const SET_PROPERTY: i32 = 1021;
 pub const MODIFY: i32 = 1022;
 pub const REMOVE_MODIFIERS: i32 = 1023;
 pub const SET_VAR: i32 = vera20k_wasm_ext::triggers::ACTION_SET_VAR;
+pub const CREATE_PROJECTILE: i32 = 1027;
 pub const DETONATE_WEAPON: i32 = 1025;
 pub const DETONATE_WARHEAD: i32 = 1026;
 pub const END_FOR: i32 = 1030;
@@ -200,7 +200,8 @@ const GAMEPLAY_LIGHT: i32 = 1048;
 const GAMEPLAY_BOLT: i32 = 1049;
 const DESTROY_BRIDGE: i32 = 1050;
 const REPAIR_BRIDGE: i32 = 1051;
-const ATOMIC: [i32; 40] = [
+const ATOMIC: [i32; 41] = [
+    CREATE_PROJECTILE,
     DESTROY_BRIDGE,
     REPAIR_BRIDGE,
     GAMEPLAY_LIGHT,
@@ -812,6 +813,7 @@ impl Run<'_, '_, '_, '_> {
                 }
             }
             SPAWN_ANIM => self.spawn_anim(target),
+            CREATE_PROJECTILE => self.create_projectile(target),
             DETONATE_WEAPON => self.detonate_weapon(target),
             TELEPORT => self.teleport(target),
             CLEAR_DISGUISE => {
@@ -1445,6 +1447,63 @@ impl Run<'_, '_, '_, '_> {
             house,
         ) {
             Ok(0)
+        } else {
+            status(Status::Refused)
+        }
+    }
+
+    fn create_projectile(&mut self, target: i64) -> Act<i64> {
+        let source = self.object(target)?;
+        let (x, y) = self.map_cell(self.params.cell)?;
+        let Some(weapon) = u32::try_from(self.params.id)
+            .ok()
+            .and_then(|id| self.ctx.rules.weapon_at(id))
+        else {
+            return invalid(format!("no weapon {}", self.params.id));
+        };
+        let p = &self.params;
+        let valid = if p.other > 0 {
+            (1..=2048).contains(&p.value) && (1..=65536).contains(&p.value2)
+        } else if p.value == 0 {
+            p.other == 0 && p.value2 == 0
+        } else {
+            p.other == 0
+                && (2..=3600).contains(&p.value)
+                && (-65536..=65536).contains(&p.value2)
+                && (0..p.value).contains(&i64::from(p.arg2))
+        };
+        if !valid || !(0..=8192).contains(&p.arg) {
+            return status(Status::Refused);
+        }
+        let sim = &mut *self.sim;
+        let Some((bullet, path)) = crate::sim::combat::prepare_module_shot(
+            &sim.substrate.entities,
+            &sim.projectiles,
+            &sim.terrain_objects,
+            sim.map.resolved_terrain.as_ref(),
+            &sim.map.shared_cell_dummy,
+            sim.session.map_exceeds_original_size(),
+            &mut sim.scenario_rng,
+            &mut sim.interner,
+            &mut sim.native_unique_ids,
+            self.ctx.rules,
+            weapon,
+            source,
+            (x as u16, y as u16),
+            self.params,
+        ) else {
+            return status(Status::Refused);
+        };
+        let id = sim.substrate.allocate_stable_id();
+        if crate::sim::combat::admit_fired_bullet(
+            sim,
+            self.ctx.rules,
+            weapon,
+            id,
+            bullet,
+            crate::sim::combat::BulletOrigin::Module(path),
+        ) {
+            Ok(id as i64)
         } else {
             status(Status::Refused)
         }

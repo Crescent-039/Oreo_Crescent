@@ -31,6 +31,14 @@ TOPICS = {
         "会修改模拟状态。确认执行权限、唯一结算方和拒绝路径，已有发射的表现回调不要调用这些动作。",
         "docs/zh-CN/gameplay-sdk.md",
     ),
+    "projectile": (
+        r"弹道|弹体|炮弹|轰炸|炮击|拦截|防空弹|反射弹|projectile|barrage|intercept|airburst",
+        "events.OnProjectileUpdate events.OnDetonate signatures.vera.action signatures.vera.try_lookup "
+        "actions.CreateProjectile actions.FireWeapon actions.DetonateWeapon",
+        "先区分实体武器开火、创建飞行弹和直接引爆。用当前工坊核实 CreateProjectile 参数、发射者和伤害归属。"
+        "已有弹体通过 OnProjectileUpdate 控制，避免二次结算。拦截接触计数会使用 Data1。",
+        "docs/zh-CN/forge-projectile-flight.md",
+    ),
     "ability": (
         r"技能|冷却|连锁|护盾|被动|(?<!超级)(?<!超)武器|弹头|伤害|特性|abilit(y|ies)|(?<![A-Za-z])weapons?(?![A-Za-z])|damage|shield|buff",
         "signatures.Ability.cast signatures.Ability.canCast signatures.Effect.apply "
