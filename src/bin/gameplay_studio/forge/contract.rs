@@ -46,7 +46,21 @@ fn native(db: &mut Value) {
         "budgets":"integer operation counts, not milliseconds"});
 }
 fn sdk_metadata(db: &mut Value) {
-    db["events"]["OnProjectileUpdate"]["return"] = json!({"when":"e.canReflect","value":"reflect","limit":"once per projectile","fields":["subject","projectile","source","target","canReflect","reflected","age"],"flight":{"velocity":"[x,y,z] leptons/frame","position":"[x,y,z] leptons","data":"[int64,int64]","target":"live entity or map cell","detonate":"boolean"}});
+    db["events"]["OnProjectileUpdate"]["return"] = json!({
+        "when":"e.canReflect","value":"reflect","limit":"once per projectile",
+        "fields":["subject","projectile","source","target","canReflect","reflected","age"],
+        "intercept":"expire without detonation", "airburst":"detonate at the current position",
+        "deflect":{"deflect":true,"dx":"i16","dy":"i16","speed":"1..1024"},
+        "flight":{"velocity":"[x,y,z] leptons/frame","position":"[x,y,z] leptons",
+            "data":"[int64,int64]","target":"live entity or map cell","detonate":"boolean"}
+    });
+    db["actions"]["CreateProjectile"]["params"] = json!({
+        "target":"live launcher", "id":"weapon index", "cell":"aim cell", "arg":"height 0..8192",
+        "timed":"value=2..3600 frames, value2=arc height or negative drop, arg2=ascent frames",
+        "ballistic":"value=0, value2=0 for native Arcing weapons without guidance",
+        "interceptor":"other=projectile, value=speed 1..2048, value2=contact points 1..65536",
+        "muzzle":"ballistic/interceptor arg2 packs signed x,y in high/low i16, each -2048..2048"
+    });
     for (name, args) in db["signatures"].as_object_mut().unwrap() {
         let (ns, member) = name.split_once('.').unwrap();
         let phase = match (ns, member) {
@@ -213,6 +227,11 @@ mod tests {
         let db = schema().unwrap();
         assert_eq!(db["properties"]["Health"]["id"], 3);
         assert_eq!(db["actions"]["Damage"]["id"], 1006);
+        assert_eq!(db["actions"]["CreateProjectile"]["id"], 1027);
+        assert!(db["properties"]["ShieldHP"]["id"].is_number());
+        let reply = &db["events"]["OnProjectileUpdate"]["return"];
+        assert!(reply["flight"]["target"].is_string());
+        assert!(reply["intercept"].is_string());
         assert!(db["actions"].get("AttachRoutine").is_none());
         assert_eq!(db["events"]["BeforeDamage"]["phase"], "decision");
         assert_eq!(db["signatures"]["UI.send"]["phase"], "presentation");

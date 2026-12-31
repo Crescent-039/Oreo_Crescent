@@ -58,6 +58,18 @@ class ForgeDiscovery(unittest.TestCase):
         self.assertEqual(hits["methods.project.plan"]["access"], "read")
         self.assertEqual(hits["methods.project.verify"]["access"], "test")
 
+    def test_projectile_hints_require_runtime_support(self):
+        catalog = {"methods": self.methods, **self.sdk}
+        task = "超武轰炸，拦截飞行中的炮弹"
+        action = "actions.CreateProjectile"
+        offline = forge.lookup(task, "snapshot", catalog, {})
+        self.assertIn(action, offline["unverified"])
+        self.assertNotIn(action, offline["candidates"])
+        catalog["actions"] = {"CreateProjectile": {"id": 1027}}
+        live = forge.lookup(task, "studio", catalog, {})
+        self.assertEqual(live["candidates"][action]["id"], 1027)
+        self.assertIn("events.OnSuperWeapon", live["candidates"])
+
     def test_source_hints_track_bindings_and_guides(self):
         source = forge.inventory(argparse.Namespace(studio=None, sdk_dir=None))
         for topic, (_, hints, _, guide) in forge.TOPICS.items():

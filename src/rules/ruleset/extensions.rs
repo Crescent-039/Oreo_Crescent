@@ -244,6 +244,13 @@ impl RuleSet {
         self.shield_types.entry(name)
     }
 
+    pub(crate) fn shield_armor_id(&self, name: &str) -> crate::rules::armor::ArmorId {
+        self.ares_armors
+            .as_ref()
+            .and_then(|catalog| catalog.find(name))
+            .unwrap_or_else(|| crate::rules::armor::armor_index(name))
+    }
+
     /// Phobos shield globals (`[CombatDamage]`/`[AudioVisual]`).
     pub fn shield_globals(&self) -> &crate::rules::phobos_shields::ShieldGlobals {
         &self.shield_globals

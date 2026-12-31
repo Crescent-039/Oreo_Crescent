@@ -137,9 +137,20 @@ function on_decide(e,native,previous)
     local answer=call(h.p,h.fn,e)
     in_decision=false
     if h.name=="OnProjectileUpdate" then
+        -- A later flight step must not resurrect an intercepted round or
+        -- cancel a paid reflection/deflection.
+        if previous==0x52464c54 or previous==0x494e5443 or previous==0x41495242
+           or previous>>48==0x4446 then return end
+        if previous==0 and answer=="intercept" then return 0x494e5443 end
+        if previous==0 and answer=="airburst" then return 0x41495242 end
+        if previous==0 and type(answer)=="table" and answer.deflect then
+            local x,y,speed=answer.dx,answer.dy,answer.speed
+            if integer(x,-32768,32767) and integer(y,-32768,32767) and integer(speed,1,1024) then
+                return 0x4446000000000000 | (speed<<32) | ((x & 65535)<<16) | (y & 65535)
+            end
+        end
         if reflectable and answer=="reflect" then return 0x52464c54 end
-        -- Another listener may already have paid to reflect this shot.
-        if previous~=0x52464c54 and type(answer)=="table" then return answer end
+        if type(answer)=="table" then return answer end
         return
     end
     if answer==nil then return end

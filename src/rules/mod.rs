@@ -170,6 +170,7 @@ pub mod phobos_radiation;
 pub mod phobos_passenger_deletion;
 pub mod phobos_auto_death;
 pub mod phobos_shields;
+pub(crate) mod directional;
 /// False in every build: `phobos` is no Cargo feature, so the unported Phobos
 /// code still behind `cfg(feature = "phobos")` is compiled by no build. Whether
 /// Phobos plays in a game is the per-game switch [`ruleset::RuleSet::phobos`],

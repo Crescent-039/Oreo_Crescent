@@ -91,6 +91,12 @@ fn compute_bullet_one(view: &ParallelBulletView<'_>, id: u64) -> BulletPlan {
     let Some(projectile) = view.projectiles.get(id) else {
         return BulletPlan::Deferred;
     };
+    if matches!(
+        projectile.trajectory(),
+        crate::sim::projectile::ProjectileTrajectory::Interceptor { .. }
+    ) {
+        return BulletPlan::Deferred;
+    }
     if projectile.target() == ProjectileTarget::DummyCell {
         return BulletPlan::Deferred;
     }

@@ -2203,6 +2203,175 @@ end
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn forge_physical_counter_only_credits_contact_to_the_selected_round() {
+    use crate::sim::projectile::ProjectileTrajectory;
+    let Some(mut t) = patched_mod(
+        "[KBindings]\nAttachEffectTypes=Example\n[Example]\nStand.Type=E1\n",
+        &[],
+        false,
+        Some(
+            r#"
+function on_start()
+    Events.on("OnProjectileUpdate",function(e)
+        if vera.get(e.subject, "Data1")==27 then return "intercept" end
+    end, {projectile="Cannon"})
+end
+"#,
+        ),
+    ) else {
+        return;
+    };
+    t.tick(1);
+    let [x, y, _] = t.pose(t.b);
+    let health = [
+        t.entity(t.a).health.current(),
+        t.entity(t.b).health.current(),
+    ];
+    let launch = |t: &mut Scene, source, other, value, value2| {
+        let rt = &mut t.world.runtime;
+        let rules = &rt.resources.rules;
+        let params = ActionParams {
+            id: rules.weapon_index("120mm").unwrap() as i32,
+            cell: crate::sim::ext_modules::cell_ref((x / 256) as u16, (y / 256) as u16),
+            arg: if other == 0 { 900 } else { 20 },
+            value,
+            value2,
+            other,
+            ..Default::default()
+        };
+        let ctx = ActionContext {
+            rules,
+            overlay_registry: Some(rules.overlay_registry()),
+            frame_effects: &mut FrameEffects::default(),
+            text: "",
+            trigger_house: None,
+            source: ModuleSource::Map,
+        };
+        run_action(
+            &mut rt.simulation,
+            act::CREATE_PROJECTILE,
+            source,
+            &params,
+            ctx,
+        )
+        .unwrap()
+    };
+    let (a, b) = (t.a as i64, t.b as i64);
+    let (timed, ok) = launch(&mut t, a, 0, 100, 0);
+    assert_eq!(ok, Status::Ok);
+    let (other, ok) = launch(&mut t, a, 0, 100, 0);
+    assert_eq!(ok, Status::Ok);
+    // Same cell as the intended victim, but still 880 leptons below.
+    let (counter, ok) = launch(&mut t, a, timed, 350, 27);
+    assert_eq!(ok, Status::Ok);
+    assert_eq!(launch(&mut t, b, counter, 100, 10).1, Status::Refused);
+    t.tick(1);
+    let climbing = t
+        .sim()
+        .projectiles
+        .get(counter as u64)
+        .expect("still climbing");
+    assert!(climbing.position().z < t.sim().projectiles.get(timed as u64).unwrap().position().z);
+    t.tick(4);
+    let shots = &t.sim().projectiles;
+    assert!(shots.get(counter as u64).is_none());
+    assert!(shots.get(timed as u64).is_none());
+    assert!(shots.get(other as u64).is_some());
+    assert_eq!(
+        [
+            t.entity(t.a).health.current(),
+            t.entity(t.b).health.current()
+        ],
+        health
+    );
+    let (arc, ok) = launch(&mut t, a, 0, 0, 0);
+    assert_eq!(ok, Status::Ok);
+    assert_eq!(
+        t.sim().projectiles.get(arc as u64).unwrap().trajectory(),
+        ProjectileTrajectory::Ballistic
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn forge_timed_shot_intercepts_once_and_retargets_without_reviving_its_arc() {
+    use crate::sim::projectile::{ProjectileTarget, ProjectileTrajectory};
+    let Some(mut t) = patched_mod(
+        "[KBindings]\nAttachEffectTypes=Example\n[Example]\nStand.Type=E1\n",
+        &[],
+        false,
+        Some(
+            r#"
+function on_start()
+    Events.on("OnProjectileUpdate",function(e)
+        if e.age==0 then return {target=e.source,velocity={0,0,20}} end
+        if e.age==1 then return "intercept" end
+    end, {projectile="Cannon"})
+    Events.on("OnProjectileUpdate",function(e)
+        if e.age==1 then return {detonate=true} end
+    end, {projectile="Cannon"})
+end
+"#,
+        ),
+    ) else {
+        return;
+    };
+    t.tick(1);
+    let [x, y, _] = t.pose(t.b);
+    let hp = t.entity(t.a).health.current();
+    let launch = |t: &mut Scene, frames| {
+        let rt = &mut t.world.runtime;
+        let rules = &rt.resources.rules;
+        let params = ActionParams {
+            id: rules.weapon_index("120mm").unwrap() as i32,
+            cell: crate::sim::ext_modules::cell_ref((x / 256) as u16, (y / 256) as u16),
+            value: frames,
+            value2: 300,
+            // Retarget to the launcher's own cell, above the normal 208-lepton
+            // contact band, so the second callback can decide the outcome.
+            arg: 400,
+            ..Default::default()
+        };
+        let ctx = ActionContext {
+            rules,
+            overlay_registry: Some(rules.overlay_registry()),
+            frame_effects: &mut FrameEffects::default(),
+            text: "",
+            trigger_house: None,
+            source: ModuleSource::Map,
+        };
+        run_action(
+            &mut rt.simulation,
+            act::CREATE_PROJECTILE,
+            t.a as i64,
+            &params,
+            ctx,
+        )
+        .unwrap()
+    };
+    assert_eq!(launch(&mut t, 1).1, Status::Refused);
+    let (id, status) = launch(&mut t, 20);
+    assert_eq!(status, Status::Ok);
+    let id = id as u64;
+    assert!(matches!(
+        t.sim().projectiles.get(id).unwrap().trajectory(),
+        ProjectileTrajectory::Flight { .. }
+    ));
+    t.tick(1);
+    let shot = t.sim().projectiles.get(id).expect("redirected shot");
+    assert_eq!(shot.source_id(), t.a);
+    assert_eq!(shot.target(), ProjectileTarget::Entity(t.a));
+    assert!(!matches!(
+        shot.trajectory(),
+        ProjectileTrajectory::Flight { .. }
+    ));
+    t.tick(1);
+    assert!(t.sim().projectiles.get(id).is_none());
+    assert_eq!(t.entity(t.a).health.current(), hp);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn kratos_native_lua_later_step_cannot_cancel_a_paid_reflection() {
     let Some(mut t) = patched_mod(
         "[KBindings]\nAttachEffectTypes=Example\n[Example]\nStand.Type=E1\n",

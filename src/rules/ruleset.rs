@@ -1134,6 +1134,7 @@ pub struct RuleSet {
     pub phobos_draw_globals: crate::rules::insignia_type::PhobosDrawGlobals,
     /// Phobos shield globals: `[CombatDamage] ShieldApplyArmorMult` and
     /// `[AudioVisual] Shield.ConditionYellow/ConditionRed`.
+    pub(crate) directional: crate::rules::directional::Directional,
     pub(crate) shield_globals: crate::rules::phobos_shields::ShieldGlobals,
     /// Phobos crit defaults: `[CombatDamage] Crit.*` and `[General]
     /// VeteranCritChance`.

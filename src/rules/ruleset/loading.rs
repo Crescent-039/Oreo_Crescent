@@ -2120,6 +2120,7 @@ impl RuleSet {
             insignia_types,
             phobos_draw_globals,
             shield_globals,
+            directional: crate::rules::directional::Directional::read(ini),
             #[cfg(feature = "phobos")]
             crit_globals: crate::rules::phobos_crit::CritGlobals::from_ini(ini),
             #[cfg(feature = "phobos")]

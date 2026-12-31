@@ -17,7 +17,7 @@
 //! (installed hook `0x701900+0x6`, `src/Ext/Techno/Hooks.ReceiveDamage.cpp`).
 //!
 //! Read but not consumed here: `Pips*`, `IdleAnim*`, `HitFlash*`, `AllowTransfer*`
-//! and the warhead-side `Shield.AttachTypes`/`RemoveTypes`/`Break`/`HitAnim`
+//! and the warhead-side `Shield.RemoveTypes`/`HitAnim`
 //! keys. Those are separate presentation, transfer and warhead-effect chains.
 
 use crate::rules::ini_parser::IniFile;
@@ -544,6 +544,9 @@ impl ShieldTypeCatalog {
 /// `Nullable.Get(typeValue)` resolves them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShieldWarheadRules {
+    pub(crate) break_active: bool,
+    pub(crate) attach: Option<String>,
+    pub(crate) replace_non_respawning: bool,
     pub(crate) penetrate: bool,
     /// `Shield.AffectTypes`: empty means every shield type.
     pub(crate) affect_types: Vec<String>,
@@ -561,6 +564,9 @@ pub struct ShieldWarheadRules {
 impl Default for ShieldWarheadRules {
     fn default() -> Self {
         Self {
+            break_active: false,
+            attach: None,
+            replace_non_respawning: false,
             penetrate: false,
             affect_types: Vec::new(),
             penetrate_types: Vec::new(),
@@ -577,6 +583,15 @@ impl Default for ShieldWarheadRules {
 impl std::hash::Hash for ShieldWarheadRules {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.penetrate.hash(state);
+        if self.break_active || self.attach.is_some() || self.replace_non_respawning {
+            (
+                "shield-effects-v1",
+                self.break_active,
+                &self.attach,
+                self.replace_non_respawning,
+            )
+                .hash(state);
+        }
         self.affect_types.hash(state);
         self.penetrate_types.hash(state);
         self.absorb_percent.map(f64::to_bits).hash(state);
@@ -593,6 +608,15 @@ impl ShieldWarheadRules {
     pub(crate) fn from_section(section: &crate::rules::ini_parser::IniSection) -> Self {
         crate::rules::phobos_switch::phobos_read(|| {
             let mut rules = Self::default();
+            rules.break_active = section.read_bool("Shield.Break", false);
+            if !section.read_bool("Shield.ReplaceOnly", false) {
+                rules.attach = section
+                    .read_list("Shield.AttachTypes", 0x80)
+                    .and_then(|values| values.first().copied())
+                    .filter(|name| !is_none_name(name))
+                    .map(str::to_owned);
+            }
+            rules.replace_non_respawning = section.read_bool("Shield.ReplaceNonRespawning", false);
             rules.penetrate = section.read_bool("Shield.Penetrate", rules.penetrate);
             rules.affect_types = section
                 .read_list("Shield.AffectTypes", 0x80)

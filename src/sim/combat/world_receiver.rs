@@ -1848,6 +1848,18 @@ fn commit_entity_packet(
             );
             world.apply_call_follow_ups(rules, run.effects());
         }
+        // Opt-in combat trace includes packets absorbed before the HP commit.
+        if log::log_enabled!(target: "combat_receipt", log::Level::Trace)
+            && let Some(unit) = world.substrate.entities.get(target_id)
+        {
+            log::trace!(target: "combat_receipt",
+                "frame={} type={} at={},{} warhead={} packet={} remainder={} shield={} hp={} delta={} armor={}",
+                world.session.binary_frame(), world.interner.resolve(unit.type_ref()),
+                unit.position.rx(), unit.position.ry(), world.interner.resolve(event.warhead_ref),
+                entry_packet, post_shield_input, unit.shield().map_or(0, |s| s.hp()),
+                unit.health.current(), receiver_outcome.as_ref().map_or(0, |value| value.outcome.hp_delta),
+                world.interner.object_type(unit.type_ref(), rules).map_or(0, |ty| ty.armor_id().index()));
+        }
         let kratos_before = rules.kratos_ae_enabled().then(|| {
             world
                 .substrate
@@ -4132,7 +4144,57 @@ fn emit_detonation_receivers<'r>(
             );
             #[cfg(not(feature = "phobos"))]
             let crit_active = false;
-            out.damage_events.extend(area.aoe.receivers);
+            let mut receivers = area.aoe.receivers;
+            if rules.phobos()
+                && rules.directional.enabled()
+                && let Some(shot) = world.projectiles.get(detonation.projectile_id)
+                && !matches!(
+                    shot.trajectory(),
+                    ProjectileTrajectory::Vertical { .. }
+                        | ProjectileTrajectory::Flight { peak: ..0, .. }
+                )
+            {
+                let (dx, dy) = if matches!(
+                    shot.trajectory(),
+                    ProjectileTrajectory::Direct { .. } | ProjectileTrajectory::Flight { .. }
+                ) {
+                    let (from, to) = (shot.launch_origin(), shot.launch_target());
+                    (to.x - from.x, to.y - from.y)
+                } else {
+                    let velocity = shot.velocity().integer_projection();
+                    (velocity.x, velocity.y)
+                };
+                if dx != 0 || dy != 0 {
+                    let heading = crate::rules::directional::shot_heading(dx, dy);
+                    for receiver in &mut receivers {
+                        let combat_aoe::AreaDamageReceiver::Entity(event) = receiver else {
+                            continue;
+                        };
+                        if event.distance_leptons > 64 {
+                            continue;
+                        }
+                        let Some(target) = world.substrate.entities.get(event.target_id) else {
+                            continue;
+                        };
+                        if target.category() != EntityCategory::Unit
+                            || target.shield().is_some_and(|s| s.is_active())
+                        {
+                            continue;
+                        }
+                        let facing = target.body_facing_current(world.session.binary_frame());
+                        let scaled = rules.directional.adjust(
+                            world.interner.resolve(target.type_ref()),
+                            &warhead.id,
+                            heading,
+                            facing,
+                            event.damage,
+                        );
+                        log::trace!(target:"flight_receipt","contact id={} facing={} heading={} raw={} packet={}",event.target_id,facing,heading,event.damage,scaled);
+                        event.damage = scaled;
+                    }
+                }
+            }
+            out.damage_events.extend(receivers);
 
             (Some(area.continuation), crit_active)
         }

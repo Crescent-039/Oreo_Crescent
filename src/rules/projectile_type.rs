@@ -48,6 +48,9 @@ pub const CLUSTER_LIMIT: i32 = 256;
 /// Fields are mapped from the verified BulletTypeClass::ReadINI behavior.
 #[derive(Debug, Clone)]
 pub struct ProjectileType {
+    /// Phobos' gravity-free Straight arm. Zero leaves the native solver in charge.
+    pub(crate) straight_speed: u16,
+    pub(crate) straight_snap: i32,
     /// Section name in rules.ini (e.g., "InvisibleLow", "MissileAA").
     pub id: String,
     /// Inherited `ObjectTypeClass::ReadINI @ 0x005F92D0` AlphaImage buffer
@@ -445,6 +448,24 @@ impl ProjectileType {
     ) -> Self {
         let mut result = Self {
             id: id.to_string(),
+            straight_snap: crate::rules::phobos_switch::phobos_read(|| {
+                if !section.read_bool("Trajectory.Straight.SnapOnTarget", true) {
+                    return -1;
+                }
+                let cells = section.read_double("Trajectory.Straight.SnapThreshold", 1.0);
+                (cells.clamp(0.0, 256.0) * 256.0) as i32
+            }),
+            straight_speed: crate::rules::phobos_switch::phobos_read(|| {
+                if section
+                    .read_name("Trajectory", 64)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("Straight"))
+                    && !section.read_bool("Trajectory.Straight.PassThrough", false)
+                {
+                    section.read_int("Trajectory.Speed", 0).clamp(0, 2048) as u16
+                } else {
+                    0
+                }
+            }),
             alpha_image: section.read_object_alpha_image(""),
             // Targeting
             aa: section.read_bool("AA", false),

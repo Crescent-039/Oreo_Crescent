@@ -1898,6 +1898,10 @@ const READABLE: &[&str] = &[
     "Facing",
     "TurretFacing",
     "Armor",
+    "ShieldHP",
+    "ShieldActive",
+    "ShieldArmor",
+    "ShieldImmuneToCrit",
     // Objects for driving a house (props.rs, RFC 0001 6i).
     "Destination",
     "WeaponReady",

@@ -92,6 +92,8 @@ LaserDistortion=Ripple.png
 
 ## Lua 逐帧控制飞行弹
 
+需要由项目创建一枚新弹体或累计拦截接触时，请先看[工坊发射与拦截](forge-projectile-flight.md)。
+
 在工坊玩法插件的模拟脚本中订阅 `OnProjectileUpdate`。下面让指定类型的炮弹在飞行中先上升再下落。为它注册独立的弹种，避免接管其他武器。示例使用当前弹速并在第 60 次更新申请引爆。
 
 ```lua
