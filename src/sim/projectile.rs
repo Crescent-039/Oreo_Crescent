@@ -49,6 +49,7 @@
 //! to this exact motion/collision consumer; the complete projectile row
 //! remains open.
 
+pub(crate) mod flight;
 mod homing;
 pub mod launch;
 pub(crate) mod native_math;
@@ -135,6 +136,17 @@ pub enum ProjectileTrajectory {
         detonation_altitude: i32,
         acceleration: i32,
         max_speed: i32,
+    },
+    /// Constant 3D velocity from the muzzle to the original aim.
+    Direct {
+        snap: i32,
+    },
+    /// Positive peak is an arc. A negative peak is a vertical launch and drop.
+    Flight {
+        elapsed: u16,
+        frames: u16,
+        peak: i32,
+        rise: u16,
     },
 }
 
@@ -1760,6 +1772,7 @@ pub(crate) struct ModuleMotion {
     pub(crate) position: Option<ProjectileCoord>,
     /// An impact at the candidate (leaving the map still comes first).
     pub(crate) detonate: bool,
+    pub(crate) intercept: bool,
 }
 
 enum ProjectileAiPhase {
@@ -2619,6 +2632,10 @@ impl Projectile {
             ProjectileAiPhase::Flight(_) => {}
         }
 
+        if module_motion.is_some_and(|step| step.intercept) {
+            result.expired.push(id);
+            return result;
+        }
         // Preserve the live object existence check before overriding the
         // position used for guidance and final snapping.
         let building_point = projectile.building_point();
@@ -2699,6 +2716,10 @@ impl Projectile {
         let mut snap_impact: Option<ProjectileCoord> = None;
         let mut near_target = false;
 
+        let custom = matches!(
+            projectile.trajectory,
+            ProjectileTrajectory::Direct { .. } | ProjectileTrajectory::Flight { .. }
+        );
         let mut ordinary_motion = None;
         // A module's step (RFC 0001 section 9) replaces whichever arm
         // follows; that arm's own detonation tests go with it.
@@ -2730,6 +2751,54 @@ impl Projectile {
             step.candidate
         } else {
             match projectile.trajectory {
+                ProjectileTrajectory::Direct { snap } => {
+                    let (at, done) = flight::straight(
+                        projectile.position,
+                        projectile.launch_target,
+                        projectile.velocity,
+                    );
+                    impact_flag = done;
+                    if done
+                        && snap >= 0
+                        && let Some(aim) = resolve_target_position(
+                            projectile.target,
+                            ProjectileTargetQuery::GetCoords,
+                        )
+                        && aim.distance_from_squared(at) <= f64::from(snap) * f64::from(snap)
+                    {
+                        snap_impact = Some(aim);
+                    }
+                    at
+                }
+                ProjectileTrajectory::Flight {
+                    elapsed,
+                    frames,
+                    peak,
+                    rise,
+                } => {
+                    let tick = elapsed.saturating_add(1);
+                    let at = flight::point(
+                        projectile.launch_origin,
+                        projectile.launch_target,
+                        tick,
+                        frames,
+                        peak,
+                        rise,
+                    );
+                    projectile.trajectory = ProjectileTrajectory::Flight {
+                        elapsed: tick,
+                        frames,
+                        peak,
+                        rise,
+                    };
+                    projectile.velocity = ProjectileVelocity::new(
+                        at.x - projectile.position.x,
+                        at.y - projectile.position.y,
+                        at.z - projectile.position.z,
+                    );
+                    impact_flag = tick >= frames;
+                    at
+                }
                 ProjectileTrajectory::Straight => {
                     let candidate = step_toward(
                         projectile.position,
@@ -2815,7 +2884,8 @@ impl Projectile {
                 projectile,
                 candidate,
                 ProjectileCollisionPhase::Ordinary {
-                    persistent_velocity: if module_motion.is_some()
+                    persistent_velocity: if custom
+                        || module_motion.is_some()
                         || matches!(projectile.trajectory, ProjectileTrajectory::Vertical { .. })
                     {
                         projectile.velocity
@@ -2953,7 +3023,8 @@ impl Projectile {
             // selects target +0x48 after the Airburst/Inaccurate gates.
             // Re-read a shared dummy here: earlier ground lookups may
             // have stamped a different coordinate into that same target.
-            if (fuse_mode == 1 || near_target)
+            if !custom
+                && (fuse_mode == 1 || near_target)
                 && !projectile.collision.airburst
                 && !projectile.collision.inaccurate
             {
@@ -3003,6 +3074,13 @@ impl Projectile {
             if nuke_impact.waits {
                 return result;
             }
+        }
+        // A custom flight owns the terminal coordinate, including a near miss.
+        if custom {
+            result
+                .detonations
+                .push(detonation(projectile, impact, reason));
+            return result;
         }
         // `0x00467FA2`: the AI hands its impact flag to the resolution
         // ladder, which picks where the detonation lands.

@@ -423,6 +423,100 @@ pub(crate) fn admit_fired_bullet(
     bullet: FiredBullet,
     origin: BulletOrigin,
 ) -> bool {
+    admit_with_path(world, rules, weapon, bullet_id, bullet, origin, None)
+}
+
+/// Create a flying weapon with a stable native identity and a cell aim.
+/// It stays in the regular projectile store, including its lifecycle, hostile
+/// walls, combat dispatch, ownership, rendering and detonation event.
+pub(crate) fn launch_module_shot(
+    world: &mut Simulation,
+    rules: &RuleSet,
+    weapon: &WeaponType,
+    source: u64,
+    cell: (u16, u16),
+    params: &vera20k_wasm_ext::ActionParams,
+) -> Option<u64> {
+    let kind = rules.weapon_projectile(weapon)?;
+    if kind.inviso {
+        return None;
+    }
+    let wh = rules.weapon_warhead(weapon)?;
+    let actor = world.substrate.entities.get(source)?;
+    if actor.health.current() <= 0 || actor.lifecycle.in_limbo() || !actor.lifecycle.object_alive()
+    {
+        return None;
+    }
+    let terrain = world.map.resolved_terrain.as_ref();
+    let pos = crate::sim::movement::ground_pose::object_get_coords(actor, terrain);
+    let origin = ProjectileCoord::new(pos.x, pos.y, pos.z.saturating_add(params.arg));
+    let target = ProjectileTarget::Cell {
+        rx: cell.0,
+        ry: cell.1,
+    };
+    let aim = crate::sim::projectile::cell_ground_coord(terrain, cell.0, cell.1);
+    let frames = params.value as u16;
+    let peak = params.value2 as i32;
+    let rise = params.arg2 as u16;
+    let next = crate::sim::projectile::flight::point(origin, aim, 1, frames, peak, rise);
+    let velocity = crate::sim::projectile::ProjectileVelocity::new(
+        next.x - origin.x,
+        next.y - origin.y,
+        next.z - origin.z,
+    );
+    let payload = ProjectilePayload::new(
+        weapon.damage,
+        world.interner.intern(&wh.id),
+        Some(world.interner.intern(&kind.id)),
+        weapon.bright,
+    )
+    .with_installed_weapon(Some(world.interner.intern(&weapon.id)));
+    let native_id =
+        crate::sim::native_identity::next_native_runtime_id(&mut world.native_unique_ids);
+    let mut bullet = FiredBullet::launched(
+        &world.substrate.entities,
+        &world.interner,
+        &world.terrain_objects,
+        terrain,
+        &world.map.shared_cell_dummy,
+        rules,
+        native_id,
+        source,
+        target,
+        payload,
+        weapon.speed,
+        origin,
+        velocity,
+    )?;
+    bullet.target_position = aim;
+    let id = world.substrate.allocate_stable_id();
+    let path = ProjectileTrajectory::Flight {
+        elapsed: 0,
+        frames,
+        peak,
+        rise,
+    };
+    admit_with_path(
+        world,
+        rules,
+        weapon,
+        id,
+        bullet,
+        BulletOrigin::Techno,
+        Some(path),
+    )
+    .then_some(id)
+}
+
+fn admit_with_path(
+    world: &mut Simulation,
+    rules: &RuleSet,
+    weapon: &WeaponType,
+    bullet_id: u64,
+    bullet: FiredBullet,
+    origin: BulletOrigin,
+    path: Option<ProjectileTrajectory>,
+) -> bool {
     let projectile_type = bullet
         .payload
         .projectile_type()
@@ -432,7 +526,32 @@ pub(crate) fn admit_fired_bullet(
         bullet.max_speed,
         rules,
     );
-    let spawn = delivery.spawn(&world.substrate.entities, rules, projectile_type, bullet);
+    let mut spawn = delivery.spawn(&world.substrate.entities, rules, projectile_type, bullet);
+    let direct = projectile_type.map_or(0, |p| p.straight_speed);
+    if let Some(path) = path {
+        spawn.trajectory = path;
+        spawn.guidance = None;
+        spawn.tracks_target = false;
+        spawn.ranged_fuse = false;
+    } else if direct > 0
+        && rules.phobos()
+        && !delivery.inviso
+        && spawn.guidance.is_none()
+        && !spawn.collision.dropping
+        && delivery.vertical.is_none()
+    {
+        spawn.trajectory = ProjectileTrajectory::Direct {
+            snap: projectile_type.map_or(-1, |p| p.straight_snap),
+        };
+        spawn.velocity = crate::sim::projectile::flight::direction(
+            bullet.origin,
+            bullet.target_position,
+            direct,
+        );
+        spawn.speed_leptons_per_frame = direct;
+        spawn.ranged_fuse = false;
+    }
+    log::trace!(target:"flight_receipt","launch frame={} id={} weapon={} muzzle={:?} aim={:?} path={:?}",world.session.binary_frame(),bullet_id,weapon.id,bullet.origin,bullet.target_position,spawn.trajectory);
     world.admit_projectile(bullet_id, spawn);
     if let Some(sw_type) = bullet.ares_nuke_sw {
         world.projectiles.set_ares_nuke_sw(bullet_id, Some(sw_type));

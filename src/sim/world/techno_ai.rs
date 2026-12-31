@@ -728,6 +728,11 @@ impl Simulation {
                 module_motion,
             )
             .expect("projectile remained present for its Logic slot");
+        if log::log_enabled!(target:"flight_receipt",log::Level::Trace)
+            && let Some(p) = self.projectiles.get(id)
+        {
+            log::trace!(target:"flight_receipt","step frame={} id={} at={:?} hits={} expired={}",binary_frame,id,p.position(),result.detonations.len(),result.expired.len());
+        }
         let terminal = !result.expired.is_empty() || !result.detonations.is_empty();
         if rules.ares() && result.ares_firestormed {
             ares_burn_flying_bullet(

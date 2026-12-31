@@ -60,8 +60,7 @@
 //!   module data from launch; otherwise at its first request.
 //! - Sines are Bhaskara's rational approximation (error under 0.2%).
 //! - `Data0` and `Data1` are read and written through `get`/`set` and
-//!   `ProjectileStep`, but no action creates a projectile yet
-//!   (`CreateProjectile` stays `Unsupported`).
+//!   `ProjectileStep`. A Lua interception retires the shot without a hit.
 
 use std::collections::BTreeMap;
 
@@ -748,6 +747,45 @@ pub(crate) fn projectile_motion(
         if let Some(step) = ProjectileStep::from_bytes(&decided.area) {
             return Some(apply_projectile_step(ext_modules, id, now, position, &step));
         }
+        if answer == 0x494e_5443 && decided.area.is_empty() {
+            return Some(ModuleMotion {
+                position: None,
+                velocity: None,
+                detonate: false,
+                intercept: true,
+            });
+        }
+        if answer == 0x4149_5242 && decided.area.is_empty() {
+            return Some(ModuleMotion {
+                position: Some(position),
+                velocity: None,
+                detonate: true,
+                intercept: false,
+            });
+        }
+        // A diversion retains the original owner. The Lua packet carries
+        // signed horizontal offsets and a bounded speed, never an entity id.
+        if answer >> 48 == 0x4446 && decided.area.is_empty() {
+            let speed = (answer >> 32) & 0xffff;
+            let entry = ext_modules.projectiles.entry(id, now);
+            if entry.path.is_none() && (1..=1024).contains(&speed) {
+                let from = [position.x, position.y, position.z];
+                let x = position.x.saturating_add(i32::from((answer >> 16) as i16));
+                let y = position.y.saturating_add(i32::from(answer as i16));
+                let dest = [x, y, 0];
+                projectiles.kratos_redirect(id, ProjectileTarget::None, ProjectileCoord::new(x, y, 0));
+                entry.path = Some(Path {
+                    kind: PATH_RETURN,
+                    speed: speed * ONE,
+                    param: [0, 0],
+                    start: from,
+                    points: vec![dest],
+                    length: distance(from, dest).max(1),
+                    progress: 0,
+                    frames: 0,
+                });
+            }
+        }
         if answer == REFLECT
             && decided.area.is_empty()
             && let Some(turn) = reflection
@@ -771,6 +809,7 @@ pub(crate) fn projectile_motion(
         )),
         position: Some(candidate),
         detonate: done,
+        intercept: false,
     })
 }
 
@@ -794,6 +833,7 @@ fn apply_projectile_step(
     ModuleMotion {
         velocity,
         position,
+        intercept: false,
         detonate: step.flags & ProjectileStep::DETONATE != 0,
     }
 }

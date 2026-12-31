@@ -4087,7 +4087,54 @@ fn emit_detonation_receivers<'r>(
             );
             #[cfg(not(feature = "phobos"))]
             let crit_active = false;
-            out.damage_events.extend(area.aoe.receivers);
+            let mut receivers = area.aoe.receivers;
+            if rules.phobos()
+                && rules.directional.enabled()
+                && let Some(shot) = world.projectiles.get(detonation.projectile_id)
+                && !matches!(
+                    shot.trajectory(),
+                    ProjectileTrajectory::Vertical { .. }
+                        | ProjectileTrajectory::Flight { peak: ..0, .. }
+                )
+            {
+                let (dx, dy) = if matches!(shot.trajectory(), ProjectileTrajectory::Direct { .. } | ProjectileTrajectory::Flight { .. }) {
+                    let (from, to) = (shot.launch_origin(), shot.launch_target());
+                    (to.x - from.x, to.y - from.y)
+                } else {
+                    let velocity = shot.velocity().integer_projection();
+                    (velocity.x, velocity.y)
+                };
+                if dx != 0 || dy != 0 {
+                    let heading = crate::rules::directional::shot_heading(dx, dy);
+                    for receiver in &mut receivers {
+                        let combat_aoe::AreaDamageReceiver::Entity(event) = receiver else {
+                            continue;
+                        };
+                        if event.distance_leptons > 64 {
+                            continue;
+                        }
+                        let Some(target) = world.substrate.entities.get(event.target_id) else {
+                            continue;
+                        };
+                        if target.category() != EntityCategory::Unit
+                            || target.shield().is_some_and(|s| s.is_active())
+                        {
+                            continue;
+                        }
+                        let facing = target.body_facing_current(world.session.binary_frame());
+                        let scaled = rules.directional.adjust(
+                            world.interner.resolve(target.type_ref()),
+                            &warhead.id,
+                            heading,
+                            facing,
+                            event.damage,
+                        );
+                        log::trace!(target:"flight_receipt","contact id={} facing={} heading={} raw={} packet={}",event.target_id,facing,heading,event.damage,scaled);
+                        event.damage = scaled;
+                    }
+                }
+            }
+            out.damage_events.extend(receivers);
 
             (Some(area.continuation), crit_active)
         }
